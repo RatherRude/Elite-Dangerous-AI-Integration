@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -300,9 +301,13 @@ class Plotter:
     ) -> list[ResolvedPlotTarget]:
         if self.prepare_body_request is None:
             raise Exception("prepare_body_request is required")
-        request_body = self.prepare_body_request(self._plot_search_obj(query), projected_states)
+        search_name = re.sub(r"(?<=\d)([A-Za-z])(?=(?:\s+[A-Za-z])*\Z)", r" \1", query)
+        request_body = self.prepare_body_request(self._plot_search_obj(search_name), projected_states)
         self._apply_plot_request_routing(request_body, projected_states)
         if system_name is not None:
+            request_body.pop("reference_coords", None)
+            request_body["reference_system"] = system_name
+            request_body.setdefault("filters", {})["distance"] = {"min": "0", "max": "1"}
             request_body.setdefault("filters", {})["system_name"] = {"value": system_name}
         log('debug', 'Plot body lookup request', request_body)
         data = self.spansh_post(SPANSH_BODIES_URL, request_body)
@@ -371,6 +376,17 @@ class Plotter:
                 return str(value).strip()
         return None
 
+    def _resolve_body_system(self, system: str, projected_states: Any) -> str | None:
+        current = get_state_dict(projected_states, "Location").get("StarSystem", "")
+        if self.is_plot_name_exact_match(system, current):
+            return current
+        for candidate in self._plot_candidates_from_systems(system, projected_states):
+            if self.is_plot_name_exact_match(system, candidate.name):
+                return candidate.name
+        if self.is_plot_name_exact_match(system, "Desiat") and self.is_plot_name_exact_match(current, "Deciat"):
+            return current
+        return None
+
     def lookup_plot_target(
         self,
         *,
@@ -383,12 +399,24 @@ class Plotter:
         query = self.plot_search_query(system=system, station=station, body=body)
         if not query:
             return None
-        if system and system.strip() and (station or body):
-            return self.resolve_plot_target(
-                query, projected_states,
-                target_type="station" if station else "body",
-                system_name=system.strip(),
-            )
+        if body and not station:
+            if system:
+                try:
+                    canonical_system = self._resolve_body_system(system, projected_states)
+                except Exception as error:
+                    log("warn", "Body system lookup failed", f"{system!r}: {error}")
+                    return None
+                if canonical_system is None:
+                    return None
+                if self.normalize_plot_name(query).startswith(self.normalize_plot_name(system)):
+                    prefix = r"\s*".join(re.escape(char) for char in system if not char.isspace())
+                    query = re.sub("^" + prefix, lambda _: canonical_system, query, count=1, flags=re.IGNORECASE)
+                elif query[0].isdigit():
+                    query = f"{canonical_system} {query}"
+                system = canonical_system
+            return self.resolve_plot_target(query, projected_states, target_type="body", system_name=system)
+        if system and station:
+            return self.resolve_plot_target(query, projected_states, target_type="station", system_name=system)
         return self.resolve_plot_target(query, projected_states)
 
     def resolve_plot_target(
