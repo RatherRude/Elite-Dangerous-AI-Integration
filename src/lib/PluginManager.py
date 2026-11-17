@@ -88,7 +88,7 @@ class PluginManager:
         namespace = self._namespaces[plugin]
         settings = plugin.get_ui_settings()
         if settings is not None:
-            settings = deepcopy(settings)
+            settings = namespace.presentation(settings)
             settings['key'] = namespace.guid
         return settings
 
@@ -174,11 +174,11 @@ class PluginManager:
                 except Exception as error:
                     log('error', f'Failed to check character availability for {key}: {error}')
                     active = False
-                result.append({
+                result.append(self._namespaces[plugin].presentation({
                     'plugin_guid': self._namespaces[plugin].guid, 'plugin_character_id': key,
                     'active': active, 'settings_config': definition.settings_config,
                     'default_avatar': definition.avatar, 'description': definition.description,
-                })
+                }))
         return result
 
     def update_plugin_character(self, guid: str, character_id: str, patch: dict) -> bool:
@@ -393,7 +393,7 @@ class PluginManager:
                 if module.model_providers is not None:
                     for provider in module.model_providers:
                         plugin_provider = PluginModelProvider(**{
-                            **deepcopy(provider),
+                            **namespace.presentation(provider),
                             'plugin_guid': namespace.guid,
                             'is_builtin': namespace.guid in self.builtin_plugin_guids,
                         })
@@ -464,7 +464,7 @@ class PluginManager:
     def publish_plugin_ui(self, plugin: PluginBase, *, broadcast: bool = True) -> None:
         namespace = self._namespaces[plugin]
         guid = namespace.guid
-        views = deepcopy(plugin.get_ui_views())
+        views = namespace.presentation(plugin.get_ui_views())
         ids = [view['id'] for view in views]
         if len(ids) != len(set(ids)) or any(not view_id or ':' in view_id for view_id in ids):
             raise ValueError('Plugin UI view IDs must be unique, nonempty and contain no colon')
@@ -475,13 +475,14 @@ class PluginManager:
             self.plugin_settings_configs[guid] = settings
         self.plugin_ui[guid] = {
             'views': views,
+            'translations': namespace.translations(plugin.get_ui_translations()),
             'state': self._get_ui_state(plugin),
         }
         for provider in self.plugin_model_providers:
             if provider['plugin_guid'] == guid:
                 definition = next((item for item in plugin.model_providers or [] if item['id'] == provider['id']), None)
                 if definition is not None:
-                    provider.update(deepcopy(definition))
+                    provider.update(namespace.presentation(definition))
         if broadcast:
             self.broadcast_plugin_ui()
 
@@ -564,13 +565,17 @@ class PluginManager:
             if action == 'ui_changed':
                 result = self._on_ui_changed(plugin, payload)
             else:
-                result = deepcopy(plugin.on_ui_action(action, payload))
+                result = self._namespaces[plugin].presentation(plugin.on_ui_action(action, payload))
             self._refresh_plugin_setting_contents(plugin)
             plugin.publish_ui()
             emit_message('plugin_ui_result', request_id=request_id, plugin_guid=plugin_guid, success=True, result=result)
         except Exception as error:
             log('error', f'Plugin UI action {action} failed: {error}')
-            emit_message('plugin_ui_result', request_id=request_id, plugin_guid=plugin_guid, success=False, error=str(error))
+            try:
+                error_text = self._namespaces[plugin].translation_key(str(error)) if plugin is not None else str(error)
+            except ValueError:
+                error_text = 'common.invalidAction'
+            emit_message('plugin_ui_result', request_id=request_id, plugin_guid=plugin_guid, success=False, error=error_text)
 
     def _publish_plugin_settings(self, plugin: PluginBase):
         """Publish asynchronously refreshed plugin UI metadata without config hooks."""
@@ -578,7 +583,7 @@ class PluginManager:
             guid = self._namespaces[plugin].guid
             self.publish_plugin_ui(plugin, broadcast=False)
             self.plugin_model_providers = [p for p in self.plugin_model_providers if p['plugin_guid'] != guid] + [
-                {**deepcopy(provider), 'plugin_guid': guid, 'is_builtin': guid in self.builtin_plugin_guids}
+                {**self._namespaces[plugin].presentation(provider), 'plugin_guid': guid, 'is_builtin': guid in self.builtin_plugin_guids}
                 for provider in plugin.model_providers or []
             ]
             self.broadcast_plugin_ui()
@@ -615,7 +620,8 @@ class PluginManager:
                     updated = next((p for p in plugin.model_providers or [] if p['id'] == provider['id']), None)
                     if updated is not None:
                         self.plugin_model_providers[index] = {
-                            **updated, 'plugin_guid': provider['plugin_guid'], 'is_builtin': provider['is_builtin'],
+                            **self._namespaces[plugin].presentation(updated),
+                            'plugin_guid': provider['plugin_guid'], 'is_builtin': provider['is_builtin'],
                         }
         return before != self.plugin_model_providers
 
