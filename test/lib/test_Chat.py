@@ -162,6 +162,7 @@ def chat(monkeypatch):
         "load_hud_color_matrix",
     ):
         monkeypatch.setattr(ChatModule, name, MagicMock())
+    monkeypatch.setattr("lib.actions.actions_ui.configure_plugin_ui", MagicMock())
 
     chat = MagicMock()
     for method in ("_start_session", "_start_inputs", "_start_plugins", "run_async", "_consume", "_process_ready", "_shutdown", "stop"):

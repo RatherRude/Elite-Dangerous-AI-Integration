@@ -760,6 +760,8 @@ class Chat:
         # Execute plugin helper ready hooks
         self._plugins_started = True
         self.plugin_manager.on_chat_start(self.plugin_helper)
+        from lib.actions.actions_ui import configure_plugin_ui
+        configure_plugin_ui(self.plugin_manager, self.action_manager)
         show_chat_message("info", "Plugins ready.")
 
         # Cue the user that we're ready to go.
@@ -1025,6 +1027,9 @@ def handle_command(chat: Chat, line: str):
                 _, projected_states = chat.event_manager.get_current_state()
                 handle_genui_command(data, projected_states)
                 return
+            if data.get("type") == "ui_section_result":
+                from lib.actions.actions_ui import handle_ui_section_result
+                handle_ui_section_result(data)
             if data.get("type") == "change_config":
                 partial = data.get("config")
                 if isinstance(partial, dict):
