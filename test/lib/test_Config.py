@@ -348,6 +348,8 @@ def test_default_config_uses_plugins_and_has_no_legacy_provider_settings(monkeyp
 
     config = ConfigModule.load_config()
 
+    assert config["input_device_name"] == "default"
+    assert config["output_device_name"] == "default"
     assert config["llm_provider"].startswith("plugin:")
     assert config["agent_llm_provider"].startswith("plugin:")
     assert config["embedding_provider"].startswith("plugin:")
