@@ -19,3 +19,15 @@ def test_lynx_highliner_is_known_ship_name():
     assert "Lynx Highliner" in known_ships
     assert "Panther Clipper MkII" in known_ships
     assert "Python" in known_ships
+
+
+def test_anaconda_mkii_has_large_pad_size():
+    ship_sizes = json.loads((ROOT / "src" / "assets" / "ship_sizes.json").read_text())
+
+    assert ship_sizes["anacondamkii"] == "L"
+
+
+def test_anaconda_mkii_is_known_ship_name():
+    from lib.actions.data import known_ships
+
+    assert "Anaconda Mk II" in known_ships

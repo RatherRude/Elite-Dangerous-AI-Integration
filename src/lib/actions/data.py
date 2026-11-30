@@ -1161,6 +1161,7 @@ known_ships = [
     "Alliance Chieftain",
     "Alliance Crusader",
     "Anaconda",
+    "Anaconda Mk II",
     "Asp Explorer",
     "Asp Scout",
     "Beluga Liner",
