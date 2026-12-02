@@ -706,9 +706,14 @@
                                 }
                                 @case ('update') {
                                     @if (availableUpdate$ | async; as update) {
-                                        <a mat-raised-button color="primary" [href]="update.releaseUrl" target="_blank" rel="noopener noreferrer">
-                                            Download
-                                        </a>
+                                        @if (canInstallUpdate) {
+                                            <a mat-button [href]="update.releaseUrl" target="_blank" rel="noopener noreferrer">Release page</a>
+                                            <button mat-raised-button color="primary" type="button" [disabled]="isInstallingUpdate" (click)="installUpdate(update)">
+                                                {{ isInstallingUpdate ? 'Preparing update…' : 'Download and install' }}
+                                            </button>
+                                        } @else {
+                                            <a mat-raised-button color="primary" [href]="update.releaseUrl" target="_blank" rel="noopener noreferrer">Download</a>
+                                        }
                                     }
                                 }
                             }

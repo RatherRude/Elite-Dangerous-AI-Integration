@@ -49,6 +49,7 @@ describe("Packaged build release checks", () => {
             "https://api.github.com/repos/RatherRude/Elite-Dangerous-AI-Integration/releases/latest",
         );
         expect(await firstValueFrom(service.availableUpdate$)).toEqual({
+            releaseTag: "v4.10.0",
             releaseName: "v4.10.0",
             releaseUrl: "https://github.com/RatherRude/Elite-Dangerous-AI-Integration/releases/tag/v4.10.0",
         });

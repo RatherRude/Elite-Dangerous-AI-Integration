@@ -70,6 +70,9 @@ jobs:
           cache: "npm"
           cache-dependency-path: ui/package-lock.json
 
+      - name: Test Windows update installer handoff
+        run: node --test test/electron/windows-update.test.js
+
       - name: Install electron dependencies
         working-directory: .
         run: npm run install:electron

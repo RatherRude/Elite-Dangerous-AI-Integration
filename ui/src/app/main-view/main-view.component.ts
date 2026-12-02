@@ -243,9 +243,16 @@ export class MainViewComponent implements OnInit, OnDestroy {
             map(([config, update]) => config?.cn_autostart ? update : null),
             filter(Boolean),
             take(1),
-        ).subscribe(({ releaseName, releaseUrl }) => {
-            this.snackBar.open(`Update available: ${releaseName}`, "Download", { duration: 10000 })
-                .onAction().subscribe(() => window.open(releaseUrl, "_blank", "noopener,noreferrer"));
+        ).subscribe(update => {
+            const action = this.tauri.canInstallUpdate ? "Install" : "Download";
+            this.snackBar.open(`Update available: ${update.releaseName}`, action, { duration: 10000 })
+                .onAction().subscribe(() => {
+                    if (this.tauri.canInstallUpdate) {
+                        void this.tauri.installUpdate(update);
+                    } else {
+                        window.open(update.releaseUrl, "_blank", "noopener,noreferrer");
+                    }
+                });
         });
         this.tauri.runExe();
         this.tauri.checkForUpdates();

@@ -16,6 +16,7 @@ import type { BuildInfo } from "../../environments/build-info";
 import { ScreenInfo } from "../models/screen-info";
 
 export interface AvailableUpdate {
+    releaseTag: string;
     releaseName: string;
     releaseUrl: string;
 }
@@ -45,6 +46,7 @@ function isNewerRelease(latestTag: string, installedTag: string): boolean {
 declare global {
     interface Window {
         electronAPI?: {
+            canInstallUpdate?: boolean;
             invoke: (call: string, opts?: any) => Promise<any>;
             onStdout: (callback: (value: any) => void) => Promise<void> | void;
             onStderr: (callback: (value: any) => void) => Promise<void> | void;
@@ -411,6 +413,8 @@ export class TauriService {
     }`;
     public readonly commitHash = environment.COMMIT_HASH;
     public readonly buildInfo: BuildInfo = environment.BUILD_INFO;
+    public readonly canInstallUpdate = window.electronAPI?.canInstallUpdate === true;
+    public isInstallingUpdate = false;
     public readonly windowCloseCallbacks = [] as ((event: Event) => void)[];
     private runModeSubject = new BehaviorSubject<
         "starting" | "configuring" | "running" | "error"
@@ -824,6 +828,7 @@ export class TauriService {
             if (!releaseVersionPattern.test(release.tag_name) || !release.html_url) return;
 
             const notice: AvailableUpdate = {
+                releaseTag: release.tag_name,
                 releaseName: release.name || release.tag_name,
                 releaseUrl: release.html_url,
             };
@@ -837,12 +842,33 @@ export class TauriService {
         }
     }
 
+    async installUpdate(update: AvailableUpdate): Promise<void> {
+        const desktop = window.electronAPI;
+        if (!this.canInstallUpdate || !desktop || this.isInstallingUpdate) return;
+
+        this.isInstallingUpdate = true;
+        const progress = this.snackBar.open("Preparing update…");
+        try {
+            await desktop.invoke("install_windows_update", update.releaseTag);
+        } catch (error) {
+            console.error("Could not prepare installer:", error);
+            this.snackBar.open(
+                "Could not prepare the installer. If antivirus blocked it, review your security history.",
+                "Release page",
+                { duration: 15000 },
+            ).onAction().subscribe(() => window.open(update.releaseUrl, "_blank", "noopener,noreferrer"));
+        } finally {
+            progress.dismiss();
+            this.isInstallingUpdate = false;
+        }
+    }
+
     async onWindowClose(event: Event): Promise<void> {
         console.log('Window close requested, running callbacks');
-        //event.preventDefault();
-        // Promise all windowCloseCallbacks
-        await Promise.all(this.windowCloseCallbacks.map(callback => callback(event)));
-        // confirm close to electron
-        await window.electronAPI?.confirmWindowClose();
+        try {
+            await Promise.all(this.windowCloseCallbacks.map(callback => callback(event)));
+        } finally {
+            await window.electronAPI?.confirmWindowClose();
+        }
     }
 }

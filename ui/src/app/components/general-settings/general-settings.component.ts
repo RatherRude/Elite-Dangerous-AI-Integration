@@ -19,7 +19,7 @@ import {
 } from "@angular/material/form-field";
 import { MatSlideToggle } from "@angular/material/slide-toggle";
 import { MatOptgroup, MatOption, MatSelect } from "@angular/material/select";
-import { OverlayRuntimeInfo, TauriService, VRCompatibilityState, VRIntegrationAction } from "../../services/tauri.service";
+import { AvailableUpdate, OverlayRuntimeInfo, TauriService, VRCompatibilityState, VRIntegrationAction } from "../../services/tauri.service";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { FormsModule } from "@angular/forms";
 import { MatInputModule } from "@angular/material/input";
@@ -117,6 +117,15 @@ export class GeneralSettingsComponent implements OnDestroy {
     readonly buildInfo = this.tauriService.buildInfo;
     readonly availableUpdate$ = this.tauriService.availableUpdate$;
     readonly stableReleaseSinceBeta$ = this.tauriService.stableReleaseSinceBeta$;
+    readonly canInstallUpdate = this.tauriService.canInstallUpdate;
+
+    get isInstallingUpdate(): boolean {
+        return this.tauriService.isInstallingUpdate;
+    }
+
+    installUpdate(update: AvailableUpdate): void {
+        void this.tauriService.installUpdate(update);
+    }
 
     constructor(
         private configService: ConfigService,

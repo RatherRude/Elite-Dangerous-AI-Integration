@@ -17,6 +17,7 @@ import { MainViewComponent } from "./main-view.component";
 
 describe("Startup update notification", () => {
     const release = {
+        releaseTag: "v5.0.0",
         releaseName: "COVAS:NEXT v5.0",
         releaseUrl: "https://github.com/RatherRude/Elite-Dangerous-AI-Integration/releases/tag/v5.0",
     };
@@ -25,20 +26,25 @@ describe("Startup update notification", () => {
     let stableReleaseSinceBeta$: BehaviorSubject<AvailableUpdate | null>;
     let download$: Subject<void>;
     let openToast: jasmine.Spy;
+    let installUpdate: jasmine.Spy;
     let fixture: ComponentFixture<MainViewComponent>;
 
-    function render(buildInfo: BuildInfo = { channel: "stable", version: "v4.4.2", builtAt: "2026-11-01T00:00:00Z" }): void {
+    function render(
+        buildInfo: BuildInfo = { channel: "stable", version: "v4.4.2", builtAt: "2026-11-01T00:00:00Z" },
+        canInstallUpdate = false,
+    ): void {
         config$ = new BehaviorSubject<Config | null>(null);
         availableUpdate$ = new BehaviorSubject<AvailableUpdate | null>(null);
         stableReleaseSinceBeta$ = new BehaviorSubject<AvailableUpdate | null>(null);
         download$ = new Subject<void>();
         openToast = jasmine.createSpy("open").and.returnValue({ onAction: () => download$ });
+        installUpdate = jasmine.createSpy("installUpdate").and.resolveTo();
         TestBed.configureTestingModule({
             providers: [
                 provideNoopAnimations(),
                 { provide: MatSnackBar, useValue: { open: openToast } },
                 { provide: TauriService, useValue: {
-                    buildInfo, availableUpdate$, stableReleaseSinceBeta$, runMode$: of("configuring"),
+                    buildInfo, canInstallUpdate, installUpdate, availableUpdate$, stableReleaseSinceBeta$, runMode$: of("configuring"),
                     runExe: jasmine.createSpy("runExe"),
                     checkForUpdates: jasmine.createSpy("checkForUpdates"),
                     getOverlayRuntimeInfo: async () => null,
@@ -128,5 +134,16 @@ describe("Startup update notification", () => {
         expect(releaseLink?.href).toBe(release.releaseUrl);
         expect(view.textContent).toContain("was released after this beta build");
         expect(openToast).not.toHaveBeenCalled();
+    });
+
+    it("routes the Windows auto-launch toast to the installer", () => {
+        render(undefined, true);
+        setAutoLaunch(true);
+        availableUpdate$.next(release);
+
+        expect(openToast).toHaveBeenCalledOnceWith(`Update available: ${release.releaseName}`, "Install", jasmine.any(Object));
+        download$.next();
+        download$.complete();
+        expect(installUpdate).toHaveBeenCalledOnceWith(release);
     });
 });
