@@ -2,6 +2,7 @@ import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { provideNoopAnimations } from "@angular/platform-browser/animations";
 import { BehaviorSubject, NEVER, Subject, of } from "rxjs";
+import type { BuildInfo } from "../../environments/build-info";
 import { GeneralSettingsComponent } from "../components/general-settings/general-settings.component";
 import { CharacterService } from "../services/character.service";
 import { ChatService } from "../services/chat.service";
@@ -21,13 +22,15 @@ describe("Startup update notification", () => {
     };
     let config$: BehaviorSubject<Config | null>;
     let availableUpdate$: BehaviorSubject<AvailableUpdate | null>;
+    let stableReleaseSinceBeta$: BehaviorSubject<AvailableUpdate | null>;
     let download$: Subject<void>;
     let openToast: jasmine.Spy;
     let fixture: ComponentFixture<MainViewComponent>;
 
-    beforeEach(() => {
+    function render(buildInfo: BuildInfo = { channel: "stable", version: "v4.4.2", builtAt: "2026-11-01T00:00:00Z" }): void {
         config$ = new BehaviorSubject<Config | null>(null);
         availableUpdate$ = new BehaviorSubject<AvailableUpdate | null>(null);
+        stableReleaseSinceBeta$ = new BehaviorSubject<AvailableUpdate | null>(null);
         download$ = new Subject<void>();
         openToast = jasmine.createSpy("open").and.returnValue({ onAction: () => download$ });
         TestBed.configureTestingModule({
@@ -35,7 +38,7 @@ describe("Startup update notification", () => {
                 provideNoopAnimations(),
                 { provide: MatSnackBar, useValue: { open: openToast } },
                 { provide: TauriService, useValue: {
-                    availableUpdate$, runMode$: of("configuring"),
+                    buildInfo, availableUpdate$, stableReleaseSinceBeta$, runMode$: of("configuring"),
                     runExe: jasmine.createSpy("runExe"),
                     checkForUpdates: jasmine.createSpy("checkForUpdates"),
                     getOverlayRuntimeInfo: async () => null,
@@ -60,7 +63,7 @@ describe("Startup update notification", () => {
         fixture = TestBed.createComponent(MainViewComponent);
         spyOn(fixture.componentInstance, "start").and.resolveTo();
         fixture.detectChanges();
-    });
+    }
 
     function setAutoLaunch(enabled: boolean): void {
         config$.next({ cn_autostart: enabled } as Config);
@@ -68,6 +71,7 @@ describe("Startup update notification", () => {
     }
 
     it("adds a checklist entry with a download link when auto-launch is off", () => {
+        render();
         setAutoLaunch(false);
         const view: HTMLElement = fixture.nativeElement;
         expect(view.textContent).not.toContain("Update available");
@@ -87,6 +91,7 @@ describe("Startup update notification", () => {
 
     for (const releaseArrivesFirst of [true, false]) {
         it(`shows one download toast when ${releaseArrivesFirst ? "the update" : "the config"} arrives first`, () => {
+            render();
             const publishRelease = () => availableUpdate$.next(release);
             const enableAutoLaunch = () => setAutoLaunch(true);
             const [first, second] = releaseArrivesFirst ? [publishRelease, enableAutoLaunch] : [enableAutoLaunch, publishRelease];
@@ -103,4 +108,25 @@ describe("Startup update notification", () => {
             expect(openLink).toHaveBeenCalledOnceWith(release.releaseUrl, "_blank", "noopener,noreferrer");
         });
     }
+
+    it("shows beta age and a newer stable release in the checklist even with auto-launch on", () => {
+        const builtAt = new Date(Date.now() - 3.5 * 86_400_000).toISOString();
+        render({ channel: "beta", version: "v5.0.0-beta.1", builtAt });
+        setAutoLaunch(true);
+
+        const view: HTMLElement = fixture.nativeElement;
+        const betaRow = Array.from(view.querySelectorAll<HTMLButtonElement>(".preflight-item"))
+            .find(button => button.textContent?.includes("Beta build"));
+        expect(betaRow?.textContent).toContain("3 days old");
+        betaRow?.click();
+        fixture.detectChanges();
+        expect(view.textContent).toContain("v5.0.0-beta.1");
+
+        stableReleaseSinceBeta$.next(release);
+        fixture.detectChanges();
+        const releaseLink = view.querySelector<HTMLAnchorElement>(".preflight-detail a");
+        expect(releaseLink?.href).toBe(release.releaseUrl);
+        expect(view.textContent).toContain("was released after this beta build");
+        expect(openToast).not.toHaveBeenCalled();
+    });
 });

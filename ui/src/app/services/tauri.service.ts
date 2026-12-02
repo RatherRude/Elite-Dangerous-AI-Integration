@@ -12,11 +12,34 @@ import {
     take,
 } from "rxjs";
 import { environment } from "../../environments/environment";
+import type { BuildInfo } from "../../environments/build-info";
 import { ScreenInfo } from "../models/screen-info";
 
 export interface AvailableUpdate {
     releaseName: string;
     releaseUrl: string;
+}
+
+interface GitHubRelease {
+    tag_name: string;
+    name: string | null;
+    html_url: string;
+    published_at: string;
+}
+
+// Accept the historical comma in the v4.2,0 tag as a patch separator.
+const releaseVersionPattern = /^v?(\d+)\.(\d+)[.,](\d+)$/;
+
+function isNewerRelease(latestTag: string, installedTag: string): boolean {
+    const latest = releaseVersionPattern.exec(latestTag);
+    const installed = releaseVersionPattern.exec(installedTag);
+    if (!latest || !installed) return false;
+
+    for (let part = 1; part <= 3; part++) {
+        const difference = Number(latest[part]) - Number(installed[part]);
+        if (difference !== 0) return difference > 0;
+    }
+    return false;
 }
 
 declare global {
@@ -387,6 +410,7 @@ export class TauriService {
         Math.random().toString(36).substring(2, 15)
     }`;
     public readonly commitHash = environment.COMMIT_HASH;
+    public readonly buildInfo: BuildInfo = environment.BUILD_INFO;
     public readonly windowCloseCallbacks = [] as ((event: Event) => void)[];
     private runModeSubject = new BehaviorSubject<
         "starting" | "configuring" | "running" | "error"
@@ -397,6 +421,8 @@ export class TauriService {
     private backendCommandReadySubject = new BehaviorSubject<boolean>(false);
     private readonly availableUpdateSubject = new BehaviorSubject<AvailableUpdate | null>(null);
     public readonly availableUpdate$ = this.availableUpdateSubject.asObservable();
+    private readonly stableReleaseSinceBetaSubject = new BehaviorSubject<AvailableUpdate | null>(null);
+    public readonly stableReleaseSinceBeta$ = this.stableReleaseSinceBetaSubject.asObservable();
 
     // ReplaySubject to expose the lines as an Observable
     private messagesSubject = new ReplaySubject<BaseMessage>(100);
@@ -784,63 +810,27 @@ export class TauriService {
         });
     }
 
-    // Update check functionality
     public async checkForUpdates(): Promise<void> {
+        const build = this.buildInfo;
+        if (build.channel === "development") return;
+
         try {
-            // Get the current commit hash from the Tauri app
-            console.log("Commit hash:", this.commitHash);
-
-            // Skip update check for development builds
-            if (this.commitHash === "development") {
-                console.log("Development build, skipping update check");
-                return;
-            }
-
-            if (this.commitHash === "__COMMIT_HASH_PLACEHOLDER__") {
-                throw new Error(
-                    "__COMMIT_HASH_PLACEHOLDER__ placeholder not correctly resolved. Please check your build configuration.",
-                );
-            }
-
-            // Check for updates from GitHub API
-            console.log("Checking for updates...");
             const response = await fetch(
-                "https://api.github.com/repos/RatherRude/Elite-Dangerous-AI-Integration/releases",
+                "https://api.github.com/repos/RatherRude/Elite-Dangerous-AI-Integration/releases/latest",
             );
+            if (!response.ok) return;
 
-            if (response.ok) {
-                const releaseData = await response.json();
-                const tagName = releaseData[0].tag_name;
-                const releaseUrl = releaseData[0].html_url;
-                const releaseName = releaseData[0].name;
-                console.log(
-                    "Latest release:",
-                    releaseName,
-                    "with tag:",
-                    tagName,
-                );
+            const release: GitHubRelease = await response.json();
+            if (!releaseVersionPattern.test(release.tag_name) || !release.html_url) return;
 
-                // Get the commit id for the release tag
-                const tagResponse = await fetch(
-                    `https://api.github.com/repos/RatherRude/Elite-Dangerous-AI-Integration/git/ref/tags/${tagName}`,
-                );
-
-                if (tagResponse.ok) {
-                    const tagData = await tagResponse.json();
-                    const releaseCommit = tagData.object.sha;
-                    console.log("Release commit hash:", releaseCommit);
-
-                    if (
-                        releaseCommit !== this.commitHash
-                    ) {
-                        this.availableUpdateSubject.next({
-                            releaseName: releaseName || tagName,
-                            releaseUrl,
-                        });
-                    } else {
-                        console.log("Application is up to date");
-                    }
-                }
+            const notice: AvailableUpdate = {
+                releaseName: release.name || release.tag_name,
+                releaseUrl: release.html_url,
+            };
+            if (build.channel === "stable" && isNewerRelease(release.tag_name, build.version)) {
+                this.availableUpdateSubject.next(notice);
+            } else if (build.channel === "beta" && Date.parse(release.published_at) > Date.parse(build.builtAt)) {
+                this.stableReleaseSinceBetaSubject.next(notice);
             }
         } catch (error) {
             console.error("Error checking for updates:", error);

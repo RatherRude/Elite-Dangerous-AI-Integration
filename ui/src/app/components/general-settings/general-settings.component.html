@@ -96,19 +96,25 @@
                             </span>
                         </button>
 
-                        @if (!config.cn_autostart && (availableUpdate$ | async)) {
+                        @if (buildInfo.channel === 'beta' || (!config.cn_autostart && (availableUpdate$ | async))) {
                             <button
                                 type="button"
-                                class="preflight-item needs-attention"
+                                class="preflight-item"
+                                [class.needs-attention]="buildInfo.channel !== 'beta'"
                                 [class.active]="activePreflightItem === 'update'"
                                 (mouseenter)="setActivePreflightItem('update')"
                                 (focusin)="setActivePreflightItem('update')"
                                 (click)="setActivePreflightItem('update')">
                                 <mat-icon class="preflight-kind-icon">system_update_alt</mat-icon>
-                                <mat-icon class="preflight-status-icon">priority_high</mat-icon>
+                                <mat-icon class="preflight-status-icon">{{ buildInfo.channel === 'beta' ? 'info' : 'priority_high' }}</mat-icon>
                                 <span class="preflight-category-copy">
-                                    <span>Software Update</span>
-                                    <strong>Update available</strong>
+                                    @if (buildInfo.channel === 'beta') {
+                                        <span>Beta build</span>
+                                        <strong>{{ betaBuildAge }}</strong>
+                                    } @else {
+                                        <span>Software Update</span>
+                                        <strong>Update available</strong>
+                                    }
                                 </span>
                             </button>
                         }
@@ -643,6 +649,16 @@
                             @case ('update') {
                                 @if (availableUpdate$ | async; as update) {
                                     <p class="preflight-helper-text"><strong>{{ update.releaseName }}</strong> is available.</p>
+                                } @else if (buildInfo.channel === 'beta') {
+                                    <p class="preflight-helper-text">
+                                        Beta build{{ buildInfo.version ? ' ' + buildInfo.version : '' }} from {{ buildInfo.builtAt | date:'mediumDate' }}.
+                                    </p>
+                                    @if (stableReleaseSinceBeta$ | async; as release) {
+                                        <p class="preflight-helper-text">
+                                            <a [href]="release.releaseUrl" target="_blank" rel="noopener noreferrer">{{ release.releaseName }}</a>
+                                            was released after this beta build.
+                                        </p>
+                                    }
                                 }
                             }
                         }
