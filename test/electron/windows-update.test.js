@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { downloadWindowsUpdate, queueWindowsInstaller } from '../../electron/windows-update.js';
+import { downloadWindowsUpdate } from '../../electron/windows-update.js';
 
 const tag = 'v4.4.2';
 const installerBytes = Buffer.from('test MSI contents');
@@ -81,23 +82,39 @@ test('Windows launcher waits for both old app and backend before opening the ins
   const command = `@echo off\r\necho started>"${marker}"\r\n`;
   await writeFile(installer, command);
 
-  const oldApp = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true });
   const oldBackend = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true });
+  const moduleUrl = new URL('../../electron/windows-update.js', import.meta.url).href;
+  const oldAppScript = `
+    import { queueWindowsInstaller } from ${JSON.stringify(moduleUrl)};
+    process.stdin.resume();
+    await queueWindowsInstaller(${JSON.stringify({
+      directory, installer, digest: createHash('sha256').update(command).digest('hex'),
+    })}, {
+      appExe: ${JSON.stringify(path.join(temp, 'covas-old-test.exe'))},
+      backendExe: ${JSON.stringify(path.join(temp, 'covas-backend-test.exe'))},
+      parentPid: process.pid,
+      pids: [process.pid, ${oldBackend.pid}],
+    });
+    process.send('ready');
+    process.stdin.once('end', () => process.disconnect());
+  `;
+  const oldApp = spawn(process.execPath, ['--input-type=module', '-e', oldAppScript], {
+    stdio: ['pipe', 'ignore', 'inherit', 'ipc'],
+    windowsHide: true,
+  });
   t.after(() => {
     oldApp.kill();
     oldBackend.kill();
   });
-  await queueWindowsInstaller({
-    directory, installer, digest: createHash('sha256').update(command).digest('hex'),
-  }, {
-    appExe: path.join(temp, 'covas-old-test.exe'),
-    backendExe: path.join(temp, 'covas-backend-test.exe'),
-    parentPid: oldApp.pid,
-    pids: [oldApp.pid, oldBackend.pid],
-  });
+  await Promise.race([
+    once(oldApp, 'message'),
+    once(oldApp, 'exit').then(([code]) => { throw new Error(`The app exited before the launcher was ready (${code}).`); }),
+  ]);
 
   await assert.rejects(access(marker), { code: 'ENOENT' });
-  oldApp.kill();
+  const appExit = once(oldApp, 'exit');
+  oldApp.stdin.end();
+  assert.deepEqual(await appExit, [0, null]);
   await delay(750);
   await assert.rejects(access(marker), { code: 'ENOENT' });
   oldBackend.kill();

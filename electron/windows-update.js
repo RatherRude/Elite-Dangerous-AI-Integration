@@ -65,8 +65,7 @@ export async function queueWindowsInstaller(download, { appExe, backendExe, pare
   const script = await readFile(new URL('./windows-update-launcher.ps1', import.meta.url), 'utf8');
   const ready = path.join(download.directory, 'launcher-ready');
   const status = path.join(download.directory, 'launcher-status');
-  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  // The detached host does not need stdin or access to the app's ASAR archive.
+  const system32 = path.join(process.env.SystemRoot, 'System32');
   const command = `
     $ErrorActionPreference = 'Stop'
     try {
@@ -79,14 +78,18 @@ export async function queueWindowsInstaller(download, { appExe, backendExe, pare
   `;
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => name.toLowerCase() !== 'psmodulepath'));
-  const launcher = spawn(powershell, [
-    '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64'),
+  const encoded = Buffer.from(command, 'utf16le').toString('base64');
+  // Windows PowerShell exits without running commands when it has no console.
+  // START gives it cmd's hidden console and lets it outlive the app.
+  const launcher = spawn(path.join(system32, 'cmd.exe'), [
+    '/d', '/s', '/c', `start "" /b "%COVAS_UPDATE_POWERSHELL%" -NoProfile -NonInteractive -EncodedCommand ${encoded}`,
   ], {
-    detached: true,
+    windowsVerbatimArguments: true,
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'pipe'],
     env: {
       ...env,
+      COVAS_UPDATE_POWERSHELL: path.join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       COVAS_UPDATE_SCRIPT: script,
       COVAS_UPDATE_INSTALLER: download.installer,
       COVAS_UPDATE_DIGEST: download.digest,
@@ -107,7 +110,7 @@ export async function queueWindowsInstaller(download, { appExe, backendExe, pare
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
       if (spawnError) throw spawnError;
-      if (launcher.exitCode !== null || launcher.signalCode !== null) {
+      if ((launcher.exitCode !== null && launcher.exitCode !== 0) || launcher.signalCode !== null) {
         const phase = await readFile(status, 'utf8').catch(() => 'No startup status was written');
         throw new Error(`The Windows installer launcher exited (${launcher.exitCode ?? launcher.signalCode}). ${phase}. ${diagnostics.trim()}`);
       }
@@ -118,7 +121,8 @@ export async function queueWindowsInstaller(download, { appExe, backendExe, pare
       }
       await delay(100);
     }
-    throw new Error('The Windows installer launcher did not become ready.');
+    const phase = await readFile(status, 'utf8').catch(() => 'No startup status was written');
+    throw new Error(`The Windows installer launcher did not become ready. ${phase}. ${diagnostics.trim()}`);
   } catch (error) {
     launcher.kill();
     throw error;
