@@ -6,6 +6,7 @@ $deadline = [Diagnostics.Stopwatch]::StartNew()
 try {
     $parent = [Diagnostics.Process]::GetProcessById([int]$env:COVAS_UPDATE_PARENT)
     $null = $parent.Handle
+    [IO.File]::WriteAllText($env:COVAS_UPDATE_STATUS, 'Opened the old app process')
     $processes = Get-CimInstance Win32_Process
     $oldPids = [Collections.Generic.HashSet[int]]::new()
     foreach ($id in ($env:COVAS_UPDATE_PIDS -split ',')) {
@@ -30,6 +31,7 @@ try {
         }
     }
     [IO.File]::WriteAllText($ready, '')
+    [IO.File]::WriteAllText($env:COVAS_UPDATE_STATUS, 'Waiting for the old app to exit')
     if (-not $parent.WaitForExit(60000)) { throw 'COVAS:NEXT did not close in time.' }
 
     $appName = [IO.Path]::GetFileNameWithoutExtension($env:COVAS_UPDATE_APP)
@@ -54,8 +56,7 @@ try {
     }
 } catch {
     if (-not (Test-Path -LiteralPath $ready)) {
-        [Console]::Error.WriteLine($_.ToString())
-        exit 1
+        throw
     } else {
         Add-Type -AssemblyName System.Windows.Forms
         $message = "The COVAS:NEXT update could not be installed. The installer may have been blocked or quarantined, or the old app may still be running. Review Windows Security or your antivirus history and try the official release page manually.`n`n$($_.Exception.Message)`n`nOpen the release page?"
@@ -65,5 +66,7 @@ try {
         }
     }
 } finally {
-    Remove-Item -LiteralPath (Split-Path -Parent $installer) -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $ready) {
+        Remove-Item -LiteralPath (Split-Path -Parent $installer) -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

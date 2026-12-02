@@ -64,9 +64,19 @@ export async function downloadWindowsUpdate(tag, tempPath, fetch) {
 export async function queueWindowsInstaller(download, { appExe, backendExe, parentPid, pids }) {
   const script = await readFile(new URL('./windows-update-launcher.ps1', import.meta.url), 'utf8');
   const ready = path.join(download.directory, 'launcher-ready');
+  const status = path.join(download.directory, 'launcher-status');
   const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   // The detached host does not need stdin or access to the app's ASAR archive.
-  const command = "$ErrorActionPreference = 'Stop'; & ([ScriptBlock]::Create($env:COVAS_UPDATE_SCRIPT))";
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    try {
+      [IO.File]::WriteAllText($env:COVAS_UPDATE_STATUS, 'PowerShell started')
+      & ([ScriptBlock]::Create($env:COVAS_UPDATE_SCRIPT))
+    } catch {
+      [IO.File]::AppendAllText($env:COVAS_UPDATE_STATUS, [Environment]::NewLine + $_.ToString())
+      exit 1
+    }
+  `;
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => name.toLowerCase() !== 'psmodulepath'));
   const launcher = spawn(powershell, [
@@ -81,6 +91,7 @@ export async function queueWindowsInstaller(download, { appExe, backendExe, pare
       COVAS_UPDATE_INSTALLER: download.installer,
       COVAS_UPDATE_DIGEST: download.digest,
       COVAS_UPDATE_READY: ready,
+      COVAS_UPDATE_STATUS: status,
       COVAS_UPDATE_PARENT: String(parentPid),
       COVAS_UPDATE_PIDS: pids.join(','),
       COVAS_UPDATE_APP: appExe,
@@ -97,7 +108,8 @@ export async function queueWindowsInstaller(download, { appExe, backendExe, pare
     while (Date.now() < deadline) {
       if (spawnError) throw spawnError;
       if (launcher.exitCode !== null || launcher.signalCode !== null) {
-        throw new Error(diagnostics.trim() || `The Windows installer launcher exited (${launcher.exitCode ?? launcher.signalCode}).`);
+        const phase = await readFile(status, 'utf8').catch(() => 'No startup status was written');
+        throw new Error(`The Windows installer launcher exited (${launcher.exitCode ?? launcher.signalCode}). ${phase}. ${diagnostics.trim()}`);
       }
       if (await access(ready).then(() => true, () => false)) {
         launcher.unref();
