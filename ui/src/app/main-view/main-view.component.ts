@@ -239,8 +239,8 @@ export class MainViewComponent implements OnInit, OnDestroy {
                 this.currentGameModeIcon = this.getCurrentGameModeIcon(this.currentStatusData);
             });
 
-        this.updateSubscription = combineLatest([this.configService.config$, this.tauri.availableUpdate$]).pipe(
-            map(([config, update]) => config?.cn_autostart ? update : null),
+        this.updateSubscription = combineLatest([this.configService.config$, this.tauri.availableUpdate$, this.tauri.runMode$]).pipe(
+            map(([config, update, mode]) => config?.cn_autostart || mode === "running" || mode === "error" ? update : null),
             filter(Boolean),
             take(1),
         ).subscribe(update => {

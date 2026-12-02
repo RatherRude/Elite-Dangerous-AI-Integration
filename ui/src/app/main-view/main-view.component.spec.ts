@@ -23,6 +23,7 @@ describe("Startup update notification", () => {
     };
     let config$: BehaviorSubject<Config | null>;
     let availableUpdate$: BehaviorSubject<AvailableUpdate | null>;
+    let runMode$: BehaviorSubject<MainViewComponent["runMode"]>;
     let stableReleaseSinceBeta$: BehaviorSubject<AvailableUpdate | null>;
     let download$: Subject<void>;
     let openToast: jasmine.Spy;
@@ -35,6 +36,7 @@ describe("Startup update notification", () => {
     ): void {
         config$ = new BehaviorSubject<Config | null>(null);
         availableUpdate$ = new BehaviorSubject<AvailableUpdate | null>(null);
+        runMode$ = new BehaviorSubject<MainViewComponent["runMode"]>("configuring");
         stableReleaseSinceBeta$ = new BehaviorSubject<AvailableUpdate | null>(null);
         download$ = new Subject<void>();
         openToast = jasmine.createSpy("open").and.returnValue({ onAction: () => download$ });
@@ -44,7 +46,7 @@ describe("Startup update notification", () => {
                 provideNoopAnimations(),
                 { provide: MatSnackBar, useValue: { open: openToast } },
                 { provide: TauriService, useValue: {
-                    buildInfo, canInstallUpdate, installUpdate, availableUpdate$, stableReleaseSinceBeta$, runMode$: of("configuring"),
+                    buildInfo, canInstallUpdate, installUpdate, availableUpdate$, stableReleaseSinceBeta$, runMode$,
                     runExe: jasmine.createSpy("runExe"),
                     checkForUpdates: jasmine.createSpy("checkForUpdates"),
                     getOverlayRuntimeInfo: async () => null,
@@ -145,5 +147,16 @@ describe("Startup update notification", () => {
         download$.next();
         download$.complete();
         expect(installUpdate).toHaveBeenCalledOnceWith(release);
+    });
+
+    it("shows an update toast after a manual start hides the checklist", () => {
+        render();
+        setAutoLaunch(false);
+        runMode$.next("running");
+        expect(openToast).not.toHaveBeenCalled();
+
+        availableUpdate$.next(release);
+        runMode$.next("error");
+        expect(openToast).toHaveBeenCalledOnceWith(`Update available: ${release.releaseName}`, "Download", jasmine.any(Object));
     });
 });
