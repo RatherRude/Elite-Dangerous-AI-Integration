@@ -53,7 +53,10 @@ try {
         throw "Windows Installer did not complete successfully (exit code $($result.ExitCode))."
     }
 } catch {
-    if (Test-Path -LiteralPath $ready) {
+    if (-not (Test-Path -LiteralPath $ready)) {
+        [Console]::Error.WriteLine($_.ToString())
+        exit 1
+    } else {
         Add-Type -AssemblyName System.Windows.Forms
         $message = "The COVAS:NEXT update could not be installed. The installer may have been blocked or quarantined, or the old app may still be running. Review Windows Security or your antivirus history and try the official release page manually.`n`n$($_.Exception.Message)`n`nOpen the release page?"
         $answer = [Windows.Forms.MessageBox]::Show($message, 'COVAS:NEXT Update', 'YesNo', 'Warning')

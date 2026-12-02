@@ -65,14 +65,18 @@ export async function queueWindowsInstaller(download, { appExe, backendExe, pare
   const script = await readFile(new URL('./windows-update-launcher.ps1', import.meta.url), 'utf8');
   const ready = path.join(download.directory, 'launcher-ready');
   const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  // Keep the command line short and send only the bundled launcher over stdin.
+  const command = '& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))';
+  const env = Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => name.toLowerCase() !== 'psmodulepath'));
   const launcher = spawn(powershell, [
-    '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64'),
+    '-NoProfile', '-NonInteractive', '-Command', command,
   ], {
     detached: true,
     windowsHide: true,
-    stdio: 'ignore',
+    stdio: ['pipe', 'ignore', 'pipe'],
     env: {
-      ...process.env,
+      ...env,
       COVAS_UPDATE_INSTALLER: download.installer,
       COVAS_UPDATE_DIGEST: download.digest,
       COVAS_UPDATE_READY: ready,
@@ -83,14 +87,22 @@ export async function queueWindowsInstaller(download, { appExe, backendExe, pare
     },
   });
   let spawnError;
+  let diagnostics = '';
   launcher.once('error', error => { spawnError = error; });
+  launcher.stdin.on('error', error => { spawnError ??= error; });
+  launcher.stderr.setEncoding('utf8');
+  launcher.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-4096); });
+  launcher.stdin.end(script);
   try {
     const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
       if (spawnError) throw spawnError;
-      if (launcher.exitCode !== null) throw new Error('The Windows installer launcher could not start.');
+      if (launcher.exitCode !== null || launcher.signalCode !== null) {
+        throw new Error(diagnostics.trim() || `The Windows installer launcher exited (${launcher.exitCode ?? launcher.signalCode}).`);
+      }
       if (await access(ready).then(() => true, () => false)) {
         launcher.unref();
+        launcher.stderr.destroy();
         return;
       }
       await delay(100);

@@ -6,6 +6,16 @@ permissions:
   contents: read
 
 jobs:
+  windows-update-test:
+    name: Test Windows update installer handoff
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - run: node --test test/electron/windows-update.test.js
+
   pyinstaller-build:
     name: Build Executable
     runs-on: windows-latest
@@ -69,9 +79,6 @@ jobs:
           node-version: lts/*
           cache: "npm"
           cache-dependency-path: ui/package-lock.json
-
-      - name: Test Windows update installer handoff
-        run: node --test test/electron/windows-update.test.js
 
       - name: Install electron dependencies
         working-directory: .
