@@ -637,17 +637,17 @@ def disembark(args, projected_states):
     setGameWindowActive()
     current_status = get_state_dict(projected_states, 'CurrentStatus')
     flags = current_status.get('flags', {})
-    if not flags.get('Landed'):
-        return "Impossible because the ship isn't currently landed."
+    if not flags.get('Landed') and not flags.get('Docked'):
+        return "Impossible because the ship isn't currently landed or docked."
     if current_status.get('GuiFocus') != 'RolePanel':
         keys.send('UIFocus')
         keys.send('FocusRadarPanel')
     keys.send('CyclePreviousPanel', repeat=3)
     keys.send('UI_Right')
     keys.send('UI_Select')
-
+    timeout = flags.get('Docked')
     try:
-        event_manager.wait_for_condition('CurrentStatus', lambda s: s.flags2 is not None and s.flags2.OnFoot, 20)
+        event_manager.wait_for_condition('CurrentStatus', lambda s: s.flags2 is not None and s.flags2.OnFoot, )
     except TimeoutError:
         return 'Failed to disembark.'
     return 'Disembarked.'
