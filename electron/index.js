@@ -15,6 +15,7 @@ import { describeVrStatus } from './vr-status.js';
 import { getOverlayPlacement, normalizeVrPlacementOptions } from './vr-placement.js';
 import { createGameProbe } from './vr-game-probe.js';
 import { assessRestart, buildVrDiagnostics, createFrameHealthTracker, createSceneTracker } from './vr-diagnostics.js';
+import { downloadWindowsUpdate, queueWindowsInstaller } from './windows-update.js';
 import {
   configure as configureNativeOverlay,
   displayToOverlayRect,
@@ -577,6 +578,16 @@ class BackendService {
   #stopRequestedPid = null;
   #beforeQuitRegistered = false;
   #appQuitting = false;
+  #processes = new Set();
+  getProcessIds() {
+    return [...this.#processes].map(child => child.pid).filter(Boolean);
+  }
+  stopForUpdate() {
+    this.#appQuitting = true;
+    for (const child of this.#processes) {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGINT');
+    }
+  }
   #notifyWindows(channel, payload) {
     for (const window of this.#windows) {
       window.webContents.send(channel, { payload });
@@ -661,6 +672,8 @@ class BackendService {
       }
     });
     this.#currentProcess = childProcess;
+    this.#processes.add(childProcess);
+    childProcess.once('close', () => this.#processes.delete(childProcess));
     logger.info('Process started with PID:', childProcess.pid);
 
     if (!this.#beforeQuitRegistered) {
@@ -1377,8 +1390,58 @@ app.whenReady().then(async ()=>{
   const backend = new BackendService();
   const mainWindow = createMainWindow();
   let floatingOverlay = null;
+  let installingUpdate = false;
+  let quittingForUpdate = false;
+  ipcMain.handle('install_windows_update', async (event, tag) => {
+    if (!app.isPackaged || process.platform !== 'win32' ||
+        event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {
+      throw new Error('Installer updates are only available from the Windows desktop app.');
+    }
+    if (installingUpdate) return;
+    if (typeof tag !== 'string' || !/^v?\d+\.\d+[.,]\d+$/.test(tag)) {
+      throw new Error('Invalid release version.');
+    }
+    installingUpdate = true;
+    let download;
+    try {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'question',
+        title: 'Install COVAS:NEXT update',
+        message: `Download and install ${tag}?`,
+        detail: 'COVAS:NEXT will close after the installer is downloaded and verified.',
+        buttons: ['Download and Install', 'Cancel'],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (response !== 0) return;
+      download = await downloadWindowsUpdate(tag, app.getPath('temp'), (url, opts) => net.fetch(url, opts));
+      if (mainWindow.isDestroyed()) throw new Error('The app window was closed.');
+
+      quittingForUpdate = true;
+      await queueWindowsInstaller(download, {
+        appExe: process.execPath,
+        backendExe: path.join(process.resourcesPath, 'Chat', 'Chat.exe'),
+        parentPid: process.pid,
+        pids: [...app.getAppMetrics().map(metric => metric.pid), ...backend.getProcessIds()],
+      });
+      backend.stopForUpdate();
+      setImmediate(() => {
+        // Give the renderer time to finish its close callbacks before forcing exit.
+        setTimeout(() => app.exit(0), 10_000).unref();
+        app.quit();
+      });
+    } catch (error) {
+      quittingForUpdate = false;
+      if (download) await fsPromises.rm(download.directory, { recursive: true, force: true }).catch(() => {});
+      logger.warn({ err: error }, 'Windows update could not be prepared');
+      throw error;
+    } finally {
+      if (!quittingForUpdate) installingUpdate = false;
+    }
+  });
   ipcMain.handle('send_json_line', (...args)=>backend.sendJsonLine(...args));
   ipcMain.handle('start_process', (...args)=>{
+    if (quittingForUpdate) throw new Error('The app is closing to install an update.');
     // Close existing overlay on process start (handles reload scenarios)
     if (floatingOverlay) {
       disposeOverlay(floatingOverlay, backend);

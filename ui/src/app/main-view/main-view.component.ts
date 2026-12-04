@@ -12,7 +12,7 @@ import { LogContainerComponent } from "../components/log-container/log-container
 import { SettingsMenuComponent } from "../components/settings-menu/settings-menu.component";
 import { InputContainerComponent } from "../components/input-container/input-container.component";
 import {Config, ConfigService} from "../services/config.service";
-import { Subscription } from "rxjs";
+import { combineLatest, filter, map, Subscription, take } from "rxjs";
 import { ChatService } from "../services/chat.service";
 import { MatTabsModule } from "@angular/material/tabs";
 import { ChatContainerComponent } from "../components/chat-container/chat-container.component";
@@ -75,6 +75,7 @@ export class MainViewComponent implements OnInit, OnDestroy {
     hasLogbook = true;
     private uiChangeSubscription?: Subscription;
     private configSubscription!: Subscription;
+    private updateSubscription?: Subscription;
     private inCombatSubscription!: Subscription;
     private currentStatusSubscription!: Subscription;
     private shipInfoSubscription!: Subscription;
@@ -238,7 +239,21 @@ export class MainViewComponent implements OnInit, OnDestroy {
                 this.currentGameModeIcon = this.getCurrentGameModeIcon(this.currentStatusData);
             });
 
-        // Initialize the main view
+        this.updateSubscription = combineLatest([this.configService.config$, this.tauri.availableUpdate$, this.tauri.runMode$]).pipe(
+            map(([config, update, mode]) => config?.cn_autostart || mode === "running" || mode === "error" ? update : null),
+            filter(Boolean),
+            take(1),
+        ).subscribe(update => {
+            const action = this.tauri.canInstallUpdate ? "Install" : "Download";
+            this.snackBar.open(`Update available: ${update.releaseName}`, action, { duration: 10000 })
+                .onAction().subscribe(() => {
+                    if (this.tauri.canInstallUpdate) {
+                        void this.tauri.installUpdate(update);
+                    } else {
+                        window.open(update.releaseUrl, "_blank", "noopener,noreferrer");
+                    }
+                });
+        });
         this.tauri.runExe();
         this.tauri.checkForUpdates();
     }
@@ -250,6 +265,7 @@ export class MainViewComponent implements OnInit, OnDestroy {
         if (this.configSubscription) {
             this.configSubscription.unsubscribe();
         }
+        this.updateSubscription?.unsubscribe();
         if (this.uiChangeSubscription) {
             this.uiChangeSubscription.unsubscribe();
         }
