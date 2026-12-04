@@ -2,7 +2,7 @@ import json
 import platform
 import threading
 from time import sleep
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, Callable
 
 import openai
 from pydantic import BaseModel
@@ -1465,7 +1465,8 @@ def register_actions(actionManager: ActionManager, eventManager: EventManager, p
                       agent_llm_model: LLMModel | None = None,
                       agent_llm_max_tries: int = 7,
                       hud_color_matrix: HudColorMatrix | None = None,
-                      in_system_navigation_flag: bool = False):
+                      in_system_navigation_flag: bool = False,
+                      genui_is_enabled: Callable[[], bool] | None = None):
     global event_manager, vision_model, llm_model, vision_model_name, keys, weapon_types, embedding_model, screen_reader_hud_color_matrix, in_system_navigation
     keys = edKeys
     event_manager = eventManager
@@ -2678,12 +2679,14 @@ def register_actions(actionManager: ActionManager, eventManager: EventManager, p
         actionManager, eventManager
     )
 
-    if overlay_show_hud:
-        register_genui_actions(
-            actionManager, eventManager,
-            promptGenerator, agent_llm_model,
-            agent_llm_max_tries
-        )
+    # Register once; live availability hides and blocks the tool when disabled or
+    # locked, while keeping the saved layout available for display and transfer.
+    register_genui_actions(
+        actionManager, eventManager,
+        promptGenerator, agent_llm_model,
+        agent_llm_max_tries,
+        is_enabled=genui_is_enabled or (lambda: overlay_show_hud),
+    )
 
     if vision_model:
         actionManager.registerAction('getVisuals', "Inspect the Commander's current game view and answer a question about visible objects, text, or surroundings.", {
