@@ -1,7 +1,9 @@
 import ast
+import json
 import sys
 from contextlib import contextmanager
 from importlib.metadata import distribution
+from io import StringIO
 from itertools import chain, repeat
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -92,6 +94,21 @@ def test_duplicate_names_remain_distinct(backend):
     assert list(labels) == ['default', 'sink-usb', 'sink-other']
     assert labels['sink-usb'] == labels['sink-other'] == 'USB'
     assert Audio.resolve_device(backend.soundcard, 'sink-other', 'output').id == 'sink-other'
+
+
+def test_windows_system_message_preserves_unicode_audio_labels(backend, monkeypatch):
+    from src.lib.Config import get_system_info
+    from src.lib.UI import emit_message
+
+    monkeypatch.setattr(Audio.sys, 'platform', 'win32')
+    backend.microphone.name = 'Mikrofon (Külső eszköz)'
+    backend.speaker.name = 'Hangszórók (Creative SB X-Fi)'
+    output = StringIO()
+    emit_message('system', stream=output, system=get_system_info())
+
+    system = json.loads(output.getvalue())['system']
+    assert system['input_device_labels']['source-usb'] == 'Mikrofon (Külső eszköz)'
+    assert system['output_device_labels']['sink-usb'] == 'Hangszórók (Creative SB X-Fi)'
 
 
 def test_invalid_device_fallback_opens_streams_on_default(backend):

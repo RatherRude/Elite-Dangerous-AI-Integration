@@ -1,6 +1,7 @@
 from contextlib import suppress
 from gc import enable
 import json
+import locale
 from pathlib import Path
 import platform
 from tempfile import NamedTemporaryFile
@@ -1885,9 +1886,16 @@ def migrate_audio_devices(data: dict) -> bool:
         labels = get_audio_device_labels(direction)
         if selection in labels:
             continue
+        prefixes = (selection,)
+        if sys.platform == 'win32' and not selection.isascii():
+            # PyAudio tried the Windows ANSI code page before UTF-8.
+            try:
+                prefixes += (selection.encode(locale.getencoding()).decode('utf-8'),)
+            except UnicodeError:
+                pass
         matches = [
             identifier for identifier, name in labels.items()
-            if identifier != DEFAULT_DEVICE and name.startswith(selection)
+            if identifier != DEFAULT_DEVICE and name.startswith(prefixes)
         ]
         if len(matches) == 1:
             data[field] = matches[0]
