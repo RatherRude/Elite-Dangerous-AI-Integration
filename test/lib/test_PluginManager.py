@@ -327,6 +327,9 @@ def test_metadata_free_third_party_provider_contract_remains_compatible() -> Non
     model = manager.create_plugin_model(guid, "llm", "llm")
 
     assert isinstance(model, CompatibleLLM)
+    assert model.plugin_name == "Compatible"
+    assert model.model_name == "compatible-model"
+    assert model.provider_name is None
     text, received_tools, _ = model.generate(
         [{"role": "user", "content": "hello"}],
         [{"type": "function", "function": {"name": "test"}}],

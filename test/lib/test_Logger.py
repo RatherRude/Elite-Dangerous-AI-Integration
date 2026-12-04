@@ -88,6 +88,64 @@ def test_log_llm_usage_includes_provider_model_and_reasoning_tokens(
     assert rows[0]["payload"]["text_usage"]["output_chars"] == 17
 
 
+@pytest.mark.parametrize("request_provider,request_model,expected_provider,expected_model", [
+    ("response-endpoint", "served-model", "response-endpoint", "served-model"),
+    (" response-endpoint ", " served-model ", "response-endpoint", "served-model"),
+    (None, None, "action-router", "router-model"),
+    (" ", "", "action-router", "router-model"),
+    ("response-endpoint", None, "response-endpoint", "router-model"),
+    (None, "served-model", "action-router", "served-model"),
+])
+def test_log_llm_usage_prefers_request_identity_with_wrapper_as_fallback(
+    capsys, mock_connection, request_provider, request_model, expected_provider, expected_model,
+) -> None:
+    wrapper = SimpleNamespace(provider_name="action-router", model_name="router-model")
+    usage = ModelUsageStats(provider=request_provider, model_name=request_model)
+
+    log_llm_usage("assistant", usage, PromptUsageStats(), llm_model=wrapper)
+
+    message = next(
+        payload for line in capsys.readouterr().out.splitlines() if line.strip()
+        if (payload := json.loads(line)).get("type") == "llm_usage"
+    )
+    rows, total = ModelUsageStore().get_history(usage_kind="llm")
+    assert total == 1
+    for payload in (message, rows[0]["payload"]):
+        assert payload["provider"] == expected_provider
+        assert payload["model_name"] == expected_model
+        assert payload["model_usage"]["provider"] == expected_provider
+        assert payload["model_usage"]["model_name"] == expected_model
+    assert wrapper.model_name == "router-model"
+
+
+@pytest.mark.parametrize("usage_model", ["local-router", "endpoint-model", "plugin-defined-model"])
+def test_log_llm_usage_attributes_to_plugin_without_replacing_usage_model(
+    capsys, mock_connection, usage_model,
+) -> None:
+    wrapper = SimpleNamespace(
+        plugin_name="Action Router Plugin", provider_name="router", model_name="fixed-wrapper-model",
+    )
+    usage = ModelUsageStats(provider="delegated-endpoint", model_name=usage_model)
+
+    log_llm_usage("assistant", usage, PromptUsageStats(), llm_model=wrapper)
+
+    message = next(
+        payload for line in capsys.readouterr().out.splitlines() if line.strip()
+        if (payload := json.loads(line)).get("type") == "llm_usage"
+    )
+    rows, total = ModelUsageStore().get_history(usage_kind="llm")
+    assert total == 1
+    for payload in (message, rows[0]["payload"]):
+        assert payload["provider"] == "Action Router Plugin"
+        assert payload["model_name"] == usage_model
+        assert payload["model_usage"]["provider"] == "Action Router Plugin"
+        assert payload["model_usage"]["model_name"] == usage_model
+    # Display attribution must not modify the plugin's returned usage or model.
+    assert usage.provider == "delegated-endpoint"
+    assert usage.model_name == usage_model
+    assert wrapper.model_name == "fixed-wrapper-model"
+
+
 def test_log_stt_and_tts_usage_persist_new_metric_groups(
     capsys, mock_connection
 ) -> None:
