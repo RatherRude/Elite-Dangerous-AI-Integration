@@ -937,6 +937,7 @@ class Config(TypedDict):
     # Overlay settings
     overlay_show_avatar: bool
     overlay_show_hud: bool
+    genui_locked: bool
     overlay_show_chat: bool
     overlay_mode: Literal['disabled', 'desktop', 'standalone', 'vr', 'both']
     overlay_position: Literal['left', 'right', 'left-medium', 'left-small', 'right-medium', 'right-small']
@@ -1764,6 +1765,7 @@ def load_config() -> Config:
         # Overlay settings - defaults
         "overlay_show_avatar": True,
         "overlay_show_hud": False,
+        "genui_locked": False,
         "overlay_show_chat": True,
         "overlay_mode": "desktop",
         "overlay_position": "right",

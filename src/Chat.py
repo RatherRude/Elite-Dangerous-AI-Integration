@@ -61,6 +61,7 @@ def parse_plugin_provider(provider: str) -> tuple[str, str] | None:
 
 
 from lib.actions.Actions import register_actions
+from lib.actions.actions_genui import handle_genui_command
 from lib.ControllerManager import ControllerManager
 from lib.EDKeys import EDKeys
 from lib.Event import (
@@ -823,6 +824,7 @@ class Chat:
                 "chat_direct_tabbed_var", False
             ),
             overlay_show_hud=self.config.get("overlay_show_hud", False),
+            genui_is_enabled=lambda: bool(self.config.get("overlay_show_hud", False)) and not self.config.get("genui_locked", False),
             weapon_types_list=self.config.get("weapon_types", []),
             agent_llm_model=self.agent_llm_model,
             agent_llm_max_tries=self.config.get("agent_llm_max_tries", 7),
@@ -1011,6 +1013,10 @@ def read_stdin(chat: Chat):
         line = sys.stdin.readline().strip()
         if line:
             data = json.loads(line)
+            if data.get("type") in ("get_genui", "export_genui", "import_genui"):
+                _, projected_states = chat.event_manager.get_current_state()
+                handle_genui_command(data, projected_states)
+                continue
             if data.get("type") == "change_config":
                 partial = data.get("config")
                 if isinstance(partial, dict):
@@ -1173,6 +1179,8 @@ if __name__ == "__main__":
 
             try:
                 data = json.loads(line)
+                if handle_genui_command(data):
+                    continue
                 if data.get("type") == "start":
                     if data.get("oldUi"):
                         config = load_config()
