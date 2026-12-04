@@ -1,7 +1,9 @@
+from contextlib import suppress
 from gc import enable
 import json
 from pathlib import Path
 import platform
+from tempfile import NamedTemporaryFile
 from threading import Semaphore
 import traceback
 from typing import Any, Literal, TypedDict, Dict, cast, List
@@ -1694,6 +1696,22 @@ def getDefaultCharacter(config: Config) -> Character:
         "bounty_scanned_min_bounty_var": 1,
     })
 
+def _backup_config(contents: bytes) -> None:
+    backup_path = Path('config.bak.json')
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(dir=backup_path.parent, prefix='.config.bak.', delete=False) as file:
+            temporary_path = Path(file.name)
+            file.write(contents)
+        temporary_path.replace(backup_path)
+    except OSError as error:
+        if temporary_path is not None:
+            with suppress(OSError):
+                temporary_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            log('warn', 'Could not write config.bak.json before migration', error)
+
+
 def load_config() -> Config:
     defaults: Config = {
         'config_version': 24,
@@ -1797,22 +1815,25 @@ def load_config() -> Config:
             save_config(defaults)
             return defaults
             
-        with open('config.json', 'r', encoding='utf-8') as file:
-            data = json.load(file)
-            if data:
-                data = migrate(data)
-                merged_config = merge_config_data(defaults, data)
-                if migrate_audio_devices(merged_config):
-                    try:
-                        save_config(merged_config)
-                    except OSError as error:
-                        log('warn', 'Could not save upgraded audio device selections', error)
-                
-                print(f"Configuration loaded successfully. Commander: {merged_config.get('commander_name')}, Characters: {len(merged_config.get('characters', []))}")
-                return cast(Config, merged_config)  # pyright: ignore[reportInvalidCast]
-            else:
-                print("Empty config file, using defaults")
-                return defaults
+        contents = Path('config.json').read_bytes()
+        data = json.loads(contents.decode('utf-8'))
+        if not data:
+            print("Empty config file, using defaults")
+            return defaults
+
+        version = data.get('config_version')
+        if version is None or version < defaults['config_version']:
+            _backup_config(contents)
+        data = migrate(data)
+        merged_config = merge_config_data(defaults, data)
+        if migrate_audio_devices(merged_config):
+            try:
+                save_config(merged_config)
+            except OSError as error:
+                log('warn', 'Could not save upgraded audio device selections', error)
+
+        print(f"Configuration loaded successfully. Commander: {merged_config.get('commander_name')}, Characters: {len(merged_config.get('characters', []))}")
+        return cast(Config, merged_config)  # pyright: ignore[reportInvalidCast]
     except Exception as e:
         print(f'Error loading config.json: {str(e)}')
         print('Restoring default configuration')

@@ -85,6 +85,60 @@ def test_load_config_persists_audio_migration_and_preserves_ambiguous_selection(
     assert loaded['output_device_name'] == 'USB speakers'
     assert json.loads(Path('config.json').read_text()) == loaded
     assert ConfigModule.load_config() == loaded
+    assert not Path('config.bak.json').exists()
+
+
+@pytest.mark.parametrize(('version_field', 'existing_backup'), [
+    ('', False),
+    ('"config_version": null, ', True),
+    ('"config_version": 23, ', True),
+])
+def test_load_config_backs_up_original_before_version_migration(version_field, existing_backup, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    original = ('{\r\n' + version_field + '"commander_name": "Léa"\r\n}\r\n').encode('utf-8')
+    Path('config.json').write_bytes(original)
+    backup = Path('config.bak.json')
+    if existing_backup:
+        backup.write_bytes(b'{"older_backup": true}')
+
+    def check_backup_then_migrate(data):
+        assert backup.read_bytes() == original
+        return migrate(data)
+
+    monkeypatch.setattr(ConfigModule, 'migrate', check_backup_then_migrate)
+    loaded = ConfigModule.load_config()
+
+    assert loaded['config_version'] == 24
+    assert loaded['commander_name'] == 'Léa'
+
+
+@pytest.mark.parametrize('version', [24, 25])
+def test_load_config_leaves_backup_untouched_without_version_upgrade(version, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path('config.json').write_text(json.dumps({'config_version': version}), encoding='utf-8')
+    backup = Path('config.bak.json')
+    backup.write_bytes(b'{"older_backup": true}')
+
+    assert ConfigModule.load_config()['config_version'] == version
+    assert backup.read_bytes() == b'{"older_backup": true}'
+
+
+def test_load_config_migrates_if_backup_replacement_fails(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path('config.json').write_bytes(b'{"config_version": 23, "commander_name": "Keep settings"}')
+    backup = Path('config.bak.json')
+    backup.write_bytes(b'{"older_backup": true}')
+
+    def fail_replace(self, target):
+        raise PermissionError('Cannot replace backup')
+
+    monkeypatch.setattr(Path, 'replace', fail_replace)
+    loaded = ConfigModule.load_config()
+
+    assert loaded['config_version'] == 24
+    assert loaded['commander_name'] == 'Keep settings'
+    assert backup.read_bytes() == b'{"older_backup": true}'
+    assert not list(tmp_path.glob('.config.bak.*'))
 
 
 def test_backup_import_upgrades_audio_selections_before_save_and_emit(audio_device_labels, monkeypatch, tmp_path):
