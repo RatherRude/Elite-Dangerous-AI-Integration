@@ -11,10 +11,13 @@ import {
     ReplaySubject,
     take,
 } from "rxjs";
-import { MatDialog } from "@angular/material/dialog";
-import { UpdateDialogComponent } from "../components/update-dialog/update-dialog.component";
 import { environment } from "../../environments/environment";
 import { ScreenInfo } from "../models/screen-info";
+
+export interface AvailableUpdate {
+    releaseName: string;
+    releaseUrl: string;
+}
 
 declare global {
     interface Window {
@@ -392,6 +395,8 @@ export class TauriService {
     );
     public runMode$ = this.runModeSubject.asObservable();
     private backendCommandReadySubject = new BehaviorSubject<boolean>(false);
+    private readonly availableUpdateSubject = new BehaviorSubject<AvailableUpdate | null>(null);
+    public readonly availableUpdate$ = this.availableUpdateSubject.asObservable();
 
     // ReplaySubject to expose the lines as an Observable
     private messagesSubject = new ReplaySubject<BaseMessage>(100);
@@ -411,7 +416,6 @@ export class TauriService {
 
     constructor(
         private ngZone: NgZone,
-        private dialog: MatDialog,
         private snackBar: MatSnackBar,
     ) {
         this.transport = window.electronAPI
@@ -829,8 +833,10 @@ export class TauriService {
                     if (
                         releaseCommit !== this.commitHash
                     ) {
-                        console.log("Update available, showing prompt");
-                        this.askForUpdate(releaseName, releaseUrl);
+                        this.availableUpdateSubject.next({
+                            releaseName: releaseName || tagName,
+                            releaseUrl,
+                        });
                     } else {
                         console.log("Application is up to date");
                     }
@@ -839,33 +845,6 @@ export class TauriService {
         } catch (error) {
             console.error("Error checking for updates:", error);
         }
-    }
-
-    private askForUpdate(
-        releaseName: string = "A new release",
-        releaseUrl: string =
-            "https://github.com/RatherRude/Elite-Dangerous-AI-Integration/releases/",
-    ): void {
-        this.ngZone.run(() => {
-            const dialogRef = this.dialog.open(UpdateDialogComponent, {
-                width: "25rem",
-                maxWidth: "calc(100vw - 2rem)",
-                data: { releaseName, releaseUrl },
-            });
-
-            dialogRef.afterClosed().subscribe((result) => {
-                if (result) {
-                    // Open the release URL in a new browser window/tab
-                    const a = document.createElement("a");
-                    a.setAttribute("href", releaseUrl);
-                    a.setAttribute("target", "_blank");
-                    a.setAttribute("rel", "noopener noreferrer");
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
-                }
-            });
-        });
     }
 
     async onWindowClose(event: Event): Promise<void> {

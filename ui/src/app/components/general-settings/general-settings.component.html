@@ -95,6 +95,23 @@
                                 <strong>{{ characterName }}</strong>
                             </span>
                         </button>
+
+                        @if (!config.cn_autostart && (availableUpdate$ | async)) {
+                            <button
+                                type="button"
+                                class="preflight-item needs-attention"
+                                [class.active]="activePreflightItem === 'update'"
+                                (mouseenter)="setActivePreflightItem('update')"
+                                (focusin)="setActivePreflightItem('update')"
+                                (click)="setActivePreflightItem('update')">
+                                <mat-icon class="preflight-kind-icon">system_update_alt</mat-icon>
+                                <mat-icon class="preflight-status-icon">priority_high</mat-icon>
+                                <span class="preflight-category-copy">
+                                    <span>Software Update</span>
+                                    <strong>Update available</strong>
+                                </span>
+                            </button>
+                        }
                     </div>
 
                     <div class="preflight-detail">
@@ -623,6 +640,11 @@
                                     </span>
                                 </div>
                             }
+                            @case ('update') {
+                                @if (availableUpdate$ | async; as update) {
+                                    <p class="preflight-helper-text"><strong>{{ update.releaseName }}</strong> is available.</p>
+                                }
+                            }
                         }
                             <div class="preflight-detail-footer">
                             @switch (activePreflightItem) {
@@ -665,6 +687,13 @@
                                     <button mat-raised-button color="primary" type="button" class="preflight-advanced-link" (click)="openTarget('character')">
                                         Go to character settings
                                     </button>
+                                }
+                                @case ('update') {
+                                    @if (availableUpdate$ | async; as update) {
+                                        <a mat-raised-button color="primary" [href]="update.releaseUrl" target="_blank" rel="noopener noreferrer">
+                                            Download
+                                        </a>
+                                    }
                                 }
                             }
                             </div>
