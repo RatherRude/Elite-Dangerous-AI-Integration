@@ -415,12 +415,16 @@ def log_llm_usage(
     response_text: str | None = None,
 ) -> None:
     timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    provider = _normalize_optional_string(getattr(llm_model, "provider_name", None))
+    # Attribute plugin requests to their owning plugin, but leave the per-request
+    # model identity to the plugin's usage result (including delegated requests).
+    provider = _normalize_optional_string(getattr(llm_model, "plugin_name", None))
     if provider is None:
         provider = _normalize_optional_string(model_usage.provider)
-    model_name = _normalize_optional_string(getattr(llm_model, "model_name", None))
+    if provider is None:
+        provider = _normalize_optional_string(getattr(llm_model, "provider_name", None))
+    model_name = _normalize_optional_string(model_usage.model_name)
     if model_name is None:
-        model_name = _normalize_optional_string(model_usage.model_name)
+        model_name = _normalize_optional_string(getattr(llm_model, "model_name", None))
     model_usage_data = {
         "input_tokens": model_usage.input_tokens,
         "output_tokens": model_usage.output_tokens,

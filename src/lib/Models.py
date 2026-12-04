@@ -22,6 +22,8 @@ class LLMError(Exception):
 class LLMModel(ABC):
     model_name: str
     provider_name: str | None
+    # Set by PluginManager for usage attribution, independently of request metadata.
+    plugin_name: str | None = None
 
     def __init__(self, model_name: str, provider_name: str | None = None):
         self.model_name = model_name
