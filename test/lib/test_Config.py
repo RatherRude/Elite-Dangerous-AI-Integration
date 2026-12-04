@@ -89,6 +89,46 @@ def test_load_config_persists_audio_migration_and_preserves_ambiguous_selection(
     assert not Path('config.bak.json').exists()
 
 
+def test_config_save_preserves_previous_file_until_replacement(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    config = ConfigModule.load_config()
+    path = Path('config.json')
+    original = path.read_bytes()
+    config['commander_name'] = 'New commander'
+
+    def interrupted_dump(data, file, **kwargs):
+        file.write('{"plugin_settings":')
+        file.flush()
+        assert path.read_bytes() == original
+        raise OSError('Interrupted write')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ConfigModule.json, 'dump', interrupted_dump)
+        with pytest.raises(OSError, match='Interrupted write'):
+            ConfigModule.save_config(config)
+
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob('.config.*.tmp'))
+    ConfigModule.save_config(config)
+    assert json.loads(path.read_bytes()) == config
+
+
+def test_config_save_rejects_plugin_only_snapshot(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    config = ConfigModule.load_config()
+    path = Path('config.json')
+    original = path.read_bytes()
+    incomplete = {
+        'config_version': config['config_version'],
+        'plugin_settings': {'example': {'settings_version': 1}},
+    }
+
+    with pytest.raises(ValueError, match='incomplete application config'):
+        ConfigModule.save_config(incomplete)  # type: ignore[arg-type]
+
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize(('version_field', 'existing_backup'), [
     ('', False),
     ('"config_version": null, ', True),

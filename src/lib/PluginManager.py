@@ -277,8 +277,8 @@ class PluginManager:
 
     def _persist_migrated_settings(self) -> None:
         if self.settings_migrated:
-            emit_message("config", config=self.config)
             save_config(self.config)
+            emit_message("config", config=self.config)
             self.settings_migrated = False
 
     def on_settings_changed(self, new_config: Config):
