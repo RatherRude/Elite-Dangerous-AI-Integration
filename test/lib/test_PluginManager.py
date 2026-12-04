@@ -268,8 +268,14 @@ def test_mixed_legacy_provider_keys_are_not_assigned_to_the_wrong_plugin() -> No
     assert google.create_model("agent-llm", google.settings).client.api_key == "google-override"
 
 
-def test_default_provider_plugins_register_and_create_models() -> None:
-    manager = PluginManager({"plugin_settings": {}})  # type: ignore[arg-type]
+def test_default_provider_plugins_register_and_create_models(monkeypatch, tmp_path) -> None:
+    from lib import Config as ConfigModule
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ConfigModule, 'get_audio_device_labels', lambda direction: {'default': 'System default'})
+    config = ConfigModule.load_config()
+    config['commander_name'] = 'Keep commander settings'
+    manager = PluginManager(config)
     manager.load_default_plugins()
     manager.register_settings()
 
@@ -277,6 +283,10 @@ def test_default_provider_plugins_register_and_create_models() -> None:
 
     assert isinstance(model, OpenAIResponsesLLMModel)
     assert OPENAI_PLUGIN_GUID in manager.builtin_plugin_guids
+    persisted = json.loads((tmp_path / 'config.json').read_text(encoding='utf-8'))
+    assert persisted['commander_name'] == 'Keep commander settings'
+    assert persisted['characters'] == config['characters']
+    assert persisted['plugin_settings'][OPENAI_PLUGIN_GUID]['settings_version'] == OpenAIPlugin.settings_schema_version
 
 
 @pytest.mark.parametrize("guid", [OPENAI_PLUGIN_GUID, GOOGLE_AI_STUDIO_PLUGIN_GUID])
