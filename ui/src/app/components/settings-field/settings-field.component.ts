@@ -56,6 +56,19 @@ export class SettingsFieldComponent {
         this.buttonClick.emit();
     }
 
+    readonly otherOption = Symbol("Other");
+    editingCustomValue = false;
+
+    get showCustomInput(): boolean {
+        return !!this.field.custom_value_label && !this.field.multi_select
+            && (this.editingCustomValue || this.hasUnknownSelectValue());
+    }
+
+    onSelect(value: any): void {
+        this.editingCustomValue = value === this.otherOption;
+        if (!this.editingCustomValue) this.onValueChange(value);
+    }
+
     hasUnknownSelectValue(): boolean {
         return !this.field.multi_select
             && this.value !== undefined

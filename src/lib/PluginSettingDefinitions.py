@@ -20,6 +20,7 @@ class SelectSetting(SettingBase):
     default_value: str | list[str] | None
     select_options: list[SelectOption] | None
     multi_select: bool
+    custom_value_label: NotRequired[str]  # Enable free text on a single select using this input label.
 
 class TextSetting(SettingBase):
     """Used to display a text input."""

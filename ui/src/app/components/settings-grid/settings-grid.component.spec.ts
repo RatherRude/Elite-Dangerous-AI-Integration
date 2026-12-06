@@ -1,3 +1,6 @@
+import { TestbedHarnessEnvironment } from "@angular/cdk/testing/testbed";
+import { MatSelectHarness } from "@angular/material/select/testing";
+import { MatInputHarness } from "@angular/material/input/testing";
 import { TestBed } from "@angular/core/testing";
 import { SettingsGridComponent } from "./settings-grid.component";
 import { SettingsFieldComponent } from "../settings-field/settings-field.component";
@@ -133,6 +136,34 @@ describe("notification settings", () => {
         const notification = fixture.nativeElement.querySelector(".notification-field.warning");
         expect(notification.textContent).toContain("Plugin notice");
         expect(notification.textContent).toContain("Choose a replacement.");
+    });
+
+    it("edits a saved custom model and switches between a pick and Other", async () => {
+        const fixture = TestBed.createComponent(SettingsGridComponent);
+        const values: Record<string, string> = { model: "custom/legacy" };
+        fixture.componentInstance.grid = {
+            key: "models", label: "Models", fields: [{
+                key: "model", label: "Model", type: "select", default_value: "recommended",
+                select_options: [{ key: "pick", label: "Top pick", value: "recommended", disabled: false }],
+                multi_select: false, custom_value_label: "Exact model ID",
+            }],
+        } as SettingsGrid;
+        fixture.componentInstance.getValue = (key, fallback) => values[key] ?? fallback;
+        fixture.componentInstance.setValue = (key, value) => { values[key] = value; };
+        const loader = TestbedHarnessEnvironment.loader(fixture);
+        const select = await loader.getHarness(MatSelectHarness);
+        expect(await select.getValueText()).toBe("Other");
+        expect(await (await loader.getHarness(MatInputHarness)).getValue()).toBe("custom/legacy");
+
+        await select.clickOptions({ text: "Top pick" });
+        expect(values["model"]).toBe("recommended");
+        expect(await loader.hasHarness(MatInputHarness)).toBeFalse();
+        await select.clickOptions({ text: "Other" });
+        expect(values["model"]).toBe("recommended");
+        const input = await loader.getHarness(MatInputHarness);
+        await input.setValue("vendor/new:variant");
+        expect(values["model"]).toBe("vendor/new:variant");
+        expect(await select.getValueText()).toBe("Other");
     });
 
     it("lets the plugin condition decide when and where to show a notification", () => {

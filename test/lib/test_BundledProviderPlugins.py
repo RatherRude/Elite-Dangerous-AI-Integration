@@ -282,15 +282,56 @@ def test_google_tts_streams_pcm_and_voice_settings() -> None:
 
 def test_openrouter_slots_and_models_are_independent() -> None:
     plugin = OpenRouterPlugin(manifest(OPENROUTER_PLUGIN_GUID, "OpenRouter"))
+    settings = {}
     providers = {provider["id"]: provider for provider in plugin.model_providers or []}
-    assert providers["llm"]["slots"] == ["llm"]
-    assert providers["agent-llm"]["slots"] == ["agent_llm"]
-    settings = {"llm_model": "main", "agent_llm_model": "agent"}
-    main = plugin.create_model("llm", settings)
-    agent = plugin.create_model("agent-llm", settings)
-    assert isinstance(main, OpenAILLMModel)
-    assert main.model_name == "main"
-    assert agent.model_name == "agent"
+    for provider_id, slot, prefix, model_type in [
+        ("llm", "llm", "llm", OpenAILLMModel),
+        ("agent-llm", "agent_llm", "agent_llm", OpenAILLMModel),
+        ("vlm", "vision", "vlm", OpenAILLMModel),
+        ("stt", "stt", "stt", OpenAISTTModel),
+        ("tts", "tts", "tts", OpenAITTSModel),
+    ]:
+        provider = providers[provider_id]
+        assert provider["slots"] == [slot]
+        field = next(field for field in provider["settings_config"][0]["fields"] if field["key"] == f"{prefix}_model")
+        assert field["type"] == "select" and field["custom_value_label"]
+        picks = [option["value"] for option in field["select_options"]]
+        assert len(set(picks)) >= 2
+        assert plugin.create_model(provider_id, settings).model_name == field["default_value"] == picks[0]
+        for name in [picks[1], f"custom/{prefix}:exact"]:
+            settings[field["key"]] = name
+            model = plugin.create_model(provider_id, settings)
+            assert isinstance(model, model_type)
+            assert model.model_name == name
+
+
+def test_openrouter_speech_endpoints() -> None:
+    plugin = OpenRouterPlugin(manifest(OPENROUTER_PLUGIN_GUID, "OpenRouter"))
+    settings = {"api_key": "test-key", "stt_language": "en"}
+    stt = plugin.create_model("stt", settings)
+    tts = plugin.create_model("tts", settings)
+    pcm = bytes(1024)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer test-key"
+        if request.url.path == "/api/v1/audio/transcriptions":
+            assert b'filename="audio.wav"' in request.content and b"RIFF" in request.content
+            assert stt.model_name.encode() in request.content
+            assert b'name="language"\r\n\r\nen' in request.content
+            return httpx.Response(200, json={"text": "Docking request granted."})
+        assert request.url.path == "/api/v1/audio/speech"
+        assert json.loads(request.content) == {
+            "model": tts.model_name, "voice": "Kore", "response_format": "pcm", "input": "Docking.",
+        }
+        return httpx.Response(200, content=pcm, headers={"content-type": "audio/pcm"})
+
+    for model in [stt, tts]:
+        model.client = OpenAI(base_url=OPENROUTER_API_URL, api_key=settings["api_key"],
+                              http_client=httpx.Client(transport=httpx.MockTransport(handle)))
+    assert stt.transcribe(sr.AudioData(bytes(3200), 16000, 2)) == "Docking request granted."
+    provider = next(provider for provider in plugin.model_providers if provider["id"] == "tts")
+    voice = resolve_voice_settings(provider["voice_settings_config"], settings, {})
+    assert b"".join(tts.synthesize_with_settings("Docking.", voice)) == pcm
 
 
 def test_openrouter_tool_toggle_suppresses_tools_per_role() -> None:

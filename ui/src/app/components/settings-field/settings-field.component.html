@@ -86,18 +86,28 @@
         <mat-form-field>
             <mat-label>{{ field.label }}</mat-label>
             <mat-select
-                [ngModel]="value"
-                (ngModelChange)="onValueChange($event)"
+                [ngModel]="showCustomInput ? otherOption : value"
+                (ngModelChange)="onSelect($event)"
                 [disabled]="field.readonly || false"
                 [multiple]="field.multi_select">
-                @if (hasUnknownSelectValue()) {
+                @if (!field.custom_value_label && hasUnknownSelectValue()) {
                     <mat-option [value]="value">{{ value }}</mat-option>
                 }
                 @for (option of field.select_options; track option.key) {
                     <mat-option [value]="option.value" [disabled]="option.disabled">{{ option.label }}</mat-option>
                 }
+                @if (field.custom_value_label && !field.multi_select) {
+                    <mat-option [value]="otherOption">Other</mat-option>
+                }
             </mat-select>
         </mat-form-field>
+        @if (showCustomInput) {
+            <mat-form-field>
+                <mat-label>{{ field.custom_value_label }}</mat-label>
+                <input matInput [ngModel]="value" [readonly]="field.readonly"
+                    (ngModelChange)="editingCustomValue = true; onValueChange($event)">
+            </mat-form-field>
+        }
     }
     @default {
         <p class="unknown-field">Unknown field type: {{ field.type }}</p>
