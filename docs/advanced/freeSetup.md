@@ -32,7 +32,7 @@ Once you have an account and an API key, you can check the website for the avail
 
 ```
 LLM Provider: OpenRouter
-Model: google/gemma-4-31b-it:free
+Model: openrouter/free
 OpenRouter API Key: <your API key>
 Enable Tool Use: Disable unless the selected model supports tools reliably
 ```
