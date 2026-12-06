@@ -105,6 +105,7 @@ export interface SettingBase {
     // Select
     select_options: SelectOption[];
     multi_select: boolean;
+    custom_value_label?: string;
 }
 
 export interface TextSetting extends SettingBase {
