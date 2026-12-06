@@ -654,7 +654,6 @@ This is a list of all currently supported actions the AI can perform. Just talk 
 
 5. **Deploy, retract, or toggle landing gear**
 
-    - `action`: String (options: "deploy", "retract", "toggle"; default: "toggle")
     - Explicit deploy/retract requests leave the gear unchanged if it is already in the requested state.
 
     <details>
