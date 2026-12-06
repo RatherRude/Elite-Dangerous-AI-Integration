@@ -137,6 +137,12 @@ Also, please check our [FAQ](./10_faq.md) for additional information.
     
         **Solution:** Check your microphone settings and ensure it’s properly configured for the application.
 
+### Local transcription with GigaAM v4
+
+Select **GigaAM v4** under **Settings → Advanced → STT / Microphone Settings**. The first utterance downloads about 247 MB of model files. After that, your recordings are transcribed in Russian or English on your CPU without a network request. In Voice Detection mode, the app sends each utterance to the recognizer once it detects a pause.
+
+Choose [Supertonic 3](#local-voice-with-supertonic-3) for local speech playback as well.
+
 ---
 
 ## Step 7: Check the Response
@@ -144,6 +150,14 @@ Also, please check our [FAQ](./10_faq.md) for additional information.
 1. After you speak, confirm that the AI generates a response, visible in the log window.
 
 2. Ensure that the application reads the response text aloud.
+
+### Local voice with Supertonic 3
+
+Select **Supertonic 3** under **Settings → Advanced → TTS / Speaker Settings**. The first voice response downloads about 400 MB of model files to the application data folder. Later voice responses run on your CPU without an internet connection or an API key for speech synthesis.
+
+The default voice is **Olivia** in **Russian** with **8 quality steps**. Change the voice, language, or quality in your character’s voice settings. Set the character’s **Speed** to `1.15` to match the Supertonic demo setting.
+
+The downloaded model is covered by the [Supertonic 3 model license](https://huggingface.co/supertone-oss-archive/supertonic-3/blob/main/LICENSE).
 
 ??? note "Common Issues"
 

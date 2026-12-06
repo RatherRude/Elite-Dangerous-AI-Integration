@@ -174,17 +174,21 @@ class PluginManager:
         }))))
 
         from plugins.EdgeTTSPlugin import EDGE_TTS_PLUGIN_GUID, EdgeTTSPlugin
+        from plugins.GigaAMPlugin import GIGAAM_PLUGIN_GUID, GigaAMPlugin
         from plugins.GoogleAIStudioPlugin import GOOGLE_AI_STUDIO_PLUGIN_GUID, GoogleAIStudioPlugin
         from plugins.OpenAICompatiblePlugin import OPENAI_COMPATIBLE_PLUGIN_GUID, OpenAICompatiblePlugin
         from plugins.OpenAIPlugin import OPENAI_PLUGIN_GUID, OpenAIPlugin
         from plugins.OpenRouterPlugin import OPENROUTER_PLUGIN_GUID, OpenRouterPlugin
+        from plugins.SupertonicPlugin import SUPERTONIC_PLUGIN_GUID, SupertonicPlugin
 
         bundled_providers = [
             (EDGE_TTS_PLUGIN_GUID, "Edge TTS Plugin", EdgeTTSPlugin),
+            (GIGAAM_PLUGIN_GUID, "GigaAM Plugin", GigaAMPlugin),
             (GOOGLE_AI_STUDIO_PLUGIN_GUID, "Google AI Studio Plugin", GoogleAIStudioPlugin),
             (OPENAI_COMPATIBLE_PLUGIN_GUID, "OpenAI-compatible Plugin", OpenAICompatiblePlugin),
             (OPENAI_PLUGIN_GUID, "OpenAI Plugin", OpenAIPlugin),
             (OPENROUTER_PLUGIN_GUID, "OpenRouter Plugin", OpenRouterPlugin),
+            (SUPERTONIC_PLUGIN_GUID, "Supertonic Plugin", SupertonicPlugin),
         ]
         for guid, name, plugin_type in bundled_providers:
             self.builtin_plugin_guids.add(guid)
