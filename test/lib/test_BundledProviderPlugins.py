@@ -290,6 +290,7 @@ def test_openrouter_slots_and_models_are_independent() -> None:
         ("vlm", "vision", "vlm", OpenAILLMModel),
         ("stt", "stt", "stt", OpenAISTTModel),
         ("tts", "tts", "tts", OpenAITTSModel),
+        ("embedding", "embedding", "embedding", OpenAIEmbeddingModel),
     ]:
         provider = providers[provider_id]
         assert provider["slots"] == [slot]
@@ -303,6 +304,27 @@ def test_openrouter_slots_and_models_are_independent() -> None:
             model = plugin.create_model(provider_id, settings)
             assert isinstance(model, model_type)
             assert model.model_name == name
+
+
+def test_openrouter_memory_embedding_request() -> None:
+    plugin = OpenRouterPlugin(manifest(OPENROUTER_PLUGIN_GUID, "OpenRouter"))
+    model = plugin.create_model("embedding", {"api_key": "test-key", "embedding_model": "custom/embed"})
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == OPENROUTER_API_URL + "embeddings"
+        assert request.headers["authorization"] == "Bearer test-key"
+        assert json.loads(request.content) == {
+            "model": "custom/embed", "input": "Docking request", "encoding_format": "float",
+        }
+        return httpx.Response(200, json={
+            "object": "list", "model": "custom/embed",
+            "data": [{"object": "embedding", "index": 0, "embedding": [0.25, 0.75]}],
+            "usage": {"prompt_tokens": 2, "total_tokens": 2},
+        })
+
+    model.client = OpenAI(base_url=model.client.base_url, api_key=model.client.api_key,
+                          http_client=httpx.Client(transport=httpx.MockTransport(handle)))
+    assert model.create_embedding("Docking request") == ("custom/embed", [0.25, 0.75])
 
 
 def test_openrouter_speech_endpoints() -> None:

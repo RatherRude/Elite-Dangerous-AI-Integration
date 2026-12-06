@@ -1,6 +1,6 @@
 from typing import Any, override
 
-from lib.Models import OpenAISTTModel, OpenAITTSModel
+from lib.Models import OpenAIEmbeddingModel, OpenAISTTModel, OpenAITTSModel
 from lib.PluginBase import PluginBase, PluginManifest
 from plugins.EdgeTTSPlugin import EDGE_TTS_PLUGIN_GUID
 from plugins.ProviderPluginHelpers import (
@@ -11,13 +11,14 @@ from plugins.ProviderPluginHelpers import (
 
 OPENROUTER_PLUGIN_GUID = "a9d9fb7a-18df-4602-bf7d-53f3486f7d18"
 OPENROUTER_API_URL = "https://openrouter.ai/api/v1/"
-# IDs from OpenRouter's chat, transcription and speech catalogs. The first
+# IDs from OpenRouter's chat, speech, transcription and embedding catalogs. The first
 # pick in each slot is also its default.
 MODEL_PICKS = {
     "llm": ["google/gemma-4-31b-it:free", "openai/gpt-4.1-mini", "anthropic/claude-sonnet-4.6"],
     "agent_llm": ["google/gemma-4-31b-it:free", "openai/gpt-5.4-mini", "anthropic/claude-sonnet-4.6"],
     "vlm": ["openai/gpt-4.1-mini", "google/gemma-4-31b-it:free", "anthropic/claude-sonnet-4.6"],
     "stt": ["openai/whisper-large-v3-turbo", "openai/gpt-4o-mini-transcribe", "deepgram/nova-3"],
+    "embedding": ["openai/text-embedding-3-small", "qwen/qwen3-embedding-8b", "google/gemini-embedding-2"],
     "tts": ["google/gemini-3.8-flash-lite-tts", "google/gemini-3.8-flash-tts"],
 }
 
@@ -66,6 +67,7 @@ class OpenRouterPlugin(PluginBase):
             ("agent-llm", "agent_llm", "agent_llm", "llm", "OpenRouter Agent LLM"),
             ("vlm", "vlm", "vision", "vlm", "OpenRouter Vision"),
             ("stt", "stt", "stt", "stt", "OpenRouter Speech-to-Text"),
+            ("embedding", "embedding", "embedding", "embedding", "OpenRouter Embeddings"),
             ("tts", "tts", "tts", "tts", "OpenRouter Text-to-Speech"),
         ):
             fields = model_fields(prefix)
@@ -100,7 +102,7 @@ class OpenRouterPlugin(PluginBase):
                 "llm_provider": "llm", "agent_llm_provider": "agent-llm",
                 "vision_provider": "vlm", "stt_provider": "stt",
                 "tts_provider": f"plugin:{EDGE_TTS_PLUGIN_GUID}:tts",
-                "embedding_provider": "none",
+                "embedding_provider": "embedding",
             },
         }
         self.model_providers = providers  # type: ignore[assignment]
@@ -108,10 +110,12 @@ class OpenRouterPlugin(PluginBase):
     @override
     def create_model(self, provider_id: str, settings: dict[str, Any]):
         prefix = "agent_llm" if provider_id == "agent-llm" else provider_id
-        if provider_id not in {"llm", "agent-llm", "vlm", "stt", "tts"}:
+        if provider_id not in {"llm", "agent-llm", "vlm", "stt", "tts", "embedding"}:
             raise ValueError(f"Unknown OpenRouter model provider: {provider_id}")
         model = string_setting(settings, f"{prefix}_model", MODEL_PICKS[prefix][0])
         key = api_key(settings, prefix)
+        if provider_id == "embedding":
+            return OpenAIEmbeddingModel(OPENROUTER_API_URL, key, model, extra_body={"encoding_format": "float"})
         if provider_id == "stt":
             return OpenAISTTModel(
                 OPENROUTER_API_URL, key, model, language=settings.get("stt_language"),
