@@ -143,6 +143,8 @@ Select **GigaAM v4** under **Settings → Advanced → STT / Microphone Settings
 
 Choose [Supertonic 3](#local-voice-with-supertonic-3) for local speech playback as well.
 
+**GigaAM v4 Streaming (Experimental)** starts recognition as you speak in Voice Detection mode. COVAS:NEXT sends the final command after the usual pause. This provider downloads about 252 MB of separate [streaming RNN-T weights](https://huggingface.co/ai-babai/gigaam-v4-onnx/tree/b383b237364db47ff2e0682cde51be5396c97b7b/rnnt-streaming-640ms). Switch back to **GigaAM v4** in the microphone settings to use the original recognizer.
+
 ---
 
 ## Step 7: Check the Response

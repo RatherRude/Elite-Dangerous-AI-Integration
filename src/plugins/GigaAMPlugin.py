@@ -8,8 +8,9 @@ import speech_recognition as sr
 
 from lib.Config import get_cn_appdata_path
 from lib.LocalModelFiles import download_model_files
-from lib.Models import STTModel
+from lib.Models import STTAudioStream, STTModel, StreamingSTTModel
 from lib.PluginBase import PluginBase, PluginManifest
+from plugins.GigaAMStreaming import GigaAMStreamingRecognizer, MODEL_PREFIX
 from plugins.ProviderPluginHelpers import paragraph
 
 
@@ -21,6 +22,20 @@ MODEL_URL = (
 )
 MODEL_FILES = ("LICENSE", "encoder.int8.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt")
 SAMPLE_RATE = 16_000
+STREAMING_MODEL_NAME = "gigaam-v4-streaming"
+STREAMING_MODEL_DIR = "rnnt-streaming-640ms"
+STREAMING_MODEL_URL = (
+    "https://huggingface.co/ai-babai/gigaam-v4-onnx/"
+    "resolve/b383b237364db47ff2e0682cde51be5396c97b7b/"
+)
+STREAMING_MODEL_FILES = (
+    "LICENSE",
+    *(f"{STREAMING_MODEL_DIR}/{name}" for name in (
+        "streaming.json", "tokens.e2e.txt",
+        f"{MODEL_PREFIX}_stream_frontend.onnx", f"{MODEL_PREFIX}_stream_step.int8.onnx",
+        f"{MODEL_PREFIX}_e2e_decoder.onnx", f"{MODEL_PREFIX}_e2e_joint.onnx",
+    )),
+)
 
 
 class GigaAMSTTModel(STTModel):
@@ -60,6 +75,24 @@ class GigaAMSTTModel(STTModel):
         return stream.result.text.strip()
 
 
+class GigaAMStreamingSTTModel(StreamingSTTModel):
+    def __init__(self, model_dir: Path) -> None:
+        super().__init__(STREAMING_MODEL_NAME, provider_name="gigaam")
+        self.model_dir = model_dir
+
+    @cached_property
+    def recognizer(self) -> GigaAMStreamingRecognizer:
+        download_model_files(
+            self.model_dir, STREAMING_MODEL_URL, STREAMING_MODEL_FILES,
+            "Downloading GigaAM v4 streaming speech model (about 252 MB).",
+        )
+        return GigaAMStreamingRecognizer(self.model_dir / STREAMING_MODEL_DIR)
+
+    @override
+    def create_stream(self) -> STTAudioStream:
+        return self.recognizer.create_stream()
+
+
 class GigaAMPlugin(PluginBase):
     @override
     def __init__(self, plugin_manifest: PluginManifest):
@@ -77,11 +110,26 @@ class GigaAMPlugin(PluginBase):
                     "The first transcription downloads about 247 MB of model files."
                 )],
             }],
+        }, {
+            "kind": "stt",
+            "id": "stt-streaming",
+            "label": "GigaAM v4 Streaming (Experimental)",
+            "slots": ["stt"],
+            "settings_config": [{
+                "key": "streaming-model",
+                "label": "GigaAM v4 Streaming",
+                "fields": [paragraph(
+                    "Starts CPU transcription while you speak in Voice Detection mode. "
+                    "The first transcription downloads about 252 MB of streaming model files."
+                )],
+            }],
         }]  # type: ignore[assignment]
 
     @override
     def create_model(self, provider_id: str, settings: dict[str, Any]) -> STTModel:
-        if provider_id != "stt":
-            raise ValueError(f"Unknown GigaAM model provider: {provider_id}")
-        model_dir = Path(get_cn_appdata_path()) / "plugin_data" / MODEL_NAME
-        return GigaAMSTTModel(model_dir)
+        assets_dir = Path(get_cn_appdata_path()) / "plugin_data"
+        if provider_id == "stt":
+            return GigaAMSTTModel(assets_dir / MODEL_NAME)
+        if provider_id == "stt-streaming":
+            return GigaAMStreamingSTTModel(assets_dir / STREAMING_MODEL_NAME)
+        raise ValueError(f"Unknown GigaAM model provider: {provider_id}")
