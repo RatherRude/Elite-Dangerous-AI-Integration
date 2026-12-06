@@ -52,7 +52,7 @@ MODEL_FILES = (
     *(f"voice_styles/{voice}.json" for voice in VOICES),
 )
 DEFAULT_VOICE = "F4"
-DEFAULT_LANGUAGE = "ru"
+DEFAULT_LANGUAGE = "en"
 DEFAULT_QUALITY_STEPS = 8
 MAX_QUALITY_STEPS = 12
 OUTPUT_RATE = 24_000

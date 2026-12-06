@@ -155,7 +155,7 @@ Choose [Supertonic 3](#local-voice-with-supertonic-3) for local speech playback 
 
 Select **Supertonic 3** under **Settings → Advanced → TTS / Speaker Settings**. The first voice response downloads about 400 MB of model files to the application data folder. Later voice responses run on your CPU without an internet connection or an API key for speech synthesis.
 
-The default voice is **Olivia** in **Russian** with **8 quality steps**. Change the voice, language, or quality in your character’s voice settings. Set the character’s **Speed** to `1.15` to match the Supertonic demo setting.
+The default voice is **Olivia** in **English** with **8 quality steps**. Change the voice, language, or quality in your character’s voice settings. Set the character’s **Speed** to `1.15` to match the Supertonic demo setting.
 
 The downloaded model is covered by the [Supertonic 3 model license](https://huggingface.co/supertone-oss-archive/supertonic-3/blob/main/LICENSE).
 
