@@ -14,9 +14,9 @@ OPENROUTER_API_URL = "https://openrouter.ai/api/v1/"
 # IDs from OpenRouter's chat, speech, transcription and embedding catalogs. The first
 # pick in each slot is also its default.
 MODEL_PICKS = {
-    "llm": ["google/gemma-4-31b-it:free", "openai/gpt-4.1-mini", "anthropic/claude-sonnet-4.6"],
-    "agent_llm": ["google/gemma-4-31b-it:free", "openai/gpt-5.4-mini", "anthropic/claude-sonnet-4.6"],
-    "vlm": ["openai/gpt-4.1-mini", "google/gemma-4-31b-it:free", "anthropic/claude-sonnet-4.6"],
+    "llm": ["openrouter/free", "openrouter/auto", "openrouter/auto-code"],
+    "agent_llm": ["openrouter/free", "openrouter/auto", "openrouter/auto-code"],
+    "vlm": ["openrouter/free", "openrouter/auto"],
     "stt": ["openai/whisper-large-v3-turbo", "openai/gpt-4o-mini-transcribe", "deepgram/nova-3"],
     "embedding": ["openai/text-embedding-3-small", "qwen/qwen3-embedding-8b", "google/gemini-embedding-2"],
     "tts": ["google/gemini-3.8-flash-lite-tts", "google/gemini-3.8-flash-tts"],
