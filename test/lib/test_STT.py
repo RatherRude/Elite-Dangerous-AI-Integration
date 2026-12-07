@@ -242,6 +242,25 @@ def test_transcribe(stt, mock_openai, mock_vad):
     assert res == 'Test transcription via API'
 
 
+def test_transcribe_passes_model_for_plugin_usage_attribution(stt, monkeypatch):
+    import speech_recognition as sr
+
+    usage_logger = MagicMock()
+    monkeypatch.setattr('src.lib.STT.log_stt_usage', usage_logger)
+    stt.stt_model.plugin_name = "Speech Plugin"
+    stt.stt_model.model_name = "transcription-model"
+    audio = sr.AudioData(b'\xff\xff' * 16000, 16000, 2)
+
+    assert stt._transcribe(audio) == 'Test transcription via API'
+
+    usage_logger.assert_called_once()
+    args, kwargs = usage_logger.call_args
+    assert args == ("speech",)
+    assert kwargs["stt_model"] is stt.stt_model
+    assert kwargs["audio_usage"].input_audio_duration_ms == 1000
+    assert kwargs["text_usage"].output_chars == len('Test transcription via API')
+
+
 @pytest.mark.parametrize('manual_paused', [False, True])
 @pytest.mark.parametrize('response_paused', [False, True])
 def test_continuous_listening_honors_independent_pause_states(

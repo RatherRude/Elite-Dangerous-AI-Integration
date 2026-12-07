@@ -346,8 +346,7 @@ class TTS:
 
         log_tts_usage(
             context,
-            provider=getattr(self.tts_model, "provider_name", None),
-            model_name=getattr(self.tts_model, "model_name", None),
+            tts_model=self.tts_model,
             latency_usage=LatencyUsageStats(
                 response_ms=stream_metrics.get("response_ms"),
                 time_to_first_byte_ms=stream_metrics.get("time_to_first_byte_ms"),

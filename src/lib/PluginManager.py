@@ -388,6 +388,9 @@ class PluginManager:
             log('error', f"Plugin {plugin.plugin_manifest.name} returned wrong model type for '{provider_id}': expected {expected_kind}, got {type(model).__name__}")
             return None
         
+        if isinstance(model, (LLMModel, STTModel, TTSModel, EmbeddingModel)):
+            model.plugin_name = plugin.plugin_manifest.name
+
         log('info', f"Created {expected_kind} model '{provider_id}' from plugin {plugin.plugin_manifest.name}")
         return model
 

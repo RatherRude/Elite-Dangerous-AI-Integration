@@ -12,7 +12,7 @@ from .data import *
 from ..ActionManager import ActionManager
 from ..EventManager import EventManager
 from ..Logger import log, PromptUsageStats, log_llm_usage
-from ..Models import LLMModel, EmbeddingModel
+from ..Models import LLMModel, EmbeddingModel, create_embedding_with_usage
 from ..Projections import get_state_dict, ProjectedStates
 
 llm_model: LLMModel = cast(LLMModel, None)
@@ -1856,7 +1856,9 @@ def remember_memories(obj, projected_states):
         log('warn', 'Embeddings model not configured, cannot search memories.')
         return 'Unable to search memories, please configure the embedding model.'
 
-    (model_name, embedding) = embedding_model.create_embedding(query)
+    (model_name, embedding) = create_embedding_with_usage(
+        embedding_model, query, context="memory_search",
+    )
 
     results = event_manager.long_term_memory.search(query, model_name, embedding, n=k)
 

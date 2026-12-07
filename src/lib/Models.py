@@ -12,7 +12,7 @@ from openai.types.audio.speech_create_params import SpeechCreateParams
 from openai import OpenAI, APIStatusError
 from openai.types.chat import ChatCompletion, ChatCompletionMessageFunctionToolCall, ChatCompletionMessageToolCall
 from openai.types import CreateEmbeddingResponse
-from .Logger import log, ModelUsageStats
+from .Logger import log, ModelUsageStats, LatencyUsageStats, TextUsageStats, log_embedding_usage
 
 class LLMError(Exception):
     def __init__(self, message: str, original_error: Exception | None = None):
@@ -22,6 +22,8 @@ class LLMError(Exception):
 class LLMModel(ABC):
     model_name: str
     provider_name: str | None
+    # Set by PluginManager for usage attribution, independently of request metadata.
+    plugin_name: str | None = None
 
     def __init__(self, model_name: str, provider_name: str | None = None):
         self.model_name = model_name
@@ -33,13 +35,34 @@ class LLMModel(ABC):
 
 class EmbeddingModel(ABC):
     model_name: str
+    provider_name: str | None
+    # Set by PluginManager for usage attribution, independently of request metadata.
+    plugin_name: str | None = None
 
-    def __init__(self, model_name: str):
+    def __init__(self, model_name: str, provider_name: str | None = None):
         self.model_name = model_name
+        self.provider_name = provider_name
 
     @abstractmethod
     def create_embedding(self, input_text: str) -> tuple[str, List[float]]:
         pass
+
+
+def create_embedding_with_usage(
+    model: EmbeddingModel, input_text: str, *, context: str,
+) -> tuple[str, List[float]]:
+    """Record embedding usage without changing the plugin's return contract."""
+    started_at = time()
+    model_name, embedding = model.create_embedding(input_text)
+    log_embedding_usage(
+        context,
+        embedding_model=model,
+        model_name=model_name,
+        latency_usage=LatencyUsageStats(response_ms=(time() - started_at) * 1000),
+        text_usage=TextUsageStats(input_chars=len(input_text)),
+    )
+    return model_name, embedding
+
 
 def _model_dump_compatible(value: Any) -> Any:
     if hasattr(value, "model_dump"):
@@ -635,8 +658,8 @@ class OpenAIResponsesLLMModel(LLMModel):
             raise e
 
 class OpenAIEmbeddingModel(EmbeddingModel):
-    def __init__(self, base_url: str, api_key: str, model_name: str, extra_headers: Optional[dict] = None, extra_body: Optional[dict] = None):
-        super().__init__(model_name)
+    def __init__(self, base_url: str, api_key: str, model_name: str, extra_headers: Optional[dict] = None, extra_body: Optional[dict] = None, provider_name: str | None = None):
+        super().__init__(model_name, provider_name=provider_name)
         self.client = OpenAI(base_url=base_url, api_key=api_key)
         self.extra_headers = extra_headers or {}
         self.extra_body = extra_body or {}
@@ -656,6 +679,8 @@ class OpenAIEmbeddingModel(EmbeddingModel):
 class STTModel(ABC):
     model_name: str
     provider_name: str | None
+    # Set by PluginManager for usage attribution, independently of request metadata.
+    plugin_name: str | None = None
 
     def __init__(self, model_name: str, provider_name: str | None = None):
         self.model_name = model_name
@@ -809,6 +834,8 @@ class OpenAIMultiModalSTTModel(STTModel):
 class TTSModel(ABC):
     model_name: str
     provider_name: str | None
+    # Set by PluginManager for usage attribution, independently of request metadata.
+    plugin_name: str | None = None
 
     def __init__(self, model_name: str, provider_name: str | None = None):
         self.model_name = model_name

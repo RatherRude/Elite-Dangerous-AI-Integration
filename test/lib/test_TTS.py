@@ -106,6 +106,25 @@ def test_openai_tts_playback(mock_audio_output, mock_openai):
     assert mock_audio_output['stream'].write.call_count == ceil(2*24_000/1024)
 
 
+def test_playback_passes_model_for_plugin_usage_attribution(mock_audio_output, monkeypatch):
+    mock_model = MagicMock(spec=OpenAITTSModel)
+    mock_model.plugin_name = "Speech Plugin"
+    mock_model.model_name = "synthesis-model"
+    mock_model.synthesize.return_value = [b'\x00\x00' * 24_000]
+    usage_logger = MagicMock()
+    monkeypatch.setattr('src.lib.TTS.log_tts_usage', usage_logger)
+    tts = TTS(mock_model, voice="nova")
+
+    tts._playback_one("Hello", MagicMock(), context="assistant")
+
+    usage_logger.assert_called_once()
+    args, kwargs = usage_logger.call_args
+    assert args == ("assistant",)
+    assert kwargs["tts_model"] is mock_model
+    assert kwargs["audio_usage"].output_audio_duration_ms == 1000
+    assert kwargs["text_usage"].input_chars == 5
+
+
 def test_tts_passes_character_voice_settings_and_applies_voice_override(mock_audio_output):
     mock_model = MagicMock(spec=OpenAITTSModel)
     mock_model.synthesize_with_settings.return_value = [b'pcm']

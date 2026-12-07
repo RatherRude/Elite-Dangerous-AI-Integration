@@ -321,8 +321,7 @@ class STT:
 
         log_stt_usage(
             "speech",
-            provider=getattr(self.stt_model, "provider_name", None),
-            model_name=getattr(self.stt_model, "model_name", None),
+            stt_model=self.stt_model,
             latency_usage=LatencyUsageStats(response_ms=processing_time * 1000),
             audio_usage=AudioUsageStats(input_audio_duration_ms=audio_length * 1000),
             text_usage=TextUsageStats(output_chars=len(text)),

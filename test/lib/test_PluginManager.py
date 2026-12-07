@@ -325,6 +325,7 @@ def test_first_run_detected_shared_key_reaches_every_selected_provider(guid, mon
         model = manager.create_plugin_model(selected_guid, provider_id, kind)
         assert model is not None
         assert model.client.api_key == key
+        assert model.plugin_name == manager.plugin_list[guid].plugin_manifest.name
 
 
 def test_metadata_free_third_party_provider_contract_remains_compatible() -> None:
@@ -337,6 +338,9 @@ def test_metadata_free_third_party_provider_contract_remains_compatible() -> Non
     model = manager.create_plugin_model(guid, "llm", "llm")
 
     assert isinstance(model, CompatibleLLM)
+    assert model.plugin_name == "Compatible"
+    assert model.model_name == "compatible-model"
+    assert model.provider_name is None
     text, received_tools, _ = model.generate(
         [{"role": "user", "content": "hello"}],
         [{"type": "function", "function": {"name": "test"}}],
@@ -354,6 +358,13 @@ def test_metadata_free_third_party_provider_contract_remains_compatible() -> Non
     assert isinstance(tts, CompatibleTTS) and b"nova:hello" == b"".join(tts.synthesize("hello", "nova"))
     assert isinstance(embedding, CompatibleEmbedding)
     assert embedding.create_embedding("hello") == ("compatible-embedding", [5.0])
+    for service_model, expected_name in (
+        (openai_compatible, "compatible-model"), (stt, "compatible-stt"),
+        (tts, "compatible-tts"), (embedding, "compatible-embedding"),
+    ):
+        assert service_model.plugin_name == "Compatible"
+        assert service_model.model_name == expected_name
+        assert service_model.provider_name is None
 
 
 def test_unchanged_elevenlabs_plugin_loads_creates_and_executes_tts() -> None:
