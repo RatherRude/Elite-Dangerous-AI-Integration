@@ -1,3 +1,6 @@
+from pathlib import Path
+import subprocess
+import sys
 import time
 from typing import Mapping
 import pytest
@@ -159,6 +162,50 @@ def test_voice_detection_streams_audio_before_the_end_of_the_phrase(stt, mock_au
     assert b"".join(call.args[0] for call in stream.accept_audio.call_args_list) == result.audio.frame_data
     stream.finish.assert_called_once()
     model.transcribe.assert_not_called()
+
+
+def test_active_streaming_worker_allows_python_to_exit():
+    child = r"""
+from threading import Event
+from unittest.mock import MagicMock, patch
+
+from src.lib.Models import StreamingSTTModel
+from src.lib.STT import STT
+
+received_audio = Event()
+
+class Model(StreamingSTTModel):
+    def create_stream(self):
+        stream = MagicMock()
+        stream.accept_audio.side_effect = lambda pcm: received_audio.set()
+        return stream
+
+class Microphone:
+    started = False
+
+    def read(self, frames):
+        if self.started:
+            Event().wait()
+        self.started = True
+        return b"\x01\x00" * frames
+
+with patch("src.lib.STT.SileroVoiceActivityDetector") as detector:
+    detector.return_value.chunk_bytes.return_value = 1024
+    detector.return_value.return_value = 1.0
+    stt = STT(Model("streaming-shutdown-test"), "unused")
+
+stt._get_microphone = lambda: Microphone()
+stt.listen_continuous()
+assert received_audio.wait(3), "Worker never received the first audio chunk"
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", child],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_push_to_talk(stt, mock_audio_input, mock_openai, monkeypatch):

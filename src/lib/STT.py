@@ -1,7 +1,7 @@
 import queue
 import threading
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 from time import perf_counter, sleep, time
 from typing import Literal, final
 
@@ -24,10 +24,20 @@ from .Models import LLMError, STTModel, StreamingSTTModel
 class _StreamingUtterance:
     """Run streaming inference away from the microphone read loop."""
 
-    def __init__(self, model: StreamingSTTModel, executor: ThreadPoolExecutor):
+    def __init__(self):
         self.chunks: queue.Queue[bytes | None] = queue.Queue()
         self.cancelled = threading.Event()
-        self.result = executor.submit(self._decode, model)
+        self.result: Future[tuple[str, float]] = Future()
+
+    def decode(self, model: StreamingSTTModel) -> None:
+        if not self.result.set_running_or_notify_cancel():
+            return
+        try:
+            result = self._decode(model)
+        except BaseException as error:
+            self.result.set_exception(error)
+        else:
+            self.result.set_result(result)
 
     def _decode(self, model: StreamingSTTModel) -> tuple[str, float]:
         if self.cancelled.is_set():
@@ -59,6 +69,13 @@ class _StreamingUtterance:
         self.cancelled.set()
         self.result.cancel()
         self.chunks.put(None)
+
+
+def _decode_streaming_utterances(
+    model: StreamingSTTModel, utterances: queue.SimpleQueue[_StreamingUtterance | None],
+) -> None:
+    while (utterance := utterances.get()) is not None:
+        utterance.decode(model)
 
 
 @final
@@ -169,9 +186,19 @@ class STT:
     def _listen_continuous_loop(self):
         source: PCMInput = self._get_microphone()
         model = self.stt_model
-        executor = ThreadPoolExecutor(max_workers=1) if isinstance(model, StreamingSTTModel) else None
+        pending_streams: queue.SimpleQueue[_StreamingUtterance | None] | None = None
         utterance: _StreamingUtterance | None = None
         try:
+            if isinstance(model, StreamingSTTModel):
+                pending_streams = queue.SimpleQueue()
+                # Match the microphone thread's lifetime, including during model initialization.
+                threading.Thread(
+                    target=_decode_streaming_utterances,
+                    args=(model, pending_streams),
+                    name="streaming-stt",
+                    daemon=True,
+                ).start()
+
             timestamp = time()
             frames = []
             activity = []
@@ -179,7 +206,7 @@ class STT:
                 buffer = self._read_stream_buffer(source)
                 if self.continuous_listening_paused or self.continuous_listening_paused_for_response:
                     self.recording = False
-                    if executor is not None:
+                    if pending_streams is not None:
                         if utterance is not None:
                             utterance.cancel()
                             utterance = None
@@ -193,9 +220,10 @@ class STT:
                 activity.append(self.vad(buffer))
                 if utterance is not None:
                     utterance.accept_audio(buffer)
-                elif executor is not None and isinstance(model, StreamingSTTModel) and activity[-1] >= self.vad_threshold:
-                    utterance = _StreamingUtterance(model, executor)
+                elif pending_streams is not None and activity[-1] >= self.vad_threshold:
+                    utterance = _StreamingUtterance()
                     utterance.accept_audio(b"".join(frames))
+                    pending_streams.put(utterance)
                 if frames_duration > 0.5:
                     if all([v < self.vad_threshold for v in activity]):
                         # no voice detected in the recording so far, so clear the buffer
@@ -228,8 +256,8 @@ class STT:
         finally:
             if utterance is not None:
                 utterance.cancel()
-            if executor is not None:
-                executor.shutdown(wait=False, cancel_futures=True)
+            if pending_streams is not None:
+                pending_streams.put(None)
             try:
                 source.close()
             finally:
