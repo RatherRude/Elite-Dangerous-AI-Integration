@@ -195,6 +195,18 @@ You can read more about the AIServer [here](./AIServer.md).
 - May struggle with multilingual input/output
 - Higher latency than cloud services
 
+### 4.4 Using Groq (cloud-based)
+Groq hosts Orpheus voices, but only for **English** (`canopylabs/orpheus-v1-english`) and **Saudi Arabic** (`canopylabs/orpheus-arabic-saudi`). Before first use, accept the model terms in the [Groq playground](https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english). If the selected voice does not belong to the selected model, COVAS:NEXT uses the model's first voice.
+
+*Upsides:*
+
+- Expressive voices with low latency
+
+*Downsides:*
+
+- No French, German or other languages
+- Billed per character (about $22 per million characters for English)
+
 ## 5. Vision Configuration
 Vision requires an LLM that is multimodal or has image-understanding (e.g. text-from-image) capabilities. It can be the same as the main LLM or a smaller model dedicated to vision. Same serving options as the main LLM (LM Studio, Ollama, cloud, etc.).
 
