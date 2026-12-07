@@ -8,11 +8,24 @@ import numpy as np
 
 from lib.Models import LLMError, OpenAISTTModel, TTSModel
 from lib.PluginBase import PluginBase, PluginManifest
-from plugins.ProviderPluginHelpers import api_key, paragraph, select_field, string_setting, text_field
+from plugins.ProviderPluginHelpers import (
+    ToolToggleOpenAILLMModel,
+    api_key,
+    bool_setting,
+    float_setting,
+    number_field,
+    paragraph,
+    select_field,
+    string_setting,
+    text_field,
+    toggle_field,
+)
 
 
 GROQ_PLUGIN_GUID = "43a2a263-b899-40f6-b06d-560dfdfd8cc6"
 GROQ_API_URL = "https://api.groq.com/openai/v1"
+GROQ_LLM_MODEL = "openai/gpt-oss-120b"
+GROQ_LLM_MODELS = [GROQ_LLM_MODEL, "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
 GROQ_STT_MODEL = "whisper-large-v3-turbo"
 GROQ_STT_MODELS = [GROQ_STT_MODEL, "whisper-large-v3"]
 GROQ_TTS_MODEL = "canopylabs/orpheus-v1-english"
@@ -116,11 +129,27 @@ class GroqTTSModel(TTSModel):
                 yield pcm[start:start + PCM_CHUNK_BYTES]
 
 
+def _llm_definition(provider_id: str, prefix: str, slot: str, title: str) -> dict[str, Any]:
+    return {
+        "kind": "llm", "id": provider_id, "label": "Groq", "slots": [slot],
+        "settings_config": [{"key": prefix, "label": title, "fields": [
+            text_field("api_key", "Groq API Key", "", hidden=True),
+            select_field(f"{prefix}_model", "Model", GROQ_LLM_MODEL, GROQ_LLM_MODELS),
+            number_field(f"{prefix}_temperature", "Temperature", 1.0, 0.0, 2.0, 0.01),
+            select_field(f"{prefix}_reasoning_effort", "Reasoning Effort", "default", ["default", "none", "low", "medium", "high"]),
+            toggle_field(f"{prefix}_tools_enabled", "Enable Tool Use", True),
+            paragraph("GPT-OSS models accept low, medium or high reasoning; Qwen accepts none or default."),
+        ]}],
+    }
+
+
 class GroqPlugin(PluginBase):
     @override
     def __init__(self, plugin_manifest: PluginManifest):
         super().__init__(plugin_manifest)
         self.model_providers = [  # type: ignore[assignment]
+            _llm_definition("llm", "llm", "llm", "Groq LLM"),
+            _llm_definition("agent-llm", "agent_llm", "agent_llm", "Groq Agent LLM"),
             {
                 "kind": "stt", "id": "stt", "label": "Groq", "slots": ["stt"],
                 "settings_config": [{"key": "stt", "label": "Groq Speech-to-Text", "fields": [
@@ -146,6 +175,17 @@ class GroqPlugin(PluginBase):
 
     @override
     def create_model(self, provider_id: str, settings: dict[str, Any]):
+        if provider_id in {"llm", "agent-llm"}:
+            prefix = "agent_llm" if provider_id == "agent-llm" else "llm"
+            return ToolToggleOpenAILLMModel(
+                GROQ_API_URL,
+                api_key(settings, prefix),
+                string_setting(settings, f"{prefix}_model", GROQ_LLM_MODEL),
+                float_setting(settings, f"{prefix}_temperature", 1.0),
+                reasoning_effort=string_setting(settings, f"{prefix}_reasoning_effort", "default"),
+                provider_name="groq",
+                tools_enabled=bool_setting(settings, f"{prefix}_tools_enabled", True),
+            )
         if provider_id == "stt":
             return OpenAISTTModel(
                 GROQ_API_URL,

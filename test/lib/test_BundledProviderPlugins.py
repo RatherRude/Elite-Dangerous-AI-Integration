@@ -48,6 +48,7 @@ from plugins.GoogleAIStudioPlugin import (
 )
 from plugins.GroqPlugin import (
     GROQ_API_URL,
+    GROQ_LLM_MODEL,
     GROQ_PLUGIN_GUID,
     GROQ_STT_MODEL,
     GROQ_TTS_MODEL,
@@ -324,7 +325,7 @@ def test_groq_stt_uses_fixed_endpoint_and_whisper_settings() -> None:
     plugin = GroqPlugin(manifest(GROQ_PLUGIN_GUID, "Groq"))
     providers = {provider["id"]: provider for provider in plugin.model_providers or []}
     assert {provider_id: provider["slots"] for provider_id, provider in providers.items()} == {
-        "stt": ["stt"], "tts": ["tts"],
+        "llm": ["llm"], "agent-llm": ["agent_llm"], "stt": ["stt"], "tts": ["tts"],
     }
     assert not any(key == "endpoint" or key.endswith("_endpoint") for key in setting_keys(plugin))
 
@@ -343,6 +344,21 @@ def test_groq_stt_uses_fixed_endpoint_and_whisper_settings() -> None:
     assert configured.prompt == "Elite Dangerous"
     with pytest.raises(ValueError):
         plugin.create_model("vlm", {})
+
+
+def test_groq_llm_roles_use_independent_models_and_tool_toggle() -> None:
+    plugin = GroqPlugin(manifest(GROQ_PLUGIN_GUID, "Groq"))
+    main = plugin.create_model("llm", {"api_key": "groq-secret"})
+    agent = plugin.create_model("agent-llm", {
+        "agent_llm_model": "openai/gpt-oss-20b", "agent_llm_reasoning_effort": "low",
+        "agent_llm_tools_enabled": False,
+    })
+    assert isinstance(main, ToolToggleOpenAILLMModel)
+    assert str(main.client.base_url).rstrip("/") == GROQ_API_URL
+    assert main.client.api_key == "groq-secret"
+    assert main.model_name == GROQ_LLM_MODEL and main.tools_enabled
+    assert agent.model_name == "openai/gpt-oss-20b"
+    assert agent.reasoning_effort == "low" and not agent.tools_enabled
 
 
 def wav_bytes(samples: Any, rate: int, channels: int = 1) -> bytes:
