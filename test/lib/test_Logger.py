@@ -12,9 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from src.lib.Logger import ModelUsageStats, PromptUsageStats, log_llm_usage
 from src.lib.Logger import AudioUsageStats, LatencyUsageStats, TextUsageStats, log_stt_usage, log_tts_usage
-from src.lib.Logger import CacheUsageStats, log_action_cache_usage
-from src.lib.Database import ModelUsageStore, set_connection_for_testing
-from src.lib.Models import OpenAIResponsesLLMModel, _get_reasoning_tokens
+from src.lib.Logger import CacheUsageStats, log_action_cache_usage, log_embedding_usage
+from src.lib import Database
+from src.lib.Database import ModelUsageStore
+from src.lib.Models import OpenAIResponsesLLMModel, _get_reasoning_tokens, create_embedding_with_usage
 
 
 @pytest.fixture
@@ -29,7 +30,7 @@ def mock_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     conn.enable_load_extension(False)
     conn.execute("DROP TABLE IF EXISTS model_usage_v1")
     conn.commit()
-    set_connection_for_testing(conn)
+    monkeypatch.setattr(Database._thread_local, "conn", conn, raising=False)
 
     try:
         yield conn
@@ -190,6 +191,91 @@ def test_log_stt_and_tts_usage_persist_new_metric_groups(
     assert rows[0]["payload"]["latency_usage"]["time_to_first_byte_ms"] == 120
     assert rows[1]["usage_kind"] == "stt"
     assert rows[1]["payload"]["audio_usage"]["input_audio_duration_ms"] == 2500
+
+
+@pytest.mark.parametrize("usage_kind,logger,model_argument", [
+    ("stt", log_stt_usage, "stt_model"),
+    ("tts", log_tts_usage, "tts_model"),
+    ("embedding", log_embedding_usage, "embedding_model"),
+])
+@pytest.mark.parametrize("plugin_name,request_provider,request_model,expected_provider,expected_model", [
+    (" Owning Plugin ", "delegated-endpoint", "served-model", "Owning Plugin", "served-model"),
+    ("Owning Plugin", None, None, "Owning Plugin", "wrapper-model"),
+    ("Owning Plugin", " ", " ", "Owning Plugin", "wrapper-model"),
+    (None, " endpoint ", " served-model ", "endpoint", "served-model"),
+    (" ", "endpoint", "served-model", "endpoint", "served-model"),
+    (None, None, None, "wrapper-provider", "wrapper-model"),
+    (None, " ", "", "wrapper-provider", "wrapper-model"),
+    (None, "endpoint", None, "endpoint", "wrapper-model"),
+    (None, None, "served-model", "wrapper-provider", "served-model"),
+])
+def test_non_llm_usage_resolves_plugin_and_request_identity(
+    capsys, mock_connection, usage_kind, logger, model_argument,
+    plugin_name, request_provider, request_model, expected_provider, expected_model,
+) -> None:
+    model = SimpleNamespace(
+        plugin_name=plugin_name, provider_name="wrapper-provider", model_name="wrapper-model",
+    )
+    original_model = vars(model).copy()
+    latency = LatencyUsageStats(response_ms=123)
+    text = TextUsageStats(input_chars=42)
+
+    logger(
+        "test",
+        provider=request_provider,
+        model_name=request_model,
+        latency_usage=latency,
+        text_usage=text,
+        **{model_argument: model},
+    )
+
+    message = next(
+        payload for line in capsys.readouterr().out.splitlines() if line.strip()
+        if (payload := json.loads(line)).get("type") == f"{usage_kind}_usage"
+    )
+    rows, total = ModelUsageStore().get_history(usage_kind=usage_kind)
+    assert total == 1
+    for payload in (message, rows[0]["payload"]):
+        assert payload["provider"] == expected_provider
+        assert payload["model_name"] == expected_model
+        assert payload["schema_version"] == 2
+        assert payload["latency_usage"]["response_ms"] == 123
+        assert payload["text_usage"]["input_chars"] == 42
+    assert vars(model) == original_model
+    assert latency == LatencyUsageStats(response_ms=123)
+    assert text == TextUsageStats(input_chars=42)
+
+
+@pytest.mark.parametrize("usage_kind,logger", [
+    ("stt", log_stt_usage), ("tts", log_tts_usage), ("embedding", log_embedding_usage),
+])
+def test_non_llm_usage_handles_missing_identity(capsys, mock_connection, usage_kind, logger) -> None:
+    logger("test")
+
+    rows, total = ModelUsageStore().get_history(usage_kind=usage_kind)
+    assert total == 1
+    assert rows[0]["payload"]["provider"] is None
+    assert rows[0]["payload"]["model_name"] is None
+
+
+def test_embedding_request_persists_plugin_and_served_model(capsys, mock_connection) -> None:
+    embedding = [0.1, 0.2]
+    model = SimpleNamespace(
+        plugin_name="Embedding Plugin", provider_name="endpoint", model_name="router-model",
+        create_embedding=MagicMock(return_value=("served-model", embedding)),
+    )
+
+    assert create_embedding_with_usage(model, "hello", context="memory_search") == ("served-model", embedding)
+
+    rows, total = ModelUsageStore().get_history(usage_kind="embedding")
+    assert total == 1
+    payload = rows[0]["payload"]
+    assert payload["provider"] == "Embedding Plugin"
+    assert payload["model_name"] == "served-model"
+    assert payload["context"] == "memory_search"
+    assert payload["text_usage"]["input_chars"] == 5
+    assert payload["latency_usage"]["response_ms"] >= 0
+    assert model.model_name == "router-model"
 
 
 def test_log_action_cache_usage_persists_saved_llm_calls(

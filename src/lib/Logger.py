@@ -352,6 +352,22 @@ def _normalize_optional_string(value: Any) -> str | None:
     return None
 
 
+def _resolve_usage_identity(
+    model: Any | None,
+    provider: str | None,
+    model_name: str | None,
+) -> tuple[str | None, str | None]:
+    # Attribute plugin requests to their owner without replacing the model
+    # identity reported for an individual (possibly delegated) request.
+    return (
+        _normalize_optional_string(getattr(model, "plugin_name", None))
+        or _normalize_optional_string(provider)
+        or _normalize_optional_string(getattr(model, "provider_name", None)),
+        _normalize_optional_string(model_name)
+        or _normalize_optional_string(getattr(model, "model_name", None)),
+    )
+
+
 def _persist_and_send_usage(
     *,
     usage_kind: str,
@@ -415,16 +431,9 @@ def log_llm_usage(
     response_text: str | None = None,
 ) -> None:
     timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    # Attribute plugin requests to their owning plugin, but leave the per-request
-    # model identity to the plugin's usage result (including delegated requests).
-    provider = _normalize_optional_string(getattr(llm_model, "plugin_name", None))
-    if provider is None:
-        provider = _normalize_optional_string(model_usage.provider)
-    if provider is None:
-        provider = _normalize_optional_string(getattr(llm_model, "provider_name", None))
-    model_name = _normalize_optional_string(model_usage.model_name)
-    if model_name is None:
-        model_name = _normalize_optional_string(getattr(llm_model, "model_name", None))
+    provider, model_name = _resolve_usage_identity(
+        llm_model, model_usage.provider, model_usage.model_name,
+    )
     model_usage_data = {
         "input_tokens": model_usage.input_tokens,
         "output_tokens": model_usage.output_tokens,
@@ -473,13 +482,15 @@ def log_llm_usage(
 def log_stt_usage(
     context: str,
     *,
-    provider: str | None,
-    model_name: str | None,
+    provider: str | None = None,
+    model_name: str | None = None,
+    stt_model: Any | None = None,
     latency_usage: LatencyUsageStats | None = None,
     audio_usage: AudioUsageStats | None = None,
     text_usage: TextUsageStats | None = None,
 ) -> None:
     timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    provider, model_name = _resolve_usage_identity(stt_model, provider, model_name)
     message = _build_usage_message(
         message_type="stt_usage",
         timestamp=timestamp,
@@ -497,13 +508,15 @@ def log_stt_usage(
 def log_tts_usage(
     context: str,
     *,
-    provider: str | None,
-    model_name: str | None,
+    provider: str | None = None,
+    model_name: str | None = None,
+    tts_model: Any | None = None,
     latency_usage: LatencyUsageStats | None = None,
     audio_usage: AudioUsageStats | None = None,
     text_usage: TextUsageStats | None = None,
 ) -> None:
     timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    provider, model_name = _resolve_usage_identity(tts_model, provider, model_name)
     message = _build_usage_message(
         message_type="tts_usage",
         timestamp=timestamp,
@@ -516,6 +529,30 @@ def log_tts_usage(
     )
 
     _persist_and_send_usage(usage_kind="tts", message=message)
+
+
+def log_embedding_usage(
+    context: str,
+    *,
+    provider: str | None = None,
+    model_name: str | None = None,
+    embedding_model: Any | None = None,
+    latency_usage: LatencyUsageStats | None = None,
+    text_usage: TextUsageStats | None = None,
+) -> None:
+    timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    provider, model_name = _resolve_usage_identity(embedding_model, provider, model_name)
+    message = _build_usage_message(
+        message_type="embedding_usage",
+        timestamp=timestamp,
+        context=context,
+        provider=provider,
+        model_name=model_name,
+        latency_usage=_to_usage_payload_dict(latency_usage),
+        text_usage=_to_usage_payload_dict(text_usage),
+    )
+
+    _persist_and_send_usage(usage_kind="embedding", message=message)
 
 
 def log_action_cache_usage(
