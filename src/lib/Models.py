@@ -665,6 +665,32 @@ class STTModel(ABC):
     def transcribe(self, audio: sr.AudioData) -> str:
         pass
 
+class STTAudioStream(ABC):
+    """One utterance of 16 kHz mono PCM16 audio."""
+
+    @abstractmethod
+    def accept_audio(self, pcm: bytes) -> None:
+        pass
+
+    @abstractmethod
+    def finish(self) -> str:
+        pass
+
+
+class StreamingSTTModel(STTModel):
+    @abstractmethod
+    def create_stream(self) -> STTAudioStream:
+        pass
+
+    def transcribe(self, audio: sr.AudioData) -> str:
+        pcm = audio.get_raw_data(convert_rate=16_000, convert_width=2)
+        if not pcm:
+            return ""
+        stream = self.create_stream()
+        stream.accept_audio(pcm)
+        return stream.finish()
+
+
 class OpenAISTTModel(STTModel):
     def __init__(self, base_url: str, api_key: str, model_name: str, language: Optional[str] = None, prompt: Optional[str] = None, provider_name: str | None = None):
         super().__init__(model_name, provider_name=provider_name)

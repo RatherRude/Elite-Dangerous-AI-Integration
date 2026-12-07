@@ -4,8 +4,10 @@ import pytest
 from unittest.mock import MagicMock, patch, ANY
 import io
 import queue
+from threading import Event
 from time import sleep
 import openai
+from src.lib.Models import StreamingSTTModel
 from src.lib.STT import STT, STTResult
 
 def read_no_voice(x):
@@ -123,6 +125,41 @@ def test_continuous_listening(stt, mock_audio_input: dict[str, MagicMock], mock_
     result = stt.resultQueue.get()
     assert isinstance(result, STTResult)
     assert result.text == "Test transcription sdf"
+
+def test_voice_detection_streams_audio_before_the_end_of_the_phrase(stt, mock_audio_input):
+    received_audio = Event()
+    stream = MagicMock()
+    stream.accept_audio.side_effect = lambda pcm: received_audio.set()
+    stream.finish.return_value = "Streaming transcription"
+    model = MagicMock(spec=StreamingSTTModel)
+    model.create_stream.return_value = stream
+    stt.stt_model = model
+    stt.resultQueue = queue.Queue()
+    stt.listening = True
+
+    silence = b"\x00\x00" * stt.frames_per_buffer
+    speech = b"\xff\xff" * stt.frames_per_buffer
+
+    def incoming_audio():
+        yield silence
+        yield speech
+        assert received_audio.wait(2)
+        stream.finish.assert_not_called()
+        assert stt.resultQueue.empty()
+        yield from [speech] * 20
+        yield from [silence] * 32
+        yield b""
+
+    mock_audio_input["stream"].read.side_effect = incoming_audio()
+    stt._listen_continuous_loop()
+
+    result = stt.resultQueue.get_nowait()
+    assert result.text == "Streaming transcription"
+    assert stream.accept_audio.call_args_list[0].args == (silence + speech,)
+    assert b"".join(call.args[0] for call in stream.accept_audio.call_args_list) == result.audio.frame_data
+    stream.finish.assert_called_once()
+    model.transcribe.assert_not_called()
+
 
 def test_push_to_talk(stt, mock_audio_input, mock_openai, monkeypatch):
     """Test push-to-talk flow"""
