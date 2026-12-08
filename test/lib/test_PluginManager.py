@@ -268,8 +268,14 @@ def test_mixed_legacy_provider_keys_are_not_assigned_to_the_wrong_plugin() -> No
     assert google.create_model("agent-llm", google.settings).client.api_key == "google-override"
 
 
-def test_default_provider_plugins_register_and_create_models() -> None:
-    manager = PluginManager({"plugin_settings": {}})  # type: ignore[arg-type]
+def test_default_provider_plugins_register_and_create_models(monkeypatch, tmp_path) -> None:
+    from lib import Config as ConfigModule
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ConfigModule, 'get_audio_device_labels', lambda direction: {'default': 'System default'})
+    config = ConfigModule.load_config()
+    config['commander_name'] = 'Keep commander settings'
+    manager = PluginManager(config)
     manager.load_default_plugins()
     manager.register_settings()
 
@@ -277,6 +283,10 @@ def test_default_provider_plugins_register_and_create_models() -> None:
 
     assert isinstance(model, OpenAIResponsesLLMModel)
     assert OPENAI_PLUGIN_GUID in manager.builtin_plugin_guids
+    persisted = json.loads((tmp_path / 'config.json').read_text(encoding='utf-8'))
+    assert persisted['commander_name'] == 'Keep commander settings'
+    assert persisted['characters'] == config['characters']
+    assert persisted['plugin_settings'][OPENAI_PLUGIN_GUID]['settings_version'] == OpenAIPlugin.settings_schema_version
 
 
 @pytest.mark.parametrize("guid", [OPENAI_PLUGIN_GUID, GOOGLE_AI_STUDIO_PLUGIN_GUID])
@@ -315,6 +325,7 @@ def test_first_run_detected_shared_key_reaches_every_selected_provider(guid, mon
         model = manager.create_plugin_model(selected_guid, provider_id, kind)
         assert model is not None
         assert model.client.api_key == key
+        assert model.plugin_name == manager.plugin_list[guid].plugin_manifest.name
 
 
 def test_metadata_free_third_party_provider_contract_remains_compatible() -> None:
@@ -327,6 +338,9 @@ def test_metadata_free_third_party_provider_contract_remains_compatible() -> Non
     model = manager.create_plugin_model(guid, "llm", "llm")
 
     assert isinstance(model, CompatibleLLM)
+    assert model.plugin_name == "Compatible"
+    assert model.model_name == "compatible-model"
+    assert model.provider_name is None
     text, received_tools, _ = model.generate(
         [{"role": "user", "content": "hello"}],
         [{"type": "function", "function": {"name": "test"}}],
@@ -344,6 +358,13 @@ def test_metadata_free_third_party_provider_contract_remains_compatible() -> Non
     assert isinstance(tts, CompatibleTTS) and b"nova:hello" == b"".join(tts.synthesize("hello", "nova"))
     assert isinstance(embedding, CompatibleEmbedding)
     assert embedding.create_embedding("hello") == ("compatible-embedding", [5.0])
+    for service_model, expected_name in (
+        (openai_compatible, "compatible-model"), (stt, "compatible-stt"),
+        (tts, "compatible-tts"), (embedding, "compatible-embedding"),
+    ):
+        assert service_model.plugin_name == "Compatible"
+        assert service_model.model_name == expected_name
+        assert service_model.provider_name is None
 
 
 def test_unchanged_elevenlabs_plugin_loads_creates_and_executes_tts() -> None:

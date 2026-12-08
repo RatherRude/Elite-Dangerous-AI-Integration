@@ -1,6 +1,7 @@
 from contextlib import suppress
 from gc import enable
 import json
+import locale
 from pathlib import Path
 import platform
 from tempfile import NamedTemporaryFile
@@ -1844,9 +1845,31 @@ def load_config() -> Config:
 
 
 def save_config(config: Config):
+    if (
+        type(config.get('config_version')) is not int
+        or not isinstance(config.get('commander_name'), str)
+        or not isinstance(config.get('characters'), list)
+        or not isinstance(config.get('plugin_settings'), dict)
+    ):
+        raise ValueError('Refusing to save an incomplete application config')
+
     config_file = Path("config.json")
-    with open(config_file, 'w', encoding='utf-8') as f:
-        json.dump(config, f, indent=4)
+    temporary_path = None
+    try:
+        # A reader or a backend killed during shutdown must see a complete config.
+        with NamedTemporaryFile(
+            dir=config_file.parent, prefix='.config.', suffix='.tmp',
+            mode='w', encoding='utf-8', delete=False,
+        ) as file:
+            temporary_path = Path(file.name)
+            json.dump(config, file, indent=4)
+            file.flush()
+            os.fsync(file.fileno())
+        temporary_path.replace(config_file)
+    finally:
+        if temporary_path is not None:
+            with suppress(OSError):
+                temporary_path.unlink(missing_ok=True)
 
 
 def assign_ptt(config: Config, controller_manager, index: int = 0):
@@ -1887,9 +1910,16 @@ def migrate_audio_devices(data: dict) -> bool:
         labels = get_audio_device_labels(direction)
         if selection in labels:
             continue
+        prefixes = (selection,)
+        if sys.platform == 'win32' and not selection.isascii():
+            # PyAudio tried the Windows ANSI code page before UTF-8.
+            try:
+                prefixes += (selection.encode(locale.getencoding()).decode('utf-8'),)
+            except UnicodeError:
+                pass
         matches = [
             identifier for identifier, name in labels.items()
-            if identifier != DEFAULT_DEVICE and name.startswith(selection)
+            if identifier != DEFAULT_DEVICE and name.startswith(prefixes)
         ]
         if len(matches) == 1:
             data[field] = matches[0]

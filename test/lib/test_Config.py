@@ -71,6 +71,35 @@ def test_audio_device_migration_does_not_match_the_other_direction(audio_device_
     assert data == {'input_device_name': 'USB speakers', 'output_device_name': 'USB microphone'}
 
 
+@pytest.mark.parametrize(('platform', 'encoding', 'selection', 'migrated'), [
+    ('win32', 'cp1250', 'HangszĂłrĂłk (Creative SB X-Fi)', True),
+    ('win32', 'cp1252', 'HangszÃ³rÃ³k', True),
+    ('win32', 'cp1250', 'Hangszórók', True),
+    ('linux', 'cp1250', 'HangszĂłrĂłk', False),
+])
+def test_audio_migration_recovers_legacy_windows_device_names(
+    audio_device_labels, monkeypatch, platform, encoding, selection, migrated,
+):
+    monkeypatch.setattr(ConfigModule.sys, 'platform', platform)
+    monkeypatch.setattr(ConfigModule.locale, 'getencoding', lambda: encoding)
+    audio_device_labels['output']['sink-usb'] = 'Hangszórók (Creative SB X-Fi)'
+    data = {'output_device_name': selection}
+
+    assert ConfigModule.migrate_audio_devices(data) is migrated
+    assert data['output_device_name'] == ('sink-usb' if migrated else selection)
+
+
+def test_audio_migration_rejects_ambiguous_windows_device_names(audio_device_labels, monkeypatch):
+    monkeypatch.setattr(ConfigModule.sys, 'platform', 'win32')
+    monkeypatch.setattr(ConfigModule.locale, 'getencoding', lambda: 'cp1250')
+    audio_device_labels['output']['sink-usb'] = 'Hangszórók (Creative SB X-Fi)'
+    audio_device_labels['output']['sink-other'] = 'HangszĂłrĂłk (Another device)'
+    data = {'output_device_name': 'HangszĂłrĂłk'}
+
+    assert ConfigModule.migrate_audio_devices(data) is False
+    assert data['output_device_name'] == 'HangszĂłrĂłk'
+
+
 def test_load_config_persists_audio_migration_and_preserves_ambiguous_selection(audio_device_labels, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     config = ConfigModule.load_config()
@@ -87,6 +116,46 @@ def test_load_config_persists_audio_migration_and_preserves_ambiguous_selection(
     assert json.loads(Path('config.json').read_text()) == loaded
     assert ConfigModule.load_config() == loaded
     assert not Path('config.bak.json').exists()
+
+
+def test_config_save_preserves_previous_file_until_replacement(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    config = ConfigModule.load_config()
+    path = Path('config.json')
+    original = path.read_bytes()
+    config['commander_name'] = 'New commander'
+
+    def interrupted_dump(data, file, **kwargs):
+        file.write('{"plugin_settings":')
+        file.flush()
+        assert path.read_bytes() == original
+        raise OSError('Interrupted write')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ConfigModule.json, 'dump', interrupted_dump)
+        with pytest.raises(OSError, match='Interrupted write'):
+            ConfigModule.save_config(config)
+
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob('.config.*.tmp'))
+    ConfigModule.save_config(config)
+    assert json.loads(path.read_bytes()) == config
+
+
+def test_config_save_rejects_plugin_only_snapshot(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    config = ConfigModule.load_config()
+    path = Path('config.json')
+    original = path.read_bytes()
+    incomplete = {
+        'config_version': config['config_version'],
+        'plugin_settings': {'example': {'settings_version': 1}},
+    }
+
+    with pytest.raises(ValueError, match='incomplete application config'):
+        ConfigModule.save_config(incomplete)  # type: ignore[arg-type]
+
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize(('version_field', 'existing_backup'), [

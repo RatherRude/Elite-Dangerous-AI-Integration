@@ -8,7 +8,7 @@ from openai.types.chat import ChatCompletion, ChatCompletionMessageToolCall
 from time import time
 
 from pydantic import BaseModel
-from .Models import LLMModel, EmbeddingModel, LLMError
+from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage
 from .Logger import (
     CacheUsageStats,
     PromptUsageStats,
@@ -767,7 +767,9 @@ class Assistant:
             prompt_usage = PromptUsageStats(system_chars=len(system_prompt), memory_chars=len(user_prompt))
             log_llm_usage("memory_create", model_usage=model_usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
 
-            (model_name, embedding) = self.embeddingModel.create_embedding(response_text or "")
+            (model_name, embedding) = create_embedding_with_usage(
+                self.embeddingModel, response_text or "", context="memory_create",
+            )
 
             self.event_manager.add_memory_event(
                 model_name=model_name,
