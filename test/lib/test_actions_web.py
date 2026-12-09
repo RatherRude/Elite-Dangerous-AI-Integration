@@ -584,6 +584,152 @@ def test_station_response_reports_effective_commodity_market_data_age() -> None:
     assert response["market_data_max_age_days"] == 7
 
 
+def test_station_response_includes_faction_data_and_economy_names() -> None:
+    response = actions_web.filter_station_response({"filters": {}}, {
+        "count": 1,
+        "size": 1,
+        "results": [{
+            "name": "Farseer Inc",
+            "system_name": "Deciat",
+            "distance": 0,
+            "distance_to_arrival": 2043.313733,
+            "is_planetary": True,
+            "services": [],
+            "allegiance": "Federation",
+            "government": "Engineer",
+            "controlling_minor_faction": "Felicity Farseer",
+            "economies": [{"name": "Colony", "share": 80}, {"name": "Industrial", "share": 20}],
+        }],
+    })
+
+    station = response["results"][0]
+    assert station["allegiance"] == "Federation"
+    assert station["government"] == "Engineer"
+    assert station["controlling_minor_faction"] == "Felicity Farseer"
+    assert station["economies"] == "Colony/Industrial"
+
+
+def test_system_response_counts_stations_without_fleet_carriers() -> None:
+    response = actions_web.filter_system_response({}, {
+        "count": 1,
+        "size": 1,
+        "results": [{
+            "name": "Deciat",
+            "body_count": 25,
+            "stations": [
+                {"type": "Coriolis Starport"},
+                {"type": "Planetary Outpost"},
+                {"type": "Drake-Class Carrier"},
+                {"type": "Drake-Class Carrier"},
+                {"type": None},
+            ],
+        }],
+    })
+
+    assert response["results"][0]["body_count"] == 25
+    assert response["results"][0]["station_count"] == 3
+
+
+@pytest.mark.parametrize("stations", [None, []])
+def test_system_response_handles_no_stations(stations) -> None:
+    response = actions_web.filter_system_response({}, {
+        "count": 1, "size": 1, "results": [{"name": "Deciat", "stations": stations}],
+    })
+
+    assert response["results"][0]["station_count"] == 0
+
+
+def test_body_response_includes_rounded_surface_data_and_compact_landmarks() -> None:
+    response = actions_web.filter_body_response({}, {
+        "count": 1,
+        "size": 1,
+        "results": [{
+            "name": "Deciat 6 a",
+            "system_name": "Deciat",
+            "type": "Planet",
+            "subtype": "Rocky body",
+            "is_landable": True,
+            "surface_pressure": 0.0001234,
+            "surface_temperature": 129.153336,
+            "gravity": 0.0921601916998063,
+            "genuses": [{"name": "Bacterium"}],
+            "landmarks": [
+                {"subtype": "Crater Outpost", "type": "Surface Station"},
+                {"subtype": "Settlement", "type": "Surface Station"},
+                {"subtype": "Settlement", "type": "Surface Station"},
+                {"subtype": "Settlement", "type": "Surface Station"},
+                {"type": "Gas Vent"},
+            ],
+        }],
+    })
+
+    body = response["results"][0]
+    assert body["is_landable"] is True
+    assert body["surface_pressure"] == 0.0
+    assert body["surface_temperature"] == 129.153
+    assert body["gravity"] == 0.092
+    assert body["genuses"] == [{"name": "Bacterium"}]
+    assert body["landmarks"] == "Crater Outpost, 3x Settlement, Gas Vent"
+    assert "is_scoopable" not in body
+
+
+@pytest.mark.parametrize("is_landable", [True, False])
+def test_body_response_handles_missing_or_null_surface_data(is_landable) -> None:
+    response = actions_web.filter_body_response({}, {
+        "count": 1,
+        "size": 1,
+        "results": [{
+            "name": "Test Body",
+            "is_landable": is_landable,
+            "surface_temperature": None,
+            "gravity": None,
+            "landmarks": None,
+        }],
+    })
+
+    body = response["results"][0]
+    assert body["is_landable"] is is_landable
+    assert "surface_pressure" not in body
+    assert "surface_temperature" not in body
+    assert "gravity" not in body
+    assert "genuses" not in body
+    assert body["landmarks"] == ""
+
+
+def test_body_response_omits_surface_data_for_non_landable_bodies() -> None:
+    response = actions_web.filter_body_response({}, {
+        "count": 1,
+        "size": 1,
+        "results": [{
+            "name": "Test Body",
+            "is_landable": False,
+            "surface_pressure": 100,
+            "surface_temperature": 500,
+            "gravity": 2,
+        }],
+    })
+
+    body = response["results"][0]
+    assert not {"surface_pressure", "surface_temperature", "gravity"} & body.keys()
+
+
+@pytest.mark.parametrize("spectral_class,is_scoopable", [
+    ("A", True), ("B0", True), ("F3", True), ("G2", True), ("K1", True),
+    ("M2.5", True), ("O9", True), ("L3", False), ("T2", False),
+    ("Y1", False), ("DA2", False), ("MS", False), (None, False),
+])
+def test_body_response_derives_star_scoopability(spectral_class, is_scoopable) -> None:
+    response = actions_web.filter_body_response({}, {
+        "count": 1,
+        "size": 1,
+        "results": [{"name": "Test Star", "type": "Star", "spectral_class": spectral_class}],
+    })
+
+    body = response["results"][0]
+    assert body["is_scoopable"] is is_scoopable
+    assert body["is_landable"] is False
+
+
 def test_resolve_plot_target_queries_all_spansh_endpoints(monkeypatch) -> None:
     posted_urls: list[str] = []
 
