@@ -140,7 +140,9 @@ class ApiKeyDetection(TypedDict, total=False):
     priority: int
     setting_key: str
     provider_selections: dict[str, str]
+    # Omitted roles use application fallbacks; explicit "none" disables a role.
     settings_defaults: dict[str, Any]
+    # Optional overrides of provider settings_config defaults collected by the app.
 
 
 class ModelProviderDefinition(TypedDict):

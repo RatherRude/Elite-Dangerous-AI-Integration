@@ -374,15 +374,25 @@ speech model presets migrate to Custom with their model IDs preserved. Edge TTS
 remains the recommended TTS provider. Preset labels consistently use readable
 names, with `(prefer lowest latency)` or `(prefer reasoning)` where applicable.
 
-API-key detection metadata may include `settings_defaults`, a map of plugin
-setting values applied atomically with the detected credential and recommended
-provider selections. These defaults apply on first detection and explicit key
-paste, but not on subsequent typing for the same provider. OpenRouter derives
-these defaults from all its global provider settings, including hidden Custom
-fields. Pasting its key resets all six presets, temperatures, reasoning efforts,
-tool toggles, STT language, Custom model IDs, and request JSON. The STT preset is
-`free-low-latency`. Credentials are set from the pasted key; internal schema
-versions and character-specific voice settings are not included in the reset.
+API-key detection is applied by the application on first detection and explicit
+key paste, but not on subsequent typing for the same provider. Plugins declare
+only the roles they want to auto-configure in `provider_selections`; omitted roles
+are filled by application policy. The app selects Edge TTS when its bundled
+provider is available, otherwise None. Omitted vision, STT, and embedding roles
+use None; omitted main/agent LLM roles retain their existing selection, or None
+when unset. An explicit selection, including `"none"`, takes precedence over the
+fallback. OpenRouter omits TTS and embedding selections, so it does not depend on
+another plugin's identity. OpenAI and Google likewise leave the TTS fallback to
+the application.
+
+The app collects `default_value` from the detected plugin's provider
+`settings_config` schemas, including hidden Custom fields, and applies them
+atomically with the new credential and provider selections. Plugins do not need
+to duplicate schema defaults in key-detection metadata. Optional `settings_defaults`
+can override schema defaults for exceptional/global settings. Credential values
+come from the pasted key; internal schema versions and character voice settings
+are not reset. For OpenRouter this restores all presets, temperatures, reasoning
+efforts, tool toggles, STT language, Custom IDs, and request JSON.
 
 The main LLM offers **Free (prefer lowest latency)** and **Auto (prefer lowest
 latency)**, using `openrouter/free` and `openrouter/auto` with

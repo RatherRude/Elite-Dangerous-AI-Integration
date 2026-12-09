@@ -182,7 +182,7 @@ def test_google_provider_definitions_and_models() -> None:
     assert isinstance(plugin.create_model("embedding", {}), OpenAIEmbeddingModel)
 
     detection = plugin.model_providers[0]["api_key_detection"]["provider_selections"]
-    assert detection["tts_provider"] == f"plugin:{EDGE_TTS_PLUGIN_GUID}:tts"
+    assert "tts_provider" not in detection
 
 
 @pytest.mark.parametrize("plugin_type,guid,cases", [

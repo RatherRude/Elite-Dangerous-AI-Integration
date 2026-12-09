@@ -9,7 +9,6 @@ from lib.Config import get_cn_appdata_path
 from lib.Models import OpenAIEmbeddingModel, OpenAISTTModel, OpenAITTSModel
 from lib.PluginBase import PluginBase, PluginManifest
 from lib.PluginSettingDefinitions import settings_fields
-from plugins.EdgeTTSPlugin import EDGE_TTS_PLUGIN_GUID
 from plugins.OpenRouterModelCatalog import OpenRouterModelCatalog
 from plugins.OpenRouterFreeSTT import FreeSTTSelector, FreeSTTTranscription, is_free_model
 from plugins.ProviderPluginHelpers import (
@@ -186,18 +185,9 @@ class OpenRouterPlugin(PluginBase):
             "patterns": [r"^sk-or-v1-[0-9a-fA-F]{64}$"],
             "priority": 100,
             "setting_key": "api_key",
-            "settings_defaults": {
-                field['key']: field['default_value']
-                for provider in providers
-                for grid in provider['settings_config']
-                for field in settings_fields(grid['fields'])
-                if 'default_value' in field and field['key'] != 'api_key'
-            },
             "provider_selections": {
                 "llm_provider": "llm", "agent_llm_provider": "agent-llm",
                 "vision_provider": "vlm", "stt_provider": "stt",
-                "tts_provider": f"plugin:{EDGE_TTS_PLUGIN_GUID}:tts",
-                "embedding_provider": "none",
             },
         }
         self._model_options = {}

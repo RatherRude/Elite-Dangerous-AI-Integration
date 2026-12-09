@@ -1,7 +1,9 @@
 import { Injectable } from "@angular/core";
 import { filter, firstValueFrom } from "rxjs";
 import { Config, ConfigService } from "./config.service";
-import { ModelProviderDefinition } from "./plugin-settings";
+import { ModelProviderDefinition, settingsFields } from "./plugin-settings";
+
+export const EDGE_TTS_PROVIDER = 'plugin:e2d57ec0-56f5-45de-88ed-621d4a28d7b5:tts';
 
 export interface ApiKeyDetectionResult {
     label: string | null;
@@ -60,12 +62,18 @@ export class ApiKeyDetectionService {
         const configure = configureProviders || this.lastDetectedPluginGuid !== match.plugin_guid;
         const settingKey = detection.setting_key ?? "api_key";
         const currentPluginSettings = config.plugin_settings?.[match.plugin_guid] ?? {};
+        const schemaDefaults = configure ? Object.fromEntries(providers
+            .filter(provider => provider.plugin_guid === match.plugin_guid)
+            .flatMap(provider => provider.settings_config.flatMap(grid => settingsFields(grid.fields)))
+            .filter(field => field.default_value !== undefined && field.key !== settingKey)
+            .map(field => [field.key, field.default_value])) : {};
         const update: Partial<Config> = {
             api_key: apiKey,
             plugin_settings: {
                 ...config.plugin_settings,
                 [match.plugin_guid]: {
                     ...currentPluginSettings,
+                    ...schemaDefaults,
                     ...(configure ? detection.settings_defaults ?? {} : {}),
                     [settingKey]: apiKey,
                 },
@@ -73,9 +81,23 @@ export class ApiKeyDetectionService {
         };
 
         if (configure) {
-            for (const [selector, selection] of Object.entries(detection.provider_selections ?? {})) {
-                const resolved = selection === "none" || selection.startsWith("plugin:")
-                    ? selection
+            const edgeAvailable = providers.some(provider => provider.kind === 'tts'
+                && `plugin:${provider.plugin_guid}:${provider.id}` === EDGE_TTS_PROVIDER
+                && (!provider.slots || provider.slots.includes('tts')));
+            // Cross-provider fallback policy belongs to the application. Omission
+            // requests a fallback; explicit "none" remains an intentional choice.
+            const fallbacks = {
+                llm_provider: config.llm_provider || 'none',
+                agent_llm_provider: config.agent_llm_provider || 'none',
+                vision_provider: 'none',
+                stt_provider: 'none',
+                tts_provider: edgeAvailable ? EDGE_TTS_PROVIDER : 'none',
+                embedding_provider: 'none',
+            };
+            for (const [selector, fallback] of Object.entries(fallbacks)) {
+                const selection = detection.provider_selections?.[selector];
+                const resolved = !selection ? fallback
+                    : selection === "none" || selection.startsWith("plugin:") ? selection
                     : `plugin:${match.plugin_guid}:${selection}`;
                 (update as Record<string, unknown>)[selector] = resolved;
                 if (selector === "vision_provider") {

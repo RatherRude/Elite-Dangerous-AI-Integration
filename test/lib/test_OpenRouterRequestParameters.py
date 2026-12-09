@@ -9,11 +9,19 @@ import speech_recognition as sr
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
 from lib.PluginBase import PluginManifest
+from lib.PluginSettingDefinitions import settings_fields
 from plugins.OpenRouterPlugin import OpenRouterPlugin, OPENROUTER_PLUGIN_GUID, MODEL_PICKS
 
 
 def plugin():
     return OpenRouterPlugin(PluginManifest(json.dumps({'guid': OPENROUTER_PLUGIN_GUID, 'name': 'OpenRouter'})))
+
+
+def schema_defaults(instance):
+    return {field['key']: field['default_value']
+            for provider in instance.model_providers for grid in provider['settings_config']
+            for field in settings_fields(grid['fields'])
+            if 'default_value' in field and field['key'] != 'api_key'}
 
 
 @pytest.mark.parametrize('provider', ['llm', 'agent-llm', 'vlm', 'tts', 'embedding', 'stt'])
@@ -99,7 +107,8 @@ def test_free_stt_is_default_without_changing_explicit_selections():
     provider = next(p for p in instance.model_providers if p['id'] == 'stt')
     preset = next(f for f in provider['settings_config'][0]['fields'] if f['key'] == 'stt_preset')
     detection = instance.model_providers[0]['api_key_detection']
-    assert detection['settings_defaults']['stt_preset'] == FREE_STT_PRESET
+    assert 'settings_defaults' not in detection
+    assert schema_defaults(instance)['stt_preset'] == FREE_STT_PRESET
     assert preset['default_value'] == FREE_STT_PRESET
     assert preset['select_options'][0]['value'] == FREE_STT_PRESET
     assert preset['select_options'][0]['label'].startswith('Free')
@@ -117,7 +126,7 @@ def test_free_stt_is_default_without_changing_explicit_selections():
 def test_key_detection_resets_all_global_openrouter_defaults():
     from plugins.OpenRouterPlugin import FREE_STT_PRESET, DEFAULT_PRESETS, CUSTOM_MODEL_DEFAULTS
     instance = plugin()
-    defaults = instance.model_providers[0]['api_key_detection']['settings_defaults']
+    defaults = schema_defaults(instance)
     for prefix, picks in MODEL_PICKS.items():
         assert defaults[f'{prefix}_preset'] == DEFAULT_PRESETS[prefix]
         assert defaults[f'{prefix}_request_parameters'] == '{}'
@@ -136,7 +145,7 @@ def test_key_detection_resets_all_global_openrouter_defaults():
 
 def test_main_free_llm_default_prioritizes_latency_and_disables_reasoning():
     instance = plugin()
-    defaults = instance.model_providers[0]['api_key_detection']['settings_defaults']
+    defaults = schema_defaults(instance)
     assert defaults['llm_preset'] == 'openrouter/free'
     assert defaults['llm_reasoning_effort'] == 'none'
     model = instance.create_model('llm', {})
@@ -163,7 +172,6 @@ def test_main_free_llm_default_prioritizes_latency_and_disables_reasoning():
 
 
 def test_role_presets_and_pasted_key_defaults():
-    from plugins.EdgeTTSPlugin import EDGE_TTS_PLUGIN_GUID
     from plugins.OpenRouterPlugin import FREE_STT_PRESET
     instance = plugin()
     providers = {p['id']: p for p in instance.model_providers}
@@ -187,12 +195,12 @@ def test_role_presets_and_pasted_key_defaults():
                 assert result.reasoning_effort == 'high'
                 assert result.request_overrides == {}
     detection = providers['llm']['api_key_detection']
-    defaults = detection['settings_defaults']
+    defaults = schema_defaults(instance)
     assert defaults['llm_reasoning_effort'] == 'none'
     assert defaults['agent_llm_reasoning_effort'] == defaults['vlm_reasoning_effort'] == 'high'
     assert defaults['stt_preset'] == FREE_STT_PRESET
-    assert detection['provider_selections']['tts_provider'] == f'plugin:{EDGE_TTS_PLUGIN_GUID}:tts'
-    assert detection['provider_selections']['embedding_provider'] == 'none'
+    assert 'tts_provider' not in detection['provider_selections']
+    assert 'embedding_provider' not in detection['provider_selections']
 
 
 def test_removed_main_llm_preset_becomes_custom_without_losing_model():
