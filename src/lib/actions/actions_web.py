@@ -1,5 +1,6 @@
 import datetime
 import math
+from collections import Counter
 from typing import cast, Any, List, Dict
 
 import requests
@@ -2143,6 +2144,15 @@ def filter_station_response(request, response, unfiltered_results=None):
             "is_planetary": result["is_planetary"]
         }
 
+        for field in ("allegiance", "government", "controlling_minor_faction"):
+            if field in result:
+                filtered_result[field] = result[field]
+        if "economies" in result:
+            filtered_result["economies"] = "/".join(
+                economy["name"] for economy in result["economies"] or []
+                if economy.get("name")
+            )
+
         if "market" in result:
             if unfiltered_markets:
                 filtered_result["market"] = result["market"]
@@ -2373,7 +2383,10 @@ def filter_system_response(request, response):
             filtered_system["power_state"] = system.get("power_state", "None")
         filtered_system["distance"] = system.get("distance")
         filtered_system["body_count"] = system.get("body_count", 0)
-        filtered_system["station_count"] = len(system.get("stations", []))
+        filtered_system["station_count"] = sum(
+            station.get("type") != "Drake-Class Carrier"
+            for station in system.get("stations", []) or []
+        )
         filtered_system["population"] = system.get("population", 0)
         # Only add government if it was requested
         if "government" in request_filters and "government" in system and system["government"]:
@@ -2533,22 +2546,30 @@ def filter_body_response(request, response):
         filtered_body["name"] = body.get("name")
         filtered_body["subtype"] = body.get("subtype")
         filtered_body["system_name"] = body.get("system_name")
-        # landmark_subtype
-        if "landmark_subtype" in request_filters:
-            if "landmark_subtype" in body and body["landmarks"]:
-                filtered_landmarks = [
-                    {
-                        "latitude": landmark["latitude"],
-                        "longitude": landmark["longitude"],
-                        "subtype": landmark["subtype"],
-                        "type": landmark["type"],
-                        "variant": landmark["variant"]
-                    }
-                    for landmark in body.get("landmarks", [])
-                    if landmark["subtype"] in request_filters["landmark_subtype"]
-                ]
+        filtered_body["is_landable"] = body.get("is_landable", False)
+        if filtered_body["is_landable"]:
+            for field in ("surface_pressure", "surface_temperature", "gravity"):
+                value = body.get(field)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    filtered_body[field] = round(value, 3)
 
-                filtered_body["landmarks"] = filtered_landmarks
+        if body.get("type") == "Star":
+            # Spansh includes a numeric subclass, for example K1 or M2.5.
+            spectral_class = (body.get("spectral_class") or "").upper().rstrip("0123456789.")
+            filtered_body["is_scoopable"] = spectral_class in {"A", "B", "F", "G", "K", "M", "O"}
+
+        if "genuses" in body:
+            filtered_body["genuses"] = body["genuses"]
+        if "landmarks" in body:
+            landmark_counts = Counter(
+                landmark.get("subtype") or landmark.get("type")
+                for landmark in body["landmarks"] or []
+                if landmark.get("subtype") or landmark.get("type")
+            )
+            filtered_body["landmarks"] = ", ".join(
+                f"{count}x {name}" if count > 1 else name
+                for name, count in landmark_counts.items()
+            )
 
         # rings information
         if "ring_signals" in request_filters:
