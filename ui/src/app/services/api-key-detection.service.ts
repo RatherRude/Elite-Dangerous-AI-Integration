@@ -57,6 +57,7 @@ export class ApiKeyDetectionService {
         }
 
         const detection = match.api_key_detection;
+        const configure = configureProviders || this.lastDetectedPluginGuid !== match.plugin_guid;
         const settingKey = detection.setting_key ?? "api_key";
         const currentPluginSettings = config.plugin_settings?.[match.plugin_guid] ?? {};
         const update: Partial<Config> = {
@@ -65,12 +66,13 @@ export class ApiKeyDetectionService {
                 ...config.plugin_settings,
                 [match.plugin_guid]: {
                     ...currentPluginSettings,
+                    ...(configure ? detection.settings_defaults ?? {} : {}),
                     [settingKey]: apiKey,
                 },
             },
         };
 
-        if (configureProviders || this.lastDetectedPluginGuid !== match.plugin_guid) {
+        if (configure) {
             for (const [selector, selection] of Object.entries(detection.provider_selections ?? {})) {
                 const resolved = selection === "none" || selection.startsWith("plugin:")
                     ? selection

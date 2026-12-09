@@ -59,6 +59,46 @@ describe("ApiKeyDetectionService", () => {
         expect(result.update.plugin_settings?.["existing"]).toEqual({ value: true });
     });
 
+    it('resets the free STT preset on key paste while preserving custom settings and unrelated plugins', () => {
+        const openRouter = provider('openrouter', 'OpenRouter', '^sk-or-v1-.+$', 100);
+        openRouter.api_key_detection!.provider_selections = { stt_provider: 'stt' };
+        openRouter.api_key_detection!.settings_defaults = { stt_preset: 'free-low-latency' };
+        const manual = { ...config, plugin_settings: {
+            ...config.plugin_settings,
+            openrouter: { api_key: 'old', stt_preset: 'custom', stt_model: 'paid/model',
+                stt_request_parameters: '{"language":"de"}', llm_preset: 'custom' },
+        } } as Config;
+        const detected = service.buildUpdate('sk-or-v1-first', manual, [openRouter]);
+        expect(detected.update.stt_provider).toBe('plugin:openrouter:stt');
+        expect(detected.update.plugin_settings?.['openrouter']?.stt_preset).toBe('free-low-latency');
+        const typed = service.buildUpdate('sk-or-v1-edited', manual, [openRouter]);
+        expect(typed.update.plugin_settings?.['openrouter']?.stt_preset).toBe('custom');
+        expect(typed.update.stt_provider).toBeUndefined();
+        const pasted = service.buildUpdate('sk-or-v1-pasted', manual, [openRouter], true);
+        expect(pasted.update.stt_provider).toBe('plugin:openrouter:stt');
+        expect(pasted.update.plugin_settings?.['openrouter']).toEqual({
+            ...manual.plugin_settings['openrouter'], api_key: 'sk-or-v1-pasted', stt_preset: 'free-low-latency',
+        });
+        expect(pasted.update.plugin_settings?.['existing']).toEqual({ value: true });
+    });
+
+    it('applies every declared OpenRouter default atomically when a key is pasted', () => {
+        const openRouter = provider('openrouter', 'OpenRouter', '^sk-or-v1-.+$', 100);
+        const defaults = {
+            llm_preset: 'openrouter/free', agent_llm_preset: 'openrouter/free', vlm_preset: 'openrouter/free',
+            stt_preset: 'free-low-latency', tts_preset: 'default-tts', embedding_preset: 'default-embedding',
+            llm_temperature: 1, llm_reasoning_effort: 'default', llm_tools_enabled: true,
+            stt_language: '', llm_model: 'openrouter/free', llm_request_parameters: '{}',
+        };
+        openRouter.api_key_detection!.settings_defaults = defaults;
+        const old = { ...config, plugin_settings: { ...config.plugin_settings, openrouter: {
+            ...Object.fromEntries(Object.keys(defaults).map(key => [key, 'changed'])), api_key: 'old',
+        } } } as Config;
+        const result = service.buildUpdate('sk-or-v1-new', old, [openRouter], true);
+        expect(result.update.plugin_settings?.['openrouter']).toEqual({ ...defaults, api_key: 'sk-or-v1-new' });
+        expect(result.update.plugin_settings?.['existing']).toEqual({ value: true });
+    });
+
     it("does not treat partial or malformed patterns as matches", () => {
         const complete = provider("openai", "OpenAI", "^sk-[A-Za-z0-9]{8}$", 10);
         const malformed = provider("bad", "Bad", "[", 100);

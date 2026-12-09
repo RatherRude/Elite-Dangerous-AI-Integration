@@ -81,12 +81,148 @@ def test_presets_ignore_saved_custom_parameters_and_custom_model():
     instance = plugin().create_model('llm', {'llm_preset': 'openrouter/free', 'llm_model': 'custom/model',
                                            'llm_request_parameters': '{invalid}'})
     assert instance.model_name == 'openrouter/free'
-    assert instance.request_overrides == {}
+    assert instance.request_overrides == {'provider': {'sort': 'latency'}}
 
 
 def test_migration_preserves_existing_model_selections():
-    settings = {'llm_model': 'my/custom-model', 'tts_model': MODEL_PICKS['tts'][0]}
+    settings = {'llm_model': 'my/custom-model', 'tts_model': 'legacy/tts'}
     plugin().migrate_settings(settings, 1)
     assert settings['llm_preset'] == 'custom'
     assert settings['llm_model'] == 'my/custom-model'
-    assert settings['tts_preset'] == MODEL_PICKS['tts'][0]
+    assert settings['tts_preset'] == 'custom'
+    assert settings['tts_model'] == 'legacy/tts'
+
+
+def test_free_stt_is_default_without_changing_explicit_selections():
+    from plugins.OpenRouterPlugin import FREE_STT_PRESET
+    instance = plugin()
+    provider = next(p for p in instance.model_providers if p['id'] == 'stt')
+    preset = next(f for f in provider['settings_config'][0]['fields'] if f['key'] == 'stt_preset')
+    detection = instance.model_providers[0]['api_key_detection']
+    assert detection['settings_defaults']['stt_preset'] == FREE_STT_PRESET
+    assert preset['default_value'] == FREE_STT_PRESET
+    assert preset['select_options'][0]['value'] == FREE_STT_PRESET
+    assert preset['select_options'][0]['label'].startswith('Free')
+    assert instance.create_model('stt', {}).model_name == FREE_STT_PRESET
+    settings = {}
+    instance.migrate_settings(settings, 1)
+    assert settings['stt_preset'] == FREE_STT_PRESET
+    for paid in MODEL_PICKS['stt'][1:]:
+        assert instance.create_model('stt', {'stt_preset': paid}).model_name == paid
+        assert instance.create_model('stt', {'stt_model': paid}).model_name == paid
+    # Do not advertise or send unsupported latency-sort controls for transcription.
+    assert instance.create_model('stt', {}).request_overrides == {}
+
+
+def test_key_detection_resets_all_global_openrouter_defaults():
+    from plugins.OpenRouterPlugin import FREE_STT_PRESET, DEFAULT_PRESETS, CUSTOM_MODEL_DEFAULTS
+    instance = plugin()
+    defaults = instance.model_providers[0]['api_key_detection']['settings_defaults']
+    for prefix, picks in MODEL_PICKS.items():
+        assert defaults[f'{prefix}_preset'] == DEFAULT_PRESETS[prefix]
+        assert defaults[f'{prefix}_request_parameters'] == '{}'
+        assert defaults[f'{prefix}_model'] == CUSTOM_MODEL_DEFAULTS[prefix]
+    for prefix in ('llm', 'agent_llm', 'vlm'):
+        assert defaults[f'{prefix}_temperature'] == 1.0
+        assert defaults[f'{prefix}_reasoning_effort'] == ('none' if prefix == 'llm' else 'high')
+    for prefix in ('llm', 'agent_llm'):
+        assert defaults[f'{prefix}_tools_enabled'] is True
+    assert defaults['stt_language'] == ''
+    assert defaults['stt_preset'] == FREE_STT_PRESET
+    assert 'api_key' not in defaults
+    assert 'voice' not in defaults
+    assert 'settings_version' not in defaults
+
+
+def test_main_free_llm_default_prioritizes_latency_and_disables_reasoning():
+    instance = plugin()
+    defaults = instance.model_providers[0]['api_key_detection']['settings_defaults']
+    assert defaults['llm_preset'] == 'openrouter/free'
+    assert defaults['llm_reasoning_effort'] == 'none'
+    model = instance.create_model('llm', {})
+    captured = []
+    def handle(request):
+        body = json.loads(request.read())
+        captured.append(body)
+        assert body['model'] == 'openrouter/free'
+        assert body['provider'] == {'sort': 'latency'}
+        assert body['reasoning_effort'] == 'none'
+        return httpx.Response(200, json={'id': 'test', 'object': 'chat.completion', 'created': 0,
+            'model': 'free/model', 'choices': [{'index': 0, 'finish_reason': 'stop',
+                'message': {'role': 'assistant', 'content': 'ok'}}],
+            'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'total_tokens': 2}})
+    model.client = OpenAI(base_url='https://openrouter.ai/api/v1/', api_key='test',
+                         http_client=httpx.Client(transport=httpx.MockTransport(handle)))
+    assert model.generate([{'role': 'user', 'content': 'hello'}])[0] == 'ok'
+    assert len(captured) == 1
+    assert instance.create_model('llm', {'llm_reasoning_effort': 'high'}).reasoning_effort == 'high'
+    assert instance.create_model('agent-llm', {}).request_overrides == {}
+    custom = instance.create_model('llm', {'llm_preset': 'custom', 'llm_model': 'openrouter/free',
+                                         'llm_request_parameters': '{"provider":{"sort":"price"}}'})
+    assert custom.request_overrides == {'provider': {'sort': 'price'}}
+
+
+def test_role_presets_and_pasted_key_defaults():
+    from plugins.EdgeTTSPlugin import EDGE_TTS_PLUGIN_GUID
+    from plugins.OpenRouterPlugin import FREE_STT_PRESET
+    instance = plugin()
+    providers = {p['id']: p for p in instance.model_providers}
+    for id, prefix in [('llm', 'llm'), ('agent-llm', 'agent_llm'), ('vlm', 'vlm')]:
+        field = next(f for f in providers[id]['settings_config'][0]['fields'] if f['key'] == f'{prefix}_preset')
+        options = [(o['label'], o['value']) for o in field['select_options']]
+        if id == 'llm':
+            assert options == [('Free (prefer lowest latency)', 'openrouter/free'),
+                               ('Auto (prefer lowest latency)', 'openrouter/auto'), ('Custom', 'custom')]
+        else:
+            assert options == [('Free (prefer reasoning)', 'openrouter/free'), ('Auto (prefer reasoning)', 'openrouter/auto'),
+                               ('Auto-coding (prefer reasoning)', 'openrouter/auto-code'), ('Custom', 'custom')]
+        assert field['default_value'] == 'openrouter/free'
+        for model in MODEL_PICKS[prefix]:
+            result = instance.create_model(id, {f'{prefix}_preset': model})
+            assert result.model_name == model
+            if id == 'llm':
+                assert result.reasoning_effort == 'none'
+                assert result.request_overrides == {'provider': {'sort': 'latency'}}
+            else:
+                assert result.reasoning_effort == 'high'
+                assert result.request_overrides == {}
+    detection = providers['llm']['api_key_detection']
+    defaults = detection['settings_defaults']
+    assert defaults['llm_reasoning_effort'] == 'none'
+    assert defaults['agent_llm_reasoning_effort'] == defaults['vlm_reasoning_effort'] == 'high'
+    assert defaults['stt_preset'] == FREE_STT_PRESET
+    assert detection['provider_selections']['tts_provider'] == f'plugin:{EDGE_TTS_PLUGIN_GUID}:tts'
+    assert detection['provider_selections']['embedding_provider'] == 'none'
+
+
+def test_removed_main_llm_preset_becomes_custom_without_losing_model():
+    settings = {'llm_preset': 'openrouter/auto-code', 'llm_model': 'older/custom-id',
+                'agent_llm_preset': 'openrouter/auto-code', 'llm_request_parameters': '{"model":"unrelated/old-custom"}'}
+    plugin().migrate_settings(settings, 3)
+    assert settings['llm_preset'] == 'custom'
+    assert settings['llm_model'] == 'openrouter/auto-code'
+    assert settings['agent_llm_preset'] == 'openrouter/auto-code'
+    assert settings['llm_request_parameters'] == '{}'
+    assert plugin().create_model('llm', settings).model_name == 'openrouter/auto-code'
+
+
+def test_speech_presets_have_no_hardcoded_models_and_custom_ids_start_empty():
+    instance = plugin()
+    providers = {p['id']: p for p in instance.model_providers}
+    for id, expected in [('stt', ['Free (prefer lowest latency)', 'Custom']), ('tts', ['Custom'])]:
+        fields = providers[id]['settings_config'][0]['fields']
+        preset = next(f for f in fields if f['key'] == f'{id}_preset')
+        assert [o['label'] for o in preset['select_options']] == expected
+        condition = next(f for f in fields if f['type'] == 'condition')
+        assert condition['condition']['default_show'] is (id == 'tts')
+        custom = condition['fields']
+        assert next(f for f in custom if f['key'] == f'{id}_model')['default_value'] == ''
+    settings = {'stt_preset': 'old/transcribe', 'tts_preset': 'old/speech'}
+    instance.migrate_settings(settings, 4)
+    for id, model in [('stt', 'old/transcribe'), ('tts', 'old/speech')]:
+        assert settings[f'{id}_preset'] == 'custom'
+        assert settings[f'{id}_model'] == model
+    with pytest.raises(ValueError, match='full model ID'):
+        instance.create_model('stt', {'stt_preset': 'custom'})
+    with pytest.raises(ValueError, match='full model ID'):
+        instance.create_model('tts', {})

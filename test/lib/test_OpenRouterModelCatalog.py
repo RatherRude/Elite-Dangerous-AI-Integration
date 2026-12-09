@@ -132,7 +132,7 @@ def test_plugin_updates_choices_status_and_manager_messages(tmp_path, runtime, m
     _, timers, workers, fetch = runtime
     monkeypatch.setattr(plugin_module, 'get_cn_appdata_path', lambda: str(tmp_path))
     plugin = OpenRouterPlugin(PluginManifest(json.dumps({'guid': guid, 'name': 'OpenRouter'})))
-    config = {'plugin_settings': {guid: {'settings_version': 2, 'tts_model': 'private/voice'}}, 'tts_provider': f'plugin:{guid}:tts'}
+    config = {'plugin_settings': {guid: {'settings_version': OpenRouterPlugin.settings_schema_version, 'tts_model': 'private/voice'}}, 'tts_provider': f'plugin:{guid}:tts'}
     manager = PluginManager(config)
     manager.plugin_list[guid] = manager._initialize_plugin_settings(plugin)
     emitted = []

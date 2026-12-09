@@ -31,6 +31,7 @@ class OpenRouterModelCatalog:
         self.path = path
         self.changed = changed
         self.lock = threading.RLock()
+        self.ready = threading.Event()
         self.models: list[dict] = []
         self.updated_at = 0.0
         self.retry_at = 0.0
@@ -45,6 +46,7 @@ class OpenRouterModelCatalog:
                 raise ValueError('Invalid cache timestamp or version')
             self.models = validate_models(cache['models'])
             self.updated_at = timestamp
+            self.ready.set()
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError):
@@ -83,6 +85,8 @@ class OpenRouterModelCatalog:
             if self.refreshing or (automatic and not self.active):
                 return
             self.refreshing = True
+            if not self.models:
+                self.ready.clear()
             if self.timer:
                 self.timer.cancel()
                 self.timer = None
@@ -114,5 +118,6 @@ class OpenRouterModelCatalog:
         finally:
             with self.lock:
                 self.refreshing = False
+                self.ready.set()
                 self._schedule()
             self.changed()
