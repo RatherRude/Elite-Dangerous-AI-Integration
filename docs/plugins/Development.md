@@ -343,11 +343,25 @@ choose an exact typed ID. Typing in the search alone never changes the saved set
 To keep a curated `select` dropdown and search the full catalog only under **Other**,
 set `custom_value_label` and `custom_search_callback` on the select field. Its static
 `select_options` remain in the upper dropdown; choosing **Other** opens a separate
-searchable input using that callback. OpenRouter uses this pattern so router
-suggestions remain separate from full model-catalog search. `result_limit` also
+searchable input using that callback. `result_limit` also
 applies to these custom-input callbacks. Set `custom_option_label` to override the
-default **Other** label. OpenRouter labels the curated dropdown **Presets**, its
-custom option **Custom**, and the searchable input **Full model ID**.
+default **Other** label.
+
+OpenRouter persists a separate `<role>_preset` selection. Its static **Presets**
+dropdown includes **Custom**, which reveals **Full model ID** catalog search and
+**Extra request parameters (JSON)**. Existing saved model IDs migrate to the
+matching preset or Custom. Custom fields are retained when selecting a static
+preset, and request overrides apply only in Custom mode.
+
+The reusable `json` field renders a free-text JSON object editor. It validates and
+formats the object on blur, saving the formatted string only after successful
+validation. Invalid drafts stay visible without replacing the saved value; an
+empty editor becomes `{}`. OpenRouter uses `<role>_request_parameters` for these
+objects and merges them into the final request body after generated parameters.
+This supports both standard fields (such as `temperature`, `model`, or `tools`)
+and OpenRouter fields (such as `provider`). Supplied top-level keys replace the
+generated values, including complete nested objects. Each role has independent
+overrides, covering chat, agent, vision, STT, TTS, and embedding requests.
 
 TTS providers may optionally add `voice_settings_config`, using the same `SettingsGrid` format as provider settings. These values are stored per character and provider rather than in the plugin's global settings. Use `voice` as the primary field key when the provider has one; its label and field type may represent a named voice, a description, or a reference-audio path. Providers without a voice concept may omit that field, while an explicit empty list declares that the provider has no character-level voice controls. Omitting `voice_settings_config` entirely retains the legacy `synthesize(text, voice)` behavior.
 

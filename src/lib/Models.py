@@ -664,6 +664,9 @@ class OpenAIEmbeddingModel(EmbeddingModel):
         self.extra_headers = extra_headers or {}
         self.extra_body = extra_body or {}
 
+    def _prepare_request_params(self, params: dict[str, Any]) -> dict[str, Any]:
+        return params
+
     def create_embedding(self, input_text: str) -> tuple[str, List[float]]:
         params: dict[str, Any] = {
             "model": self.model_name,
@@ -673,7 +676,7 @@ class OpenAIEmbeddingModel(EmbeddingModel):
         if self.extra_headers:
             params["extra_headers"] = self.extra_headers
             
-        response = self.client.embeddings.create(**params)
+        response = self.client.embeddings.create(**self._prepare_request_params(params))
         return (response.model, response.data[0].embedding)
 
 class STTModel(ABC):
@@ -859,6 +862,9 @@ class OpenAITTSModel(TTSModel):
         self.speed = speed
         self.voice_instructions = voice_instructions
 
+    def _prepare_request_params(self, params: dict[str, Any]) -> dict[str, Any]:
+        return params
+
     def synthesize(self, text: str, voice: str) -> Iterable[bytes]:
         try:
             kwargs: SpeechCreateParams = {
@@ -872,7 +878,7 @@ class OpenAITTSModel(TTSModel):
             if self.voice_instructions and self.model_name == "gpt-4o-mini-tts":
                 kwargs["instructions"] = self.voice_instructions
             
-            with self.client.audio.speech.with_streaming_response.create(**kwargs) as response:
+            with self.client.audio.speech.with_streaming_response.create(**self._prepare_request_params(kwargs)) as response:
                 for chunk in response.iter_bytes(1024):
                     yield chunk
         except APIStatusError as e:

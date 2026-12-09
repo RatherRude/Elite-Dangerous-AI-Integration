@@ -13,7 +13,7 @@ export interface SettingsGrid {
     fields: SettingsElement[];
 }
 
-export type SettingsElement = TextSetting | TextAreaSetting | NumericalSetting | ToggleSetting | SelectSetting | SearchSelectSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting | ConditionSetting;
+export type SettingsElement = TextSetting | TextAreaSetting | NumericalSetting | ToggleSetting | SelectSetting | SearchSelectSetting | JsonSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting | ConditionSetting;
 
 export interface SettingCondition {
     key: string;
@@ -79,7 +79,7 @@ export function voiceSettingsContext(
 export interface SettingBase {
     key: string;
     label: string;
-    type: "paragraph" | "notification" | "number" | "toggle" | "text" | "textarea" | "select" | "search_select" | "button" | "error";
+    type: "paragraph" | "notification" | "number" | "toggle" | "text" | "textarea" | "json" | "select" | "search_select" | "button" | "error";
     readonly: boolean | null;
     placeholder: string | null;
     default_value?: any;
@@ -141,6 +141,10 @@ export interface ErrorSetting extends SettingBase {}
 
 export interface SelectSetting extends SettingBase {
     default_value: string | string[] | null;
+}
+
+export interface JsonSetting extends SettingBase {
+    default_value: string | null;
 }
 
 export interface SearchSelectSetting extends SettingBase {
@@ -255,7 +259,12 @@ export function llmProviderSummary(
     const modelField = provider?.settings_config.flatMap(grid => settingsFields(grid.fields))
         .find(field => field.label === "Model" || field.key === "model" || field.key.endsWith("_model"));
     const configured = provider && modelField ? pluginSettings[provider.plugin_guid]?.[modelField.key] : undefined;
-    const model = typeof configured === "string" && configured.trim() ? configured.trim() : modelField?.default_value;
+    const presetField = provider?.settings_config.flatMap(grid => settingsFields(grid.fields))
+        .find(field => field.key.endsWith('_preset'));
+    const preset = provider && presetField
+        ? pluginSettings[provider.plugin_guid]?.[presetField.key] ?? presetField.default_value : undefined;
+    const model = typeof preset === 'string' && preset !== 'custom' ? preset
+        : typeof configured === "string" && configured.trim() ? configured.trim() : modelField?.default_value;
     return typeof model === "string" && model.trim() ? `${label} - ${model.trim()}` : label;
 }
 

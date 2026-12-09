@@ -132,7 +132,7 @@ def test_plugin_updates_choices_status_and_manager_messages(tmp_path, runtime, m
     _, timers, workers, fetch = runtime
     monkeypatch.setattr(plugin_module, 'get_cn_appdata_path', lambda: str(tmp_path))
     plugin = OpenRouterPlugin(PluginManifest(json.dumps({'guid': guid, 'name': 'OpenRouter'})))
-    config = {'plugin_settings': {guid: {'settings_version': 1, 'tts_model': 'private/voice'}}, 'tts_provider': f'plugin:{guid}:tts'}
+    config = {'plugin_settings': {guid: {'settings_version': 2, 'tts_model': 'private/voice'}}, 'tts_provider': f'plugin:{guid}:tts'}
     manager = PluginManager(config)
     manager.plugin_list[guid] = manager._initialize_plugin_settings(plugin)
     emitted = []
@@ -148,10 +148,10 @@ def test_plugin_updates_choices_status_and_manager_messages(tmp_path, runtime, m
     assert 'Updating' in plugin.settings_config['grids'][0]['fields'][0]['content']
     workers.pop()()
     tts = manager.get_plugin_provider(guid, 'tts')
-    field = next(f for f in tts['settings_config'][0]['fields'] if f.get('key') == 'tts_model')
-    assert field['type'] == 'select' and field['select_options']
-    assert not any(o['value'] == 'speech/free' for o in field['select_options'])
-    labels = {o['value']: o['label'] for o in plugin.search_settings_options(field['custom_search_callback'], '', 10)}
+    from lib.PluginSettingDefinitions import settings_fields
+    field = next(f for f in settings_fields(tts['settings_config'][0]['fields']) if f.get('key') == 'tts_model')
+    assert field['type'] == 'search_select'
+    labels = {o['value']: o['label'] for o in plugin.search_settings_options(field['search_callback'], '', 10)}
     assert labels['speech/free'].endswith('(Free)')
     assert '(Free)' not in labels['speech/unknown']
     assert 'private/voice' in labels
@@ -160,7 +160,7 @@ def test_plugin_updates_choices_status_and_manager_messages(tmp_path, runtime, m
     assert emitted[-2][0] == 'plugin_settings_configs'
     assert emitted[-1][0] == 'plugin_model_providers'
     manager.search_settings_options({'request_id': 'catalog-search', 'plugin_guid': guid,
-                                     'callback': field['custom_search_callback'], 'query': 'speech/free'})
+                                     'callback': field['search_callback'], 'query': 'speech/free'})
     assert emitted[-1][0] == 'plugin_search_results'
     assert emitted[-1][1]['error'] is None
     assert emitted[-1][1]['options'][0]['value'] == 'speech/free'

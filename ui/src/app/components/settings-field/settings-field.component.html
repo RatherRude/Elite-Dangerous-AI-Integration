@@ -82,6 +82,9 @@
                 [placeholder]="field.placeholder || ''"></textarea>
         </mat-form-field>
     }
+    @case ('json') {
+        <app-json-settings-field [field]="field" [value]="value" (valueChange)="onValueChange($event)"></app-json-settings-field>
+    }
     @case ('search_select') {
         <app-plugin-search-select [field]="field" [pluginGuid]="pluginGuid" [value]="value"
             (valueChange)="onValueChange($event)"></app-plugin-search-select>

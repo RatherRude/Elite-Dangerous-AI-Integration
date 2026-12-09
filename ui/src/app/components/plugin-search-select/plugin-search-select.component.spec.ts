@@ -137,11 +137,17 @@ import { SettingsGrid } from '../../services/plugin-settings';
     template: `<app-settings-grid pluginGuid="plugin" [grid]="grid" [getValue]="getValue" [setValue]="setValue" />`,
 })
 class ProviderSettingsHost {
-    values: Record<string, any> = { model: 'openrouter/free' };
-    grid = { key: 'llm', label: 'Provider', fields: [{ key: 'model', label: 'Presets', type: 'select',
-        custom_value_label: 'Full model ID', custom_option_label: 'Custom', custom_search_callback: 'models', multi_select: false,
-        select_options: [option('openrouter/free'), option('openrouter/auto')],
-        default_value: 'openrouter/free' }] } as SettingsGrid;
+    values: Record<string, any> = { model: 'openrouter/free', model_preset: 'openrouter/free', parameters: '{}' };
+    grid = { key: 'llm', label: 'Provider', fields: [
+        { key: 'model_preset', label: 'Presets', type: 'select', multi_select: false,
+          select_options: [option('openrouter/free'), option('openrouter/auto'), { ...option('custom'), label: 'Custom' }],
+          default_value: 'openrouter/free' },
+        { key: 'custom_fields', type: 'condition', condition: { key: 'model_preset', operator: 'eq', value: 'custom' }, fields: [
+            { key: 'model', label: 'Full model ID', type: 'search_select', search_callback: 'models',
+              allow_custom: true, multi_select: false, default_value: 'openrouter/free' },
+            { key: 'parameters', label: 'Extra request parameters (JSON)', type: 'json', default_value: '{}' },
+        ] },
+    ] } as SettingsGrid;
     getValue = (key: string, fallback: any) => this.values[key] ?? fallback;
     setValue = (key: string, value: any) => {
         this.values = { ...this.values, [key]: value };
@@ -151,6 +157,7 @@ class ProviderSettingsHost {
 }
 
 import { MatSelectHarness } from '@angular/material/select/testing';
+import { MatInputHarness } from '@angular/material/input/testing';
 
 describe('Provider grid search integration', () => {
     it('keeps router suggestions in the main selector and catalog search exclusively in Custom', async () => {
@@ -178,13 +185,19 @@ describe('Provider grid search integration', () => {
         expect(fixture.componentInstance.values['model']).toBe('one');
         expect(await input.getValue()).toBe('one');
         expect(await main.getValueText()).toBe('Custom');
+        const parameters = await loader.getHarness(MatInputHarness.with({ selector: 'textarea' }));
+        await parameters.setValue('{"temperature":0.25,"provider":{"sort":"latency"}}');
+        expect(fixture.componentInstance.values['parameters']).toBe('{}');
+        await parameters.blur();
+        expect(fixture.componentInstance.values['parameters']).toBe(JSON.stringify({temperature: 0.25, provider: {sort: 'latency'}}, null, 2));
         // The curated upper list must remain unchanged after a callback selection
         // and a replacement metadata/config response from the parent.
         await main.open();
         expect(await Promise.all((await main.getOptions()).map(o => o.getText())))
             .toEqual(['OPENROUTER/FREE', 'OPENROUTER/AUTO', 'Custom']);
         await main.clickOptions({ text: 'OPENROUTER/AUTO' });
-        expect(fixture.componentInstance.values['model']).toBe('openrouter/auto');
+        expect(fixture.componentInstance.values['model_preset']).toBe('openrouter/auto');
+        expect(fixture.componentInstance.values['model']).toBe('one');
         expect(await loader.getAllHarnesses(MatAutocompleteHarness)).toEqual([]);
         await main.open();
         await main.clickOptions({ text: 'Custom' });
