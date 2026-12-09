@@ -53,6 +53,17 @@ describe("llmProviderSummary", () => {
         expect(llmProviderSummary("plugin:openai:agent", "agent_llm", [main, agent], settings)).toBe("OpenAI - gpt-agent");
     });
 
+    it('uses the selected preset and retains the separate Custom model ID', () => {
+        const routed = { ...main, settings_config: [{ ...main.settings_config[0], fields: [
+            { key: 'llm_preset', type: 'select', default_value: 'openrouter/free' } as any,
+            ...main.settings_config[0].fields,
+        ] }] };
+        expect(llmProviderSummary('plugin:openai:main', 'llm', [routed], {openai: {llm_model: 'custom/model'}}))
+            .toBe('OpenAI - openrouter/free');
+        expect(llmProviderSummary('plugin:openai:main', 'llm', [routed], {openai: {llm_preset: 'custom', llm_model: 'custom/model'}}))
+            .toBe('OpenAI - custom/model');
+    });
+
     it("omits the separator when no model is available", () => {
         expect(llmProviderSummary("none", "llm", [main], {})).toBe("None");
         expect(llmProviderSummary("plugin:openai:main", "agent_llm", [main], {})).toBe("Plugin");

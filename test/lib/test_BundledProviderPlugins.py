@@ -294,13 +294,12 @@ def test_openrouter_slots_and_models_are_independent() -> None:
     ]:
         provider = providers[provider_id]
         assert provider["slots"] == [slot]
-        field = next(field for field in provider["settings_config"][0]["fields"] if field["key"] == f"{prefix}_model")
-        assert field["type"] == "select" and field["custom_value_label"]
-        assert field["select_options"]
-        picks = [option["value"] for option in plugin.search_settings_options(field["custom_search_callback"], "", 10)]
+        field = next(field for field in settings_fields(provider["settings_config"][0]["fields"]) if field["key"] == f"{prefix}_model")
+        assert field["type"] == "search_select" and field["allow_custom"]
+        picks = [option["value"] for option in plugin.search_settings_options(field["search_callback"], "", 10)]
         assert len(set(picks)) >= 2
         assert plugin.create_model(provider_id, settings).model_name == field["default_value"]
-        assert plugin.search_settings_options(field["custom_search_callback"], field["default_value"], 1)[0]["value"] == field["default_value"]
+        assert plugin.search_settings_options(field["search_callback"], field["default_value"], 1)[0]["value"] == field["default_value"]
         for name in [picks[1], f"custom/{prefix}:exact"]:
             settings[field["key"]] = name
             model = plugin.create_model(provider_id, settings)

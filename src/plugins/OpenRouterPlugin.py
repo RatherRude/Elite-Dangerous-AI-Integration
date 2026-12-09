@@ -4,10 +4,12 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import time
+import json
 
 from lib.Config import get_cn_appdata_path
 from lib.Models import OpenAIEmbeddingModel, OpenAISTTModel, OpenAITTSModel
 from lib.PluginBase import PluginBase, PluginManifest
+from lib.PluginSettingDefinitions import settings_fields
 from plugins.EdgeTTSPlugin import EDGE_TTS_PLUGIN_GUID
 from plugins.OpenRouterModelCatalog import OpenRouterModelCatalog
 from plugins.ProviderPluginHelpers import (
@@ -32,12 +34,48 @@ MODEL_PICKS = {
 
 def model_fields(prefix: str) -> list[dict[str, Any]]:
     picks = MODEL_PICKS[prefix]
-    model = select_field(f"{prefix}_model", "Presets", picks[0], picks)
-    for option in model["select_options"]:
-        option["label"] = option["value"]
-    model["custom_option_label"] = "Custom"
-    model["custom_value_label"] = "Full model ID"
-    return [text_field("api_key", "OpenRouter API Key", "", hidden=True), model]
+    preset = select_field(f"{prefix}_preset", "Presets", picks[0], picks + ["custom"])
+    for option in preset['select_options']:
+        option['label'] = 'Custom' if option['value'] == 'custom' else option['value']
+    return [text_field("api_key", "OpenRouter API Key", "", hidden=True), preset, {
+        'key': f'{prefix}_custom', 'type': 'condition',
+        'condition': {'key': f'{prefix}_preset', 'operator': 'eq', 'value': 'custom'},
+        'fields': [
+            {'key': f'{prefix}_model', 'label': 'Full model ID', 'type': 'search_select',
+             'readonly': False, 'placeholder': 'Search models', 'default_value': picks[0],
+             'search_callback': f'{prefix}_model_search', 'multi_select': False,
+             'result_limit': 10, 'allow_custom': True},
+            {'key': f'{prefix}_request_parameters', 'label': 'Extra request parameters (JSON)',
+             'type': 'json', 'readonly': False, 'placeholder': '{}', 'default_value': '{}', 'rows': 6},
+        ],
+    }]
+
+
+class RequestOverrides:
+    request_overrides: dict[str, Any]
+
+    def _prepare_request_params(self, params: dict[str, Any]) -> dict[str, Any]:
+        # extra_body is merged by the SDK after standard request parameters.
+        # Keeping unknown keys here also avoids SDK keyword-argument errors.
+        if self.request_overrides:
+            params['extra_body'] = {**params.get('extra_body', {}), **self.request_overrides}
+        return params
+
+
+class OpenRouterLLMModel(RequestOverrides, ToolToggleOpenAILLMModel):
+    pass
+
+
+class OpenRouterSTTModel(RequestOverrides, OpenAISTTModel):
+    pass
+
+
+class OpenRouterTTSModel(RequestOverrides, OpenAITTSModel):
+    pass
+
+
+class OpenRouterEmbeddingModel(RequestOverrides, OpenAIEmbeddingModel):
+    pass
 
 
 def api_key(settings: dict[str, Any], prefix: str) -> str:
@@ -50,10 +88,15 @@ def api_key(settings: dict[str, Any], prefix: str) -> str:
 
 
 class OpenRouterPlugin(PluginBase):
-    settings_schema_version = 1
+    settings_schema_version = 2
 
     @override
     def migrate_settings(self, settings: dict[str, Any], from_version: int) -> None:
+        if from_version == 1:
+            for prefix, picks in MODEL_PICKS.items():
+                model = settings.get(f'{prefix}_model') or picks[0]
+                settings.setdefault(f'{prefix}_preset', model if model in picks else 'custom')
+            return
         if from_version != 0:
             return
         if not settings.get('api_key'):
@@ -114,11 +157,10 @@ class OpenRouterPlugin(PluginBase):
             },
         }
         self._model_options = {}
-        for provider in providers:
-            field = next(f for f in provider['settings_config'][0]['fields'] if f.get('key', '').endswith('_model'))
-            callback = field['key'] + '_search'
-            self._model_options[callback] = list(field['select_options'])
-            field.update(custom_search_callback=callback, result_limit=10)
+        for prefix, picks in MODEL_PICKS.items():
+            self._model_options[f'{prefix}_model_search'] = [
+                {'key': value, 'value': value, 'label': value, 'disabled': False} for value in picks
+            ]
         self.model_providers = providers  # type: ignore[assignment]
         self.settings_config = {
             'key': OPENROUTER_PLUGIN_GUID, 'label': 'OpenRouter', 'icon': 'cloud',
@@ -187,7 +229,7 @@ class OpenRouterPlugin(PluginBase):
                         return False
 
                 available = sorted((m for m in models if compatible(m)), key=lambda m: (not free(m), m['id']))
-                field = next(f for f in provider['settings_config'][0]['fields'] if f.get('key', '').endswith('_model'))
+                field = next(f for f in settings_fields(provider['settings_config'][0]['fields']) if f.get('key', '').endswith('_model'))
                 options = [{'key': m['id'], 'value': m['id'], 'label': m['id'] + (' (Free)' if free(m) else ''),
                             'disabled': False} for m in available]
                 # Preserve the default as well as an explicitly configured ID even
@@ -195,7 +237,7 @@ class OpenRouterPlugin(PluginBase):
                 for value in (field['default_value'], self.settings.get(field['key'])):
                     if value and not any(option['value'] == value for option in options):
                         options.append({'key': value, 'value': value, 'label': f'{value} (not in public catalog)', 'disabled': False})
-                self._model_options[field['custom_search_callback']] = options
+                self._model_options[field['search_callback']] = options
         self.settings_config = settings_config
         self.model_providers = providers
         self.notify_settings_updated()
@@ -205,21 +247,37 @@ class OpenRouterPlugin(PluginBase):
         prefix = "agent_llm" if provider_id == "agent-llm" else provider_id
         if provider_id not in {"llm", "agent-llm", "vlm", "stt", "tts", "embedding"}:
             raise ValueError(f"Unknown OpenRouter model provider: {provider_id}")
-        model = string_setting(settings, f"{prefix}_model", MODEL_PICKS[prefix][0])
+        preset = settings.get(f'{prefix}_preset')
+        model = (preset if preset in MODEL_PICKS[prefix] else
+                 string_setting(settings, f"{prefix}_model", MODEL_PICKS[prefix][0]))
+        overrides = {}
+        # Old configurations without a preset selection retain their model ID.
+        if preset == 'custom' or (preset is None and model not in MODEL_PICKS[prefix]):
+            raw = settings.get(f'{prefix}_request_parameters') or '{}'
+            try:
+                overrides = json.loads(raw) if isinstance(raw, str) else raw
+                json.dumps(overrides, allow_nan=False)
+            except (ValueError, TypeError) as exc:
+                raise ValueError('Extra request parameters must be a valid JSON object') from exc
+            if not isinstance(overrides, dict):
+                raise ValueError('Extra request parameters must be a JSON object')
         key = api_key(settings, prefix)
         if provider_id == "embedding":
-            return OpenAIEmbeddingModel(OPENROUTER_API_URL, key, model, extra_body={"encoding_format": "float"})
-        if provider_id == "stt":
-            return OpenAISTTModel(
+            result = OpenRouterEmbeddingModel(OPENROUTER_API_URL, key, model, extra_body={"encoding_format": "float"})
+        elif provider_id == "stt":
+            result = OpenRouterSTTModel(
                 OPENROUTER_API_URL, key, model, language=settings.get("stt_language"),
                 provider_name="openrouter", audio_format="wav",
             )
-        if provider_id == "tts":
-            return OpenAITTSModel(OPENROUTER_API_URL, key, model, speed=None, provider_name="openrouter")
-        return ToolToggleOpenAILLMModel(
-            OPENROUTER_API_URL, key, model,
-            float_setting(settings, f"{prefix}_temperature", 1.0),
-            reasoning_effort=string_setting(settings, f"{prefix}_reasoning_effort", "default"),
-            provider_name="openrouter",
-            tools_enabled=bool_setting(settings, f"{prefix}_tools_enabled", True),
-        )
+        elif provider_id == "tts":
+            result = OpenRouterTTSModel(OPENROUTER_API_URL, key, model, speed=None, provider_name="openrouter")
+        else:
+            result = OpenRouterLLMModel(
+                OPENROUTER_API_URL, key, model,
+                float_setting(settings, f"{prefix}_temperature", 1.0),
+                reasoning_effort=string_setting(settings, f"{prefix}_reasoning_effort", "default"),
+                provider_name="openrouter",
+                tools_enabled=bool_setting(settings, f"{prefix}_tools_enabled", True),
+            )
+        result.request_overrides = overrides
+        return result

@@ -3,7 +3,7 @@ from typing import Any, Iterator, Literal, NotRequired, TypeAlias, TypedDict
 class SettingBase(TypedDict):
     key: str
     label: str | None
-    type: Literal['paragraph', 'notification', 'text', 'textarea', 'toggle', 'number', 'select', 'search_select', 'button', 'error']
+    type: Literal['paragraph', 'notification', 'text', 'textarea', 'json', 'toggle', 'number', 'select', 'search_select', 'button', 'error']
     readonly: bool
     placeholder: str | None
 
@@ -45,6 +45,11 @@ class TextAreaSetting(SettingBase):
     default_value: str | None
     rows: int | float | None
     cols: int | float | None
+
+class JsonSetting(SettingBase):
+    """JSON object text, validated and formatted on blur before saving."""
+    default_value: str | None
+    rows: NotRequired[int]
 
 class NumericalSetting(SettingBase):
     """Used to display a numerical input."""
@@ -88,7 +93,7 @@ class ConditionSetting(TypedDict):
     condition: SettingCondition
     fields: list['SettingsElement']
 
-SettingsField: TypeAlias = TextSetting | TextAreaSetting | SelectSetting | SearchSelectSetting | NumericalSetting | ToggleSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting
+SettingsField: TypeAlias = TextSetting | TextAreaSetting | SelectSetting | SearchSelectSetting | JsonSetting | NumericalSetting | ToggleSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting
 SettingsElement: TypeAlias = SettingsField | ConditionSetting
 
 class SettingsGrid(TypedDict):
