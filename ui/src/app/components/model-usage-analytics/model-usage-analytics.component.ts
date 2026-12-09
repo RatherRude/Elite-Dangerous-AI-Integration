@@ -93,7 +93,7 @@ interface TimelineBucket {
 })
 export class ModelUsageAnalyticsComponent implements OnInit {
     protected readonly presets: TimeWindowPreset[] = ["24h", "7d", "30d", "all", "custom"];
-    protected readonly usageKinds: UsageKindOption[] = ["all", "llm", "stt", "tts"];
+    protected readonly usageKinds: UsageKindOption[] = ["all", "llm", "stt", "tts", "embedding"];
 
     public selectedPreset: TimeWindowPreset = "7d";
     public selectedUsageKind: UsageKindOption = "all";
@@ -231,6 +231,7 @@ export class ModelUsageAnalyticsComponent implements OnInit {
             llm: "LLM",
             stt: "STT",
             tts: "TTS",
+            embedding: "Embedding",
         };
         return labels[kind];
     }
@@ -425,6 +426,7 @@ export class ModelUsageAnalyticsComponent implements OnInit {
         );
         const sttRows = rows.filter((row) => row.usageKind === "stt");
         const ttsRows = rows.filter((row) => row.usageKind === "tts");
+        const embeddingRows = rows.filter((row) => row.usageKind === "embedding");
         const actionCacheSavedCalls = rows.reduce(
             (sum, row) => sum + row.cacheUsage.llmCallsSaved,
             0,
@@ -472,6 +474,10 @@ export class ModelUsageAnalyticsComponent implements OnInit {
             0,
         );
         const ttsInputChars = ttsRows.reduce(
+            (sum, row) => sum + (row.textUsage.inputChars ?? 0),
+            0,
+        );
+        const embeddingInputChars = embeddingRows.reduce(
             (sum, row) => sum + (row.textUsage.inputChars ?? 0),
             0,
         );
@@ -611,6 +617,15 @@ export class ModelUsageAnalyticsComponent implements OnInit {
                 label: "Input Chars",
                 value: this.formatCompactNumber(ttsInputChars),
                 detail: "text sent into TTS",
+                tone: "amber",
+            });
+        }
+
+        if (this.selectedUsageKind === "embedding" && embeddingInputChars > 0) {
+            cards.push({
+                label: "Input Chars",
+                value: this.formatCompactNumber(embeddingInputChars),
+                detail: "text sent into embeddings",
                 tone: "amber",
             });
         }

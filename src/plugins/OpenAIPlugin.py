@@ -46,6 +46,8 @@ _REASONING = ("none", "low", "medium", "high", "xhigh")
 _EXTENDED = (*_REASONING, "max")
 OPENAI_MODELS = {
     "gpt-6-luna": OpenAIModelCapabilities(_EXTENDED, "medium"),
+    "gpt-6.2-sol": OpenAIModelCapabilities(_EXTENDED[1:], "medium", temperature=False),
+    "gpt-6.1-terra": OpenAIModelCapabilities(_EXTENDED, "medium"),
     "gpt-6-sol": OpenAIModelCapabilities(_EXTENDED, "medium"),
     "gpt-6.1-sol": OpenAIModelCapabilities(_EXTENDED[1:], "medium", temperature=False),
     "gpt-6-astra": OpenAIModelCapabilities(_EXTENDED[1:], "medium", temperature=False),

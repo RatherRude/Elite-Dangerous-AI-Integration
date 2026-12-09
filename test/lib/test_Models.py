@@ -1,6 +1,9 @@
 from pathlib import Path
 import sys
 from unittest.mock import MagicMock
+from types import SimpleNamespace
+
+import pytest
 
 from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
@@ -13,7 +16,44 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from src.plugins.MistralPlugin import MistralLLMModel
-from src.lib.Models import OpenAILLMModel, OpenAIResponsesLLMModel
+from src.lib.Models import OpenAILLMModel, OpenAIResponsesLLMModel, create_embedding_with_usage
+
+
+def test_embedding_usage_preserves_served_model_and_embedding(monkeypatch) -> None:
+    embedding = [0.1, 0.2]
+    model = SimpleNamespace(
+        plugin_name="Embedding Plugin", model_name="router-model",
+        create_embedding=MagicMock(return_value=("served-model", embedding)),
+    )
+    usage_logger = MagicMock()
+    monkeypatch.setattr("src.lib.Models.log_embedding_usage", usage_logger)
+    times = iter([1.0, 1.25])
+    monkeypatch.setattr("src.lib.Models.time", lambda: next(times))
+
+    model_name, result = create_embedding_with_usage(model, "hello", context="memory_search")
+
+    assert model_name == "served-model"
+    assert result is embedding
+    assert model.model_name == "router-model"
+    model.create_embedding.assert_called_once_with("hello")
+    usage_logger.assert_called_once()
+    args, kwargs = usage_logger.call_args
+    assert args == ("memory_search",)
+    assert kwargs["embedding_model"] is model
+    assert kwargs["model_name"] == "served-model"
+    assert kwargs["latency_usage"].response_ms == 250
+    assert kwargs["text_usage"].input_chars == 5
+
+
+def test_failed_embedding_does_not_log_successful_usage(monkeypatch) -> None:
+    model = SimpleNamespace(create_embedding=MagicMock(side_effect=RuntimeError("Failed")))
+    usage_logger = MagicMock()
+    monkeypatch.setattr("src.lib.Models.log_embedding_usage", usage_logger)
+
+    with pytest.raises(RuntimeError, match="Failed"):
+        create_embedding_with_usage(model, "hello", context="memory_create")
+
+    usage_logger.assert_not_called()
 
 
 class ContentChunk:

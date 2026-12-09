@@ -1,11 +1,16 @@
+from pathlib import Path
+import subprocess
+import sys
 import time
 from typing import Mapping
 import pytest
 from unittest.mock import MagicMock, patch, ANY
 import io
 import queue
+from threading import Event
 from time import sleep
 import openai
+from src.lib.Models import StreamingSTTModel
 from src.lib.STT import STT, STTResult
 
 def read_no_voice(x):
@@ -124,6 +129,85 @@ def test_continuous_listening(stt, mock_audio_input: dict[str, MagicMock], mock_
     assert isinstance(result, STTResult)
     assert result.text == "Test transcription sdf"
 
+def test_voice_detection_streams_audio_before_the_end_of_the_phrase(stt, mock_audio_input):
+    received_audio = Event()
+    stream = MagicMock()
+    stream.accept_audio.side_effect = lambda pcm: received_audio.set()
+    stream.finish.return_value = "Streaming transcription"
+    model = MagicMock(spec=StreamingSTTModel)
+    model.create_stream.return_value = stream
+    stt.stt_model = model
+    stt.resultQueue = queue.Queue()
+    stt.listening = True
+
+    silence = b"\x00\x00" * stt.frames_per_buffer
+    speech = b"\xff\xff" * stt.frames_per_buffer
+
+    def incoming_audio():
+        yield silence
+        yield speech
+        assert received_audio.wait(2)
+        stream.finish.assert_not_called()
+        assert stt.resultQueue.empty()
+        yield from [speech] * 20
+        yield from [silence] * 32
+        yield b""
+
+    mock_audio_input["stream"].read.side_effect = incoming_audio()
+    stt._listen_continuous_loop()
+
+    result = stt.resultQueue.get_nowait()
+    assert result.text == "Streaming transcription"
+    assert stream.accept_audio.call_args_list[0].args == (silence + speech,)
+    assert b"".join(call.args[0] for call in stream.accept_audio.call_args_list) == result.audio.frame_data
+    stream.finish.assert_called_once()
+    model.transcribe.assert_not_called()
+
+
+def test_active_streaming_worker_allows_python_to_exit():
+    child = r"""
+from threading import Event
+from unittest.mock import MagicMock, patch
+
+from src.lib.Models import StreamingSTTModel
+from src.lib.STT import STT
+
+received_audio = Event()
+
+class Model(StreamingSTTModel):
+    def create_stream(self):
+        stream = MagicMock()
+        stream.accept_audio.side_effect = lambda pcm: received_audio.set()
+        return stream
+
+class Microphone:
+    started = False
+
+    def read(self, frames):
+        if self.started:
+            Event().wait()
+        self.started = True
+        return b"\x01\x00" * frames
+
+with patch("src.lib.STT.SileroVoiceActivityDetector") as detector:
+    detector.return_value.chunk_bytes.return_value = 1024
+    detector.return_value.return_value = 1.0
+    stt = STT(Model("streaming-shutdown-test"), "unused")
+
+stt._get_microphone = lambda: Microphone()
+stt.listen_continuous()
+assert received_audio.wait(3), "Worker never received the first audio chunk"
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", child],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_push_to_talk(stt, mock_audio_input, mock_openai, monkeypatch):
     """Test push-to-talk flow"""
     monkeypatch.setattr('src.lib.STT.STT._transcribe', lambda self, audio: "Test transcription asd")
@@ -156,6 +240,25 @@ def test_transcribe(stt, mock_openai, mock_vad):
     audio = sr.AudioData(b'\xff\xff' * 16000, 16000, 2)
     res = stt._transcribe(audio)
     assert res == 'Test transcription via API'
+
+
+def test_transcribe_passes_model_for_plugin_usage_attribution(stt, monkeypatch):
+    import speech_recognition as sr
+
+    usage_logger = MagicMock()
+    monkeypatch.setattr('src.lib.STT.log_stt_usage', usage_logger)
+    stt.stt_model.plugin_name = "Speech Plugin"
+    stt.stt_model.model_name = "transcription-model"
+    audio = sr.AudioData(b'\xff\xff' * 16000, 16000, 2)
+
+    assert stt._transcribe(audio) == 'Test transcription via API'
+
+    usage_logger.assert_called_once()
+    args, kwargs = usage_logger.call_args
+    assert args == ("speech",)
+    assert kwargs["stt_model"] is stt.stt_model
+    assert kwargs["audio_usage"].input_audio_duration_ms == 1000
+    assert kwargs["text_usage"].output_chars == len('Test transcription via API')
 
 
 @pytest.mark.parametrize('manual_paused', [False, True])

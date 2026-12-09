@@ -22,6 +22,7 @@ from lib.Models import (
     EmbeddingModel,
     STTModel,
     TTSModel,
+    create_embedding_with_usage,
 )
 
 from lib.PluginHelper import PluginHelper
@@ -532,7 +533,9 @@ class Chat:
 
         try:
             # Create embedding for the query
-            (model_name, embedding) = self.embeddingModel.create_embedding(query)
+            (model_name, embedding) = create_embedding_with_usage(
+                self.embeddingModel, query, context="memory_search",
+            )
 
             # Search the vector store
             results = self.event_manager.long_term_memory.search(

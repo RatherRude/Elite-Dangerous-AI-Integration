@@ -1,7 +1,8 @@
 import queue
 import threading
 import traceback
-from time import sleep, time
+from concurrent.futures import Future
+from time import perf_counter, sleep, time
 from typing import Literal, final
 
 import speech_recognition as sr
@@ -17,7 +18,64 @@ from .Logger import (
     observe,
     show_chat_message,
 )
-from .Models import STTModel, LLMError
+from .Models import LLMError, STTModel, StreamingSTTModel
+
+
+class _StreamingUtterance:
+    """Run streaming inference away from the microphone read loop."""
+
+    def __init__(self):
+        self.chunks: queue.Queue[bytes | None] = queue.Queue()
+        self.cancelled = threading.Event()
+        self.result: Future[tuple[str, float]] = Future()
+
+    def decode(self, model: StreamingSTTModel) -> None:
+        if not self.result.set_running_or_notify_cancel():
+            return
+        try:
+            result = self._decode(model)
+        except BaseException as error:
+            self.result.set_exception(error)
+        else:
+            self.result.set_result(result)
+
+    def _decode(self, model: StreamingSTTModel) -> tuple[str, float]:
+        if self.cancelled.is_set():
+            return "", 0.0
+        started = perf_counter()
+        stream = model.create_stream()
+        elapsed = perf_counter() - started
+        while not self.cancelled.is_set():
+            pcm = self.chunks.get()
+            if self.cancelled.is_set():
+                break
+            started = perf_counter()
+            if pcm is None:
+                text = stream.finish()
+                return text, elapsed + perf_counter() - started
+            stream.accept_audio(pcm)
+            elapsed += perf_counter() - started
+        return "", elapsed
+
+    def accept_audio(self, pcm: bytes) -> None:
+        if not self.result.done():
+            self.chunks.put(pcm)
+
+    def finish(self) -> tuple[str, float]:
+        self.chunks.put(None)
+        return self.result.result()
+
+    def cancel(self) -> None:
+        self.cancelled.set()
+        self.result.cancel()
+        self.chunks.put(None)
+
+
+def _decode_streaming_utterances(
+    model: StreamingSTTModel, utterances: queue.SimpleQueue[_StreamingUtterance | None],
+) -> None:
+    while (utterance := utterances.get()) is not None:
+        utterance.decode(model)
 
 
 @final
@@ -127,7 +185,20 @@ class STT:
 
     def _listen_continuous_loop(self):
         source: PCMInput = self._get_microphone()
+        model = self.stt_model
+        pending_streams: queue.SimpleQueue[_StreamingUtterance | None] | None = None
+        utterance: _StreamingUtterance | None = None
         try:
+            if isinstance(model, StreamingSTTModel):
+                pending_streams = queue.SimpleQueue()
+                # Match the microphone thread's lifetime, including during model initialization.
+                threading.Thread(
+                    target=_decode_streaming_utterances,
+                    args=(model, pending_streams),
+                    name="streaming-stt",
+                    daemon=True,
+                ).start()
+
             timestamp = time()
             frames = []
             activity = []
@@ -135,14 +206,25 @@ class STT:
                 buffer = self._read_stream_buffer(source)
                 if self.continuous_listening_paused or self.continuous_listening_paused_for_response:
                     self.recording = False
+                    if pending_streams is not None:
+                        if utterance is not None:
+                            utterance.cancel()
+                            utterance = None
+                        frames.clear()
+                        activity.clear()
+                        timestamp = time()
                     continue
                 if len(buffer) == 0: break  # reached end of the stream
                 frames.append(buffer)
                 frames_duration = len(frames) * self.frames_per_buffer / self.rate
                 activity.append(self.vad(buffer))
+                if utterance is not None:
+                    utterance.accept_audio(buffer)
+                elif pending_streams is not None and activity[-1] >= self.vad_threshold:
+                    utterance = _StreamingUtterance()
+                    utterance.accept_audio(b"".join(frames))
+                    pending_streams.put(utterance)
                 if frames_duration > 0.5:
-                    #log('debug','checking for voice activity in', frames_duration, 'seconds of audio')
-                    audio_raw = b''.join(frames)
                     if all([v < self.vad_threshold for v in activity]):
                         # no voice detected in the recording so far, so clear the buffer
                         # and keep only last 0.1 seconds of audio for the next iteration
@@ -160,17 +242,22 @@ class STT:
                         end_slice = int(self.phrase_end_pause * self.rate / self.frames_per_buffer)
                         activity_end_slice = activity[-end_slice:]
                         if all([v < self.vad_threshold for v in activity_end_slice]):
-                            # no voice in the last 0.5 seconds, so we know the user has stopped speaking
-                            # so we can transcribe the audio
-                            #log('debug','no voice detected in the last 0.5 seconds, transcribing')
-                            audio_data = sr.AudioData(audio_raw, self.rate, self.sample_width)
-                            text = self._transcribe(audio_data)
+                            audio_data = sr.AudioData(b"".join(frames), self.rate, self.sample_width)
+                            if utterance is None:
+                                text = self._transcribe(audio_data)
+                            else:
+                                text = self._finish_streaming_transcription(utterance, frames_duration)
+                                utterance = None
                             frames = []
                             activity = []
                             if text:
                                 self.resultQueue.put(STTResult(text, audio_data, timestamp))
                             self.recording = False
         finally:
+            if utterance is not None:
+                utterance.cancel()
+            if pending_streams is not None:
+                pending_streams.put(None)
             try:
                 source.close()
             finally:
@@ -211,8 +298,19 @@ class STT:
             log('error', 'STT Error:', e, traceback.format_exc())
             return ''
 
-        end_time = time()
-        log('debug', f'Response time STT', end_time - start_time)
+        return self._finalize_transcription(text, audio_length, time() - start_time)
+
+    def _finish_streaming_transcription(self, utterance: _StreamingUtterance, audio_length: float) -> str:
+        try:
+            text, processing_time = utterance.finish()
+        except Exception as error:
+            log("error", "STT Error:", error, traceback.format_exc())
+            show_chat_message("error", "STT Error:", str(error))
+            return ""
+        return self._finalize_transcription(text, audio_length, processing_time)
+
+    def _finalize_transcription(self, text: str | None, audio_length: float, processing_time: float) -> str:
+        log("debug", "Response time STT", processing_time)
 
         filter = ['', 'COVAS, give me a status update... and throw in something inspiring, would you?']
         if not text or text.strip() in filter:
@@ -223,9 +321,8 @@ class STT:
 
         log_stt_usage(
             "speech",
-            provider=getattr(self.stt_model, "provider_name", None),
-            model_name=getattr(self.stt_model, "model_name", None),
-            latency_usage=LatencyUsageStats(response_ms=(end_time - start_time) * 1000),
+            stt_model=self.stt_model,
+            latency_usage=LatencyUsageStats(response_ms=processing_time * 1000),
             audio_usage=AudioUsageStats(input_audio_duration_ms=audio_length * 1000),
             text_usage=TextUsageStats(output_chars=len(text)),
         )

@@ -15,7 +15,7 @@ export interface ModelUsageWindowQuery {
     to?: string | null;
 }
 
-export type UsageKind = "llm" | "stt" | "tts";
+export type UsageKind = "llm" | "stt" | "tts" | "embedding";
 
 interface PersistedModelUsageRow {
     id: number;

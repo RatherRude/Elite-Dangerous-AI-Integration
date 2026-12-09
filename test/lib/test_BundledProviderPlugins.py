@@ -360,9 +360,10 @@ def capture_llm_request(model: Any, *, responses: bool = False) -> dict[str, Any
 
 
 @pytest.mark.parametrize("provider_id,prefix", [("llm", "llm"), ("agent-llm", "agent_llm"), ("vlm", "vlm")])
-def test_openai_requests_explicit_none_and_suppresses_hidden_temperature(provider_id: str, prefix: str) -> None:
+@pytest.mark.parametrize("model_name", ["gpt-5.4", "gpt-6.1-terra"])
+def test_openai_requests_explicit_none_and_suppresses_hidden_temperature(provider_id: str, prefix: str, model_name: str) -> None:
     plugin = OpenAIPlugin(manifest(OPENAI_PLUGIN_GUID, "OpenAI"))
-    base = {f"{prefix}_model": "gpt-5.4", f"{prefix}_temperature": 0.4}
+    base = {f"{prefix}_model": model_name, f"{prefix}_temperature": 0.4}
     none = capture_llm_request(plugin.create_model(provider_id, {**base, f"{prefix}_reasoning_effort": "none"}), responses=True)
     assert none["reasoning"] == {"effort": "none"}
     assert none["temperature"] == 0.4
@@ -371,7 +372,8 @@ def test_openai_requests_explicit_none_and_suppresses_hidden_temperature(provide
     assert "temperature" not in high
 
 
-def test_openai_model_default_fast_and_verbosity_are_independent() -> None:
+@pytest.mark.parametrize("model_name", ["gpt-6-astra", "gpt-6.2-sol"])
+def test_openai_model_default_fast_and_verbosity_are_independent(model_name: str) -> None:
     plugin = OpenAIPlugin(manifest(OPENAI_PLUGIN_GUID, "OpenAI"))
     params = capture_llm_request(plugin.create_model("llm", {
         "llm_model": "gpt-6-luna", "llm_reasoning_effort": "default",
@@ -382,7 +384,7 @@ def test_openai_model_default_fast_and_verbosity_are_independent() -> None:
     assert params["service_tier"] == "fast"
     assert params["text"] == {"verbosity": "high"}
     params = capture_llm_request(plugin.create_model("llm", {
-        "llm_model": "gpt-6-astra", "llm_reasoning_effort": "none",
+        "llm_model": model_name, "llm_reasoning_effort": "none",
         "llm_service_tier": "auto", "llm_verbosity": "default",
     }), responses=True)
     assert params["reasoning"] == {"effort": "low"}
@@ -414,7 +416,7 @@ def test_curated_language_dropdowns_and_settings_migration() -> None:
             assert notices[0]["fields"][0]["type"] == "notification"
             assert notices[0]["fields"][0]["level"] == "warning"
     assert set(OPENAI_MODELS) == {
-        "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-astra",
+        "gpt-6-luna", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-astra",
         "gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol",
         "gpt-5.4-mini", "gpt-5.4", "gpt-5.4-pro",
     }
