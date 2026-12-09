@@ -13,7 +13,7 @@ export interface SettingsGrid {
     fields: SettingsElement[];
 }
 
-export type SettingsElement = TextSetting | TextAreaSetting | NumericalSetting | ToggleSetting | SelectSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting | ConditionSetting;
+export type SettingsElement = TextSetting | TextAreaSetting | NumericalSetting | ToggleSetting | SelectSetting | SearchSelectSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting | ConditionSetting;
 
 export interface SettingCondition {
     key: string;
@@ -79,7 +79,7 @@ export function voiceSettingsContext(
 export interface SettingBase {
     key: string;
     label: string;
-    type: "paragraph" | "notification" | "number" | "toggle" | "text" | "textarea" | "select" | "button" | "error";
+    type: "paragraph" | "notification" | "number" | "toggle" | "text" | "textarea" | "select" | "search_select" | "button" | "error";
     readonly: boolean | null;
     placeholder: string | null;
     default_value?: any;
@@ -106,6 +106,11 @@ export interface SettingBase {
     select_options: SelectOption[];
     multi_select: boolean;
     custom_value_label?: string;
+    custom_option_label?: string;
+    search_callback?: string;
+    custom_search_callback?: string;
+    result_limit?: number;
+    allow_custom?: boolean;
 }
 
 export interface TextSetting extends SettingBase {
@@ -135,6 +140,11 @@ export interface NotificationSetting extends SettingBase {
 export interface ErrorSetting extends SettingBase {}
 
 export interface SelectSetting extends SettingBase {
+    default_value: string | string[] | null;
+}
+
+export interface SearchSelectSetting extends SettingBase {
+    search_callback: string;
     default_value: string | string[] | null;
 }
 

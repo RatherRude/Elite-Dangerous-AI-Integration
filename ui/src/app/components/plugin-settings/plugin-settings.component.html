@@ -13,7 +13,7 @@
             </mat-expansion-panel-header>
             @if (config) {
                 @for (grid of plugin_settings_config[1].grids; track grid.key) {
-                    <app-settings-grid
+                    <app-settings-grid [pluginGuid]="plugin_settings_config[0]"
                         [grid]="grid"
                         [getValue]="createGetValueFn(plugin_settings_config[0])"
                         [setValue]="createSetValueFn(plugin_settings_config[0])"
