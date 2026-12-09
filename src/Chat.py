@@ -1028,6 +1028,8 @@ def read_stdin(chat: Chat):
                 chat.submit_input(data["input"])
             if data.get("type") == "run_action":
                 chat.run_action(data["action"], data.get("arguments"))
+            if data.get("type") == "plugin_search_options":
+                chat.plugin_manager.search_settings_options(data)
             if data.get("type") == "plugin_settings_button":
                 plugin_guid = data.get("plugin_guid")
                 key = data.get("key")
@@ -1258,6 +1260,8 @@ if __name__ == "__main__":
                     except Exception as e:
                         log("error", f"Failed to reset quest progress: {e}")
                         emit_message("quest_progress_reset", success=False, message=str(e))
+                if data.get("type") == "plugin_search_options":
+                    plugin_manager.search_settings_options(data)
                 if data.get("type") == "plugin_settings_button":
                     plugin_guid = data.get("plugin_guid")
                     key = data.get("key")

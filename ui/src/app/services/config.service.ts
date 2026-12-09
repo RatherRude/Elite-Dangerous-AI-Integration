@@ -1,7 +1,7 @@
 import { Injectable } from "@angular/core";
-import { BehaviorSubject, filter, Observable } from "rxjs";
+import { BehaviorSubject, filter, Observable, firstValueFrom, take, timeout } from "rxjs";
 import { BaseCommand, type BaseMessage, TauriService } from "./tauri.service";
-import { ModelProviderDefinition, PluginModelProvidersMessage, PluginSettings, PluginSettingsMessage } from "./plugin-settings";
+import { ModelProviderDefinition, PluginModelProvidersMessage, PluginSettings, PluginSettingsMessage, SelectOption } from "./plugin-settings";
 import { ScreenInfo } from "../models/screen-info";
 
 export interface ConfigMessage extends BaseMessage {
@@ -318,6 +318,26 @@ export class ConfigService {
             key,
         };
         await this.tauriService.send_command(message);
+    }
+
+    public async searchPluginOptions(pluginGuid: string, callback: string, query: string): Promise<SelectOption[]> {
+        const requestId = crypto.randomUUID();
+        const result = firstValueFrom(this.tauriService.output$.pipe(
+            filter((message: any) => message.type === 'plugin_search_results' && message.request_id === requestId),
+            take(1), timeout(10000),
+        )) as Promise<any>;
+        // Subscribe before sending: the cached backend search can reply immediately.
+        try {
+            await this.tauriService.send_command({ type: 'plugin_search_options', timestamp: new Date().toISOString(),
+                request_id: requestId, plugin_guid: pluginGuid, callback, query } as any);
+        } catch (error) {
+            // Observe a later timeout even if the command could not be sent.
+            void result.catch(() => undefined);
+            throw error;
+        }
+        const response = await result;
+        if (response.error) throw new Error(response.error);
+        return response.options;
     }
 
     public getPluginSetting(key: string): any | null {

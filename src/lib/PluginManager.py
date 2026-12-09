@@ -2,13 +2,15 @@ import traceback
 import importlib
 import json
 import os
+import threading
+from copy import deepcopy
 
 import sys
 from typing import Self
 
 from lib.Config import Config, save_config
 
-from .PluginSettingDefinitions import PluginSettings, ModelProviderDefinition, ParagraphSetting, SettingsGrid, ErrorSetting
+from .PluginSettingDefinitions import PluginSettings, ModelProviderDefinition, ParagraphSetting, SettingsGrid, ErrorSetting, settings_fields
 from .Logger import log
 from .UI import emit_message
 
@@ -38,6 +40,7 @@ class PluginManager:
         self.PLUGIN_FOLDER: str = "plugins"
         self.PLUGIN_DEPENDENCIES_FOLDER: str = "deps"
         self.config = config
+        self._metadata_lock = threading.RLock()
 
         # Add the plugin folder to sys.path
         # This allows us to import plugins as packages.
@@ -203,6 +206,7 @@ class PluginManager:
         
         for module in self.plugin_list.values():
             log('debug', f"Registering Settings for {module.plugin_manifest.name}")
+            module.notify_settings_updated = lambda plugin=module: self._publish_plugin_settings(plugin)
             
             # Register plugin settings config
             try:
@@ -272,8 +276,59 @@ class PluginManager:
             has_plugin_settings=(len(self.plugin_settings_configs) > 0),
         )
         
+        self._notify_settings_changed()
         # Broadcast model providers to UI
         emit_message("plugin_model_providers", providers=self.plugin_model_providers)
+
+    def _publish_plugin_settings(self, plugin: PluginBase):
+        """Publish asynchronously refreshed plugin UI metadata without config hooks."""
+        with self._metadata_lock:
+            guid = plugin.plugin_manifest.guid
+            if plugin.settings_config is not None:
+                self.plugin_settings_configs[guid] = deepcopy(plugin.settings_config)
+            self.plugin_model_providers = [p for p in self.plugin_model_providers if p['plugin_guid'] != guid] + [
+                {**deepcopy(provider), 'plugin_guid': guid, 'is_builtin': guid in self.builtin_plugin_guids}
+                for provider in plugin.model_providers or []
+            ]
+            emit_message('plugin_settings_configs', plugin_settings_configs=self.plugin_settings_configs,
+                         has_plugin_settings=bool(self.plugin_settings_configs))
+            emit_message('plugin_model_providers', providers=self.plugin_model_providers)
+
+    def _notify_settings_changed(self) -> bool:
+        """Expose selected provider IDs before notifying plugins of configuration."""
+        before = deepcopy(self.plugin_model_providers)
+        plugins = {plugin.plugin_manifest.guid: plugin for plugin in self.plugin_list.values()}
+        for plugin in plugins.values():
+            plugin.active_model_providers = {}
+        for slot, kind in (
+            ('llm', 'llm'), ('agent_llm', 'llm'), ('vision', 'vlm'),
+            ('stt', 'stt'), ('tts', 'tts'), ('embedding', 'embedding'),
+        ):
+            reference = self.config.get(f'{slot}_provider', '')
+            for provider in self.plugin_model_providers:
+                if (reference == f"plugin:{provider['plugin_guid']}:{provider['id']}"
+                        and provider['kind'] == kind
+                        and ('slots' not in provider or slot in provider['slots'])):
+                    plugin = plugins.get(provider['plugin_guid'])
+                    if plugin is not None:
+                        plugin.active_model_providers[slot] = provider['id']
+        for plugin in plugins.values():
+            try:
+                plugin.on_settings_changed()
+            except Exception as e:
+                log('error', f"Failed to notify settings change for {plugin.plugin_manifest.name}: {e}")
+
+        with self._metadata_lock:
+            # Hooks may replace provider dictionaries or update nested settings fields.
+            for index, provider in enumerate(self.plugin_model_providers):
+                plugin = plugins.get(provider['plugin_guid'])
+                if plugin is not None:
+                    updated = next((p for p in plugin.model_providers or [] if p['id'] == provider['id']), None)
+                    if updated is not None:
+                        self.plugin_model_providers[index] = {
+                            **updated, 'plugin_guid': provider['plugin_guid'], 'is_builtin': provider['is_builtin'],
+                        }
+        return before != self.plugin_model_providers
 
     def _persist_migrated_settings(self) -> None:
         if self.settings_migrated:
@@ -297,6 +352,9 @@ class PluginManager:
                 log('error', f"Failed to execute on_settings_changed hook for {module.plugin_manifest.name}: {e}")
         self._persist_migrated_settings()
 
+        if self._notify_settings_changed():
+            emit_message("plugin_model_providers", providers=self.plugin_model_providers)
+
     def on_settings_button(self, plugin_guid: str, key: str):
         """Route a plugin settings button click to its owning plugin."""
         plugin = None
@@ -311,6 +369,40 @@ class PluginManager:
             plugin.on_settings_button(key)
         except Exception as e:
             log('error', f"Plugin settings button '{key}' raised an exception: {e}")
+
+    def search_settings_options(self, data: dict):
+        """Validate callback ownership and bound both the query and response size."""
+        request_id = data.get('request_id')
+        options, error = [], None
+        try:
+            guid, callback, query = data.get('plugin_guid'), data.get('callback'), data.get('query')
+            if not all(isinstance(value, str) for value in (request_id, guid, callback, query)) or len(query) > 256:
+                raise ValueError('Invalid search request')
+            plugin = next((p for p in self.plugin_list.values() if p.plugin_manifest.guid == guid), None)
+            if plugin is None:
+                raise ValueError('Unknown plugin')
+            grids = list(plugin.settings_config['grids'] if plugin.settings_config else [])
+            for provider in plugin.model_providers or []:
+                grids.extend(provider['settings_config'])
+                grids.extend(provider.get('voice_settings_config', []))
+            field = next((field for grid in grids for field in settings_fields(grid['fields'])
+                          if ((field['type'] == 'search_select' and field['search_callback'] == callback)
+                              or (field['type'] == 'select' and field.get('custom_search_callback') == callback))), None)
+            if field is None:
+                raise ValueError('Unknown search callback')
+            limit = max(1, min(50, int(field.get('result_limit', 10))))
+            seen = set()
+            for option in plugin.search_settings_options(callback, query, limit):
+                if (isinstance(option, dict) and isinstance(option.get('value'), str)
+                        and isinstance(option.get('label'), str) and option['value'] not in seen):
+                    seen.add(option['value'])
+                    options.append({'key': option['value'], 'value': option['value'],
+                                    'label': option['label'], 'disabled': bool(option.get('disabled', False))})
+                if len(options) >= limit:
+                    break
+        except Exception:
+            options, error = [], 'Unable to search options.'
+        emit_message('plugin_search_results', request_id=request_id, options=options, error=error)
 
     def on_chat_start(self, helper: 'PluginHelper'):
         """

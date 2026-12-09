@@ -84,7 +84,7 @@
         @if (isPluginProvider(config.llm_provider)) {
             @if (getSelectedPluginProvider(config.llm_provider, 'llm'); as provider) {
                 @for (grid of provider.settings_config; track grid.key) {
-                    <app-settings-grid
+                    <app-settings-grid [pluginGuid]="provider.plugin_guid"
                         [grid]="grid"
                         [getValue]="createGetValueFn(provider.plugin_guid)"
                         [setValue]="createSetValueFn(provider.plugin_guid)"
@@ -137,7 +137,7 @@
         @if (isPluginProvider(config.agent_llm_provider)) {
             @if (getSelectedPluginProvider(config.agent_llm_provider, 'llm'); as provider) {
                 @for (grid of provider.settings_config; track grid.key) {
-                    <app-settings-grid
+                    <app-settings-grid [pluginGuid]="provider.plugin_guid"
                         [grid]="grid"
                         [getValue]="createGetValueFn(provider.plugin_guid)"
                         [setValue]="createSetValueFn(provider.plugin_guid)"
@@ -205,7 +205,7 @@
         @if (isPluginProvider(config.stt_provider)) {
             @if (getSelectedPluginProvider(config.stt_provider, 'stt'); as provider) {
                 @for (grid of provider.settings_config; track grid.key) {
-                    <app-settings-grid
+                    <app-settings-grid [pluginGuid]="provider.plugin_guid"
                         [grid]="grid"
                         [getValue]="createGetValueFn(provider.plugin_guid)"
                         [setValue]="createSetValueFn(provider.plugin_guid)"
@@ -333,7 +333,7 @@
         @if (isPluginProvider(config.tts_provider)) {
             @if (getSelectedPluginProvider(config.tts_provider, 'tts'); as provider) {
                 @for (grid of provider.settings_config; track grid.key) {
-                    <app-settings-grid
+                    <app-settings-grid [pluginGuid]="provider.plugin_guid"
                         [grid]="grid"
                         [getValue]="createGetValueFn(provider.plugin_guid)"
                         [setValue]="createSetValueFn(provider.plugin_guid)"
@@ -435,7 +435,7 @@
         @if (isPluginProvider(config.vision_provider)) {
             @if (getSelectedPluginProvider(config.vision_provider, 'vlm'); as provider) {
                 @for (grid of provider.settings_config; track grid.key) {
-                    <app-settings-grid
+                    <app-settings-grid [pluginGuid]="provider.plugin_guid"
                         [grid]="grid"
                         [getValue]="createGetValueFn(provider.plugin_guid)"
                         [setValue]="createSetValueFn(provider.plugin_guid)"
@@ -488,7 +488,7 @@
         @if (isPluginProvider(config.embedding_provider)) {
             @if (getSelectedPluginProvider(config.embedding_provider, 'embedding'); as provider) {
                 @for (grid of provider.settings_config; track grid.key) {
-                    <app-settings-grid
+                    <app-settings-grid [pluginGuid]="provider.plugin_guid"
                         [grid]="grid"
                         [getValue]="createGetValueFn(provider.plugin_guid)"
                         [setValue]="createSetValueFn(provider.plugin_guid)"

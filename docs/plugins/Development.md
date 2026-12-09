@@ -282,6 +282,73 @@ def create_model(self, provider_id: str, settings: dict[str, Any]):
 
 Provider references use `plugin:<plugin-guid>:<provider-id>`. `create_model` receives the same provider ID and the plugin's flat `plugin_settings[plugin_guid]` dictionary. The existing `LLMModel`, `STTModel`, `TTSModel`, and `EmbeddingModel` interfaces remain the model contracts; in particular, LLM implementations receive `generate(messages, tools, tool_choice)`. Optional provider metadata such as `slots` and `api_key_detection` is not required for existing plugins.
 
+Plugins can override `on_settings_changed()` to react to configuration changes.
+It runs at settings registration (including saved selections before chat starts)
+and after subsequent config updates. `self.settings` holds the current plugin
+settings, and `self.active_model_providers` maps application slots to the selected
+provider IDs belonging to this plugin, for example `{"llm": "llm", "stt": "stt"}`.
+An empty map means none of this plugin's providers are selected. The mapping
+reflects configured selections, not whether an inference request is running.
+
+Use that mapping to skip catalog requests for unused providers. The hook runs on
+unrelated config changes too, so cache discovery results and failures rather than
+fetching on every notification. Keep constructors free of network discovery. Hooks
+run synchronously; use bounded request timeouts. Updating or replacing entries in
+`self.model_providers` automatically refreshes provider metadata in the settings UI.
+Hook exceptions are logged without interrupting other plugins or configuration.
+
+Background updaters can call `self.notify_settings_updated()` after replacing
+`self.settings_config` or `self.model_providers`. The manager publishes the updated
+global plugin settings and provider metadata without running config hooks again.
+
+The bundled OpenRouter plugin uses this for its model list updater. It restores
+`.cache/openrouter-models.json` on startup and refreshes the public catalog in the
+background every six hours while any OpenRouter provider is selected. Its global
+plugin settings include **Refresh model list now** and a status showing the last
+successful update, next attempt, cached model count, and errors. Manual refresh
+also works while OpenRouter is unused. Failed updates preserve the previous list
+and retry after 15 minutes while selected. Catalog requests send no API key;
+the cache contains catalog metadata and pricing, not credentials. Catalog search results
+mark explicitly zero-priced entries as free and retain configured model IDs;
+catalog membership does not guarantee current provider availability.
+
+For large option lists, use a `search_select` field instead of sending every option
+in the settings schema:
+
+```python
+{
+    "key": "model", "label": "Model", "type": "search_select",
+    "readonly": False, "placeholder": "Search models",
+    "default_value": "example/default", "multi_select": False,
+    "search_callback": "models", "result_limit": 10, "allow_custom": True,
+}
+
+def search_settings_options(self, callback: str, query: str, limit: int):
+    if callback == "models":
+        return search_options(self.cached_model_options, query, limit)
+    return []
+```
+
+`search_options` is a fuzzy ranking helper in `plugins.ProviderPluginHelpers`;
+plugins may supply their own ranking. Return standard select options with string
+IDs in `value`, display text in `label`, and optional `disabled`. Callback names
+are scoped to the owning plugin and must be declared in its global, provider, or
+voice settings schema. The backend caps results at the field's limit (default 10,
+maximum 50). Queries are debounced by 200 ms; stale responses are ignored.
+Search callbacks should use cached data and avoid network requests on keystrokes.
+Set `multi_select` to `True` and `default_value` to a list to store multiple IDs;
+the UI shows removable selections. With `allow_custom`, users can explicitly
+choose an exact typed ID. Typing in the search alone never changes the saved setting.
+
+To keep a curated `select` dropdown and search the full catalog only under **Other**,
+set `custom_value_label` and `custom_search_callback` on the select field. Its static
+`select_options` remain in the upper dropdown; choosing **Other** opens a separate
+searchable input using that callback. OpenRouter uses this pattern so router
+suggestions remain separate from full model-catalog search. `result_limit` also
+applies to these custom-input callbacks. Set `custom_option_label` to override the
+default **Other** label. OpenRouter labels the curated dropdown **Presets**, its
+custom option **Custom**, and the searchable input **Full model ID**.
+
 TTS providers may optionally add `voice_settings_config`, using the same `SettingsGrid` format as provider settings. These values are stored per character and provider rather than in the plugin's global settings. Use `voice` as the primary field key when the provider has one; its label and field type may represent a named voice, a description, or a reference-audio path. Providers without a voice concept may omit that field, while an explicit empty list declares that the provider has no character-level voice controls. Omitting `voice_settings_config` entirely retains the legacy `synthesize(text, voice)` behavior.
 
 ### Voice settings namespace and conditions

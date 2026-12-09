@@ -82,6 +82,10 @@
                 [placeholder]="field.placeholder || ''"></textarea>
         </mat-form-field>
     }
+    @case ('search_select') {
+        <app-plugin-search-select [field]="field" [pluginGuid]="pluginGuid" [value]="value"
+            (valueChange)="onValueChange($event)"></app-plugin-search-select>
+    }
     @case ('select') {
         <mat-form-field>
             <mat-label>{{ field.label }}</mat-label>
@@ -97,16 +101,21 @@
                     <mat-option [value]="option.value" [disabled]="option.disabled">{{ option.label }}</mat-option>
                 }
                 @if (field.custom_value_label && !field.multi_select) {
-                    <mat-option [value]="otherOption">Other</mat-option>
+                    <mat-option [value]="otherOption">{{ field.custom_option_label || 'Other' }}</mat-option>
                 }
             </mat-select>
         </mat-form-field>
         @if (showCustomInput) {
+            @if (field.custom_search_callback) {
+                <app-plugin-search-select [field]="customSearchField" [pluginGuid]="pluginGuid" [value]="value"
+                    (valueChange)="editingCustomValue = true; onValueChange($event)"></app-plugin-search-select>
+            } @else {
             <mat-form-field>
                 <mat-label>{{ field.custom_value_label }}</mat-label>
                 <input matInput [ngModel]="value" [readonly]="field.readonly"
                     (ngModelChange)="editingCustomValue = true; onValueChange($event)">
             </mat-form-field>
+            }
         }
     }
     @default {

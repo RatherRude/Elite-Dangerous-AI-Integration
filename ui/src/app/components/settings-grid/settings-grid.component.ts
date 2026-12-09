@@ -21,6 +21,8 @@ export class SettingsGridComponent {
     /**
      * The settings grid definition containing label and fields.
      */
+    @Input() pluginGuid = "";
+
     @Input() grid!: SettingsGrid;
     
     /**

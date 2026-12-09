@@ -3,7 +3,7 @@ from typing import Any, Iterator, Literal, NotRequired, TypeAlias, TypedDict
 class SettingBase(TypedDict):
     key: str
     label: str | None
-    type: Literal['paragraph', 'notification', 'text', 'textarea', 'toggle', 'number', 'select', 'button', 'error']
+    type: Literal['paragraph', 'notification', 'text', 'textarea', 'toggle', 'number', 'select', 'search_select', 'button', 'error']
     readonly: bool
     placeholder: str | None
 
@@ -20,6 +20,9 @@ class SelectSetting(SettingBase):
     default_value: str | list[str] | None
     select_options: list[SelectOption] | None
     multi_select: bool
+    custom_search_callback: NotRequired[str]  # Search the Other input via a plugin callback.
+    custom_option_label: NotRequired[str]  # Defaults to Other.
+    result_limit: NotRequired[int]
     custom_value_label: NotRequired[str]  # Enable free text on a single select using this input label.
 
 class TextSetting(SettingBase):
@@ -28,6 +31,14 @@ class TextSetting(SettingBase):
     max_length: int | None
     min_length: int | None
     hidden: bool
+
+class SearchSelectSetting(SettingBase):
+    """Search choices via the owning plugin's search callback."""
+    default_value: str | list[str] | None
+    search_callback: str
+    multi_select: bool
+    result_limit: NotRequired[int]  # Default 10, maximum 50.
+    allow_custom: NotRequired[bool]
 
 class TextAreaSetting(SettingBase):
     """Used to display a textarea."""
@@ -77,7 +88,7 @@ class ConditionSetting(TypedDict):
     condition: SettingCondition
     fields: list['SettingsElement']
 
-SettingsField: TypeAlias = TextSetting | TextAreaSetting | SelectSetting | NumericalSetting | ToggleSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting
+SettingsField: TypeAlias = TextSetting | TextAreaSetting | SelectSetting | SearchSelectSetting | NumericalSetting | ToggleSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting
 SettingsElement: TypeAlias = SettingsField | ConditionSetting
 
 class SettingsGrid(TypedDict):
