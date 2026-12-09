@@ -47,7 +47,7 @@ from plugins.GoogleAIStudioPlugin import (
 from plugins.MistralPlugin import MISTRAL_API_URL, MISTRAL_PLUGIN_GUID, MistralPlugin
 from plugins.OpenAICompatiblePlugin import OPENAI_COMPATIBLE_PLUGIN_GUID, OpenAICompatiblePlugin
 from plugins.OpenAIPlugin import OPENAI_API_URL, OPENAI_MODELS, OPENAI_PLUGIN_GUID, OpenAIPlugin
-from plugins.OpenRouterPlugin import OPENROUTER_API_URL, OPENROUTER_PLUGIN_GUID, OpenRouterPlugin
+from plugins.OpenRouterPlugin import OPENROUTER_API_URL, OPENROUTER_PLUGIN_GUID, MODEL_PICKS, OpenRouterPlugin
 from plugins.ProviderPluginHelpers import ToolToggleOpenAILLMModel, api_key
 
 
@@ -296,11 +296,16 @@ def test_openrouter_slots_and_models_are_independent() -> None:
         assert provider["slots"] == [slot]
         field = next(field for field in settings_fields(provider["settings_config"][0]["fields"]) if field["key"] == f"{prefix}_model")
         assert field["type"] == "search_select" and field["allow_custom"]
-        picks = [option["value"] for option in plugin.search_settings_options(field["search_callback"], "", 10)]
-        assert len(set(picks)) >= 2
-        assert plugin.create_model(provider_id, settings).model_name == field["default_value"]
-        assert plugin.search_settings_options(field["search_callback"], field["default_value"], 1)[0]["value"] == field["default_value"]
-        for name in [picks[1], f"custom/{prefix}:exact"]:
+        results = plugin.search_settings_options(field["search_callback"], "", 10)
+        assert len(results) <= 10
+        if provider_id == 'tts':
+            with pytest.raises(ValueError, match='full model ID'):
+                plugin.create_model(provider_id, settings)
+        else:
+            assert plugin.create_model(provider_id, settings).model_name == MODEL_PICKS[prefix][0]
+        if field['default_value']:
+            assert plugin.search_settings_options(field["search_callback"], field["default_value"], 1)[0]["value"] == field["default_value"]
+        for name in [f"custom/{prefix}:exact", f"another/{prefix}"]:
             settings[field["key"]] = name
             model = plugin.create_model(provider_id, settings)
             assert isinstance(model, model_type)
@@ -330,7 +335,7 @@ def test_openrouter_memory_embedding_request() -> None:
 
 def test_openrouter_speech_endpoints() -> None:
     plugin = OpenRouterPlugin(manifest(OPENROUTER_PLUGIN_GUID, "OpenRouter"))
-    settings = {"api_key": "test-key", "stt_language": "en"}
+    settings = {"api_key": "test-key", "stt_language": "en", "stt_preset": "custom", "stt_model": "test/transcribe", "tts_model": "test/speech"}
     stt = plugin.create_model("stt", settings)
     tts = plugin.create_model("tts", settings)
     pcm = bytes(1024)

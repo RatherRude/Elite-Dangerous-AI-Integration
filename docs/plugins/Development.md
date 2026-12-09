@@ -363,6 +363,63 @@ and OpenRouter fields (such as `provider`). Supplied top-level keys replace the
 generated values, including complete nested objects. Each role has independent
 overrides, covering chat, agent, vision, STT, TTS, and embedding requests.
 
+OpenRouter's default STT preset is **Free (prefer lowest latency)**
+(`free-low-latency`). It discovers transcription models whose published price
+components are all explicitly zero, rather than pinning a specific model ID.
+Explicit saved paid and Custom selections remain unchanged. The old fixed free
+preset migrates to this dynamic preset. STT offers only this free
+preset and Custom; OpenRouter TTS offers only Custom. Neither speech list contains
+hard-coded individual model IDs, and both Custom searches start empty. Existing
+speech model presets migrate to Custom with their model IDs preserved. Edge TTS
+remains the recommended TTS provider. Preset labels consistently use readable
+names, with `(prefer lowest latency)` or `(prefer reasoning)` where applicable.
+
+API-key detection metadata may include `settings_defaults`, a map of plugin
+setting values applied atomically with the detected credential and recommended
+provider selections. These defaults apply on first detection and explicit key
+paste, but not on subsequent typing for the same provider. OpenRouter derives
+these defaults from all its global provider settings, including hidden Custom
+fields. Pasting its key resets all six presets, temperatures, reasoning efforts,
+tool toggles, STT language, Custom model IDs, and request JSON. The STT preset is
+`free-low-latency`. Credentials are set from the pasted key; internal schema
+versions and character-specific voice settings are not included in the reset.
+
+The main LLM offers **Free (prefer lowest latency)** and **Auto (prefer lowest
+latency)**, using `openrouter/free` and `openrouter/auto` with
+`provider.sort: "latency"`. Free is the default, with reasoning effort `none`.
+Agent and vision both offer **Free** (default), **Auto**, and **Auto-coding**,
+using `openrouter/free`, `openrouter/auto`, and `openrouter/auto-code`. Their
+reasoning effort defaults to `high`, without forcing latency sorting. Custom
+model search and request JSON remain available for each role. Removed preset IDs
+migrate to Custom without losing the selected model.
+
+These defaults also apply when an OpenRouter key is pasted. Explicit reasoning
+settings are respected, and Custom request JSON can supply its own routing
+preferences. Key detection selects Edge TTS, the free low-latency STT preset,
+and **None** for embeddings. OpenRouter embeddings remain available for manual
+configuration.
+
+While the free preset is selected, endpoint latency metadata refreshes in the
+background every five minutes and persists in `.cache/openrouter-stt-latency.json`.
+Recent locally observed transcription latency takes precedence over endpoint
+measurements. Measured candidates are ordered from lowest latency to highest;
+unknown or expired measurements sort afterward with a stable ID tie-breaker.
+Failed candidates are deprioritized for one minute. Latency polling stops when
+the free preset is no longer selected; catalog polling retains its six-hour cycle.
+The model list updater status reports the candidate priority and how many have
+latency measurements. Its refresh button also requests a latency refresh while
+this preset is active.
+
+Each transcription re-evaluates the verified-free candidates, supplies the first
+as `model`, and sends the remaining ordered IDs as `models` in the same JSON
+request. Client-side failover follows that order as well, so models are still
+retried if the transcription endpoint ignores the native list. If the endpoint
+explicitly rejects `models`, the same primary is retried without it before local
+failover. SDK retries are disabled for this route and each attempt has a bounded
+timeout within a 20-second retry budget. Authentication errors stop immediately.
+When no verified free model exists, the request fails with an actionable message;
+it never substitutes a paid model or an unverified hard-coded model.
+
 TTS providers may optionally add `voice_settings_config`, using the same `SettingsGrid` format as provider settings. These values are stored per character and provider rather than in the plugin's global settings. Use `voice` as the primary field key when the provider has one; its label and field type may represent a named voice, a description, or a reference-audio path. Providers without a voice concept may omit that field, while an explicit empty list declares that the provider has no character-level voice controls. Omitting `voice_settings_config` entirely retains the legacy `synthesize(text, voice)` behavior.
 
 ### Voice settings namespace and conditions

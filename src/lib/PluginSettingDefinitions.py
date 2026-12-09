@@ -140,6 +140,7 @@ class ApiKeyDetection(TypedDict, total=False):
     priority: int
     setting_key: str
     provider_selections: dict[str, str]
+    settings_defaults: dict[str, Any]
 
 
 class ModelProviderDefinition(TypedDict):

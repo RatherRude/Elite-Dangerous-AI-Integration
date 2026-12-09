@@ -273,6 +273,7 @@ export interface ApiKeyDetection {
     priority?: number;
     setting_key?: string;
     provider_selections?: Record<string, string>;
+    settings_defaults?: Record<string, unknown>;
 }
 
 export interface ModelProviderDefinition {
