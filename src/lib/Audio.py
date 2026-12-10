@@ -1,108 +1,281 @@
-"""SoundCard device routing and the application's mono PCM16 boundary."""
+"""Miniaudio device routing and the application's mono PCM16 boundary."""
 
-import sys
 from contextlib import contextmanager
-from inspect import signature
-from time import monotonic, sleep
-
-import numpy as np
+from dataclasses import dataclass
+import sys
+import threading
+from typing import Any
 
 
 DEFAULT_DEVICE = "default"
 DEFAULT_ALIASES = (None, "", "default", "pulse")
+APP_NAME = "COVAS:NEXT"
+BYTES_PER_SAMPLE = 2  # mono signed 16-bit little-endian PCM
+PLAYBACK_DRAIN_SECONDS = 0.08
+PLAYBACK_MAX_BUFFER_SECONDS = 0.1
+CAPTURE_MAX_BUFFER_SECONDS = 2.0
+WAIT_POLL_SECONDS = 0.02
+
+
+@dataclass(frozen=True)
+class AudioDevice:
+    id: str
+    name: str
+    device_id: Any
+    is_default: bool = False
+
+
+def _platform_backends(miniaudio) -> list[Any]:
+    Backend = miniaudio.Backend
+    if sys.platform == "win32":
+        return [Backend.WASAPI, Backend.DSOUND, Backend.WINMM]
+    if sys.platform == "darwin":
+        return [Backend.COREAUDIO]
+    return [Backend.PULSEAUDIO, Backend.ALSA, Backend.JACK]
+
+
+def _decode_device_id(miniaudio, backend: int, raw: bytes, index: int = 0) -> str:
+    lib = miniaudio.lib
+    identifier = ""
+    if backend == lib.ma_backend_wasapi:
+        # ma_device_id.wasapi is ma_wchar_win32[64] (128 bytes of UTF-16LE).
+        identifier = raw[:128].decode("utf-16-le", errors="replace").split("\x00", 1)[0]
+    elif backend == lib.ma_backend_pulseaudio:
+        identifier = raw.split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+    elif backend == lib.ma_backend_coreaudio:
+        uid = raw.split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+        if uid:
+            identifier = f"coreaudio:{uid}"
+    elif backend == lib.ma_backend_alsa:
+        alsa_id = raw.split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+        if alsa_id:
+            identifier = f"alsa:{alsa_id}"
+    elif backend == lib.ma_backend_dsound:
+        identifier = f"dsound:{raw[:16].hex()}"
+    elif backend == lib.ma_backend_winmm:
+        identifier = f"winmm:{int.from_bytes(raw[:4], sys.byteorder)}"
+    elif backend == lib.ma_backend_jack:
+        identifier = f"jack:{int.from_bytes(raw[:4], sys.byteorder, signed=True)}"
+    else:
+        trimmed = raw.rstrip(b"\x00")
+        if trimmed:
+            identifier = f"miniaudio:{backend}:{trimmed.hex()}"
+
+    if not identifier or identifier == DEFAULT_DEVICE:
+        return f"miniaudio:{backend}:{index}"
+    return identifier
+
+
+def _uninit_context(miniaudio, device) -> None:
+    context = getattr(device, "_context", None)
+    if context is not None and context != miniaudio.ffi.NULL:
+        device._context = None
+        miniaudio.lib.ma_context_uninit(context)
+
+
+def _close_device(device) -> None:
+    import miniaudio
+
+    try:
+        device.close()
+    finally:
+        _uninit_context(miniaudio, device)
+
+
+def _open_managed_device(miniaudio, base_cls, **kwargs):
+    if not isinstance(base_cls, type):
+        return base_cls(**kwargs)
+
+    class _ManagedDevice(base_cls):
+        def __init__(self, **init_kwargs):
+            try:
+                super().__init__(**init_kwargs)
+            except BaseException:
+                self._device = None
+                _uninit_context(miniaudio, self)
+                raise
+
+        def close(self) -> None:
+            try:
+                super().close()
+            finally:
+                _uninit_context(miniaudio, self)
+
+    return _ManagedDevice(**kwargs)
 
 
 @contextmanager
-def audio_session():
-    import soundcard
+def _audio_context():
+    import miniaudio
 
-    initialized = False
-    if sys.platform == "win32":
-        import pythoncom
+    ffi = miniaudio.ffi
+    lib = miniaudio.lib
+    backends = _platform_backends(miniaudio)
+    context_config = lib.ma_context_config_init()
+    app_name = APP_NAME.encode("utf-8")
+    context_config.pulse.pApplicationName = ffi.from_buffer(app_name)
+    context_config.jack.pClientName = ffi.from_buffer(app_name)
+    backends_mem = ffi.new("ma_backend[]", len(backends))
+    for i, backend in enumerate(backends):
+        backends_mem[i] = backend.value
 
-        try:
-            pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
-            initialized = True
-        except pythoncom.com_error as error:
-            if error.hresult != -2147417850:
-                raise
+    context = ffi.new("ma_context*")
+    result = lib.ma_context_init(backends_mem, len(backends), ffi.addressof(context_config), context)
+    if result != lib.MA_SUCCESS:
+        raise miniaudio.MiniaudioError("cannot init audio context", result)
     try:
-        yield soundcard
+        if context[0].backend == lib.ma_backend_null:
+            raise miniaudio.MiniaudioError("no suitable audio backend found")
+        yield miniaudio, context
     finally:
-        if initialized:
-            pythoncom.CoUninitialize()
+        lib.ma_context_uninit(context)
 
 
-def device_id(device) -> str:
-    if sys.platform == "darwin":
-        import ctypes
-        from soundcard.coreaudio import _CoreAudio, _ffi
+def list_devices(direction: str) -> list[AudioDevice]:
+    if direction not in ("input", "output"):
+        raise ValueError(f"Unsupported audio direction: {direction}")
+    with _audio_context() as (miniaudio, context):
+        ffi = miniaudio.ffi
+        lib = miniaudio.lib
+        infos = ffi.new("ma_device_info**")
+        count = ffi.new("ma_uint32*")
+        if direction == "output":
+            result = lib.ma_context_get_devices(context, infos, count, ffi.NULL, ffi.NULL)
+        else:
+            result = lib.ma_context_get_devices(context, ffi.NULL, ffi.NULL, infos, count)
+        if result != lib.MA_SUCCESS:
+            raise miniaudio.MiniaudioError("cannot enumerate audio devices", result)
 
-        uid = _CoreAudio.get_property(device.id, int.from_bytes(b"uid ", "big"), "CFStringRef")
-        try:
-            return "coreaudio:" + _CoreAudio.CFString_to_str(uid)
-        finally:
-            foundation = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-            foundation.CFRelease.argtypes = [ctypes.c_void_p]
-            foundation.CFRelease.restype = None
-            foundation.CFRelease(int(_ffi.cast("uintptr_t", uid[0])))
-    return str(device.id)
+        backend = int(context[0].backend)
+        devices: list[AudioDevice] = []
+        seen_ids: set[str] = set()
+        for index in range(count[0]):
+            info = infos[0][index]
+            copied_id = ffi.new("ma_device_id *", info.id)
+            raw_id = bytes(ffi.buffer(copied_id))
+            identifier = _decode_device_id(miniaudio, backend, raw_id, index)
+            if identifier in seen_ids:
+                identifier = f"{identifier}#{index}"
+            seen_ids.add(identifier)
+            name = ffi.string(info.name).decode("utf-8", errors="replace")
+            devices.append(
+                AudioDevice(
+                    id=identifier,
+                    name=name,
+                    device_id=copied_id,
+                    is_default=bool(info.isDefault),
+                )
+            )
+        return devices
 
 
 def device_labels(direction: str) -> dict[str, str]:
-    with audio_session() as soundcard:
-        devices = soundcard.all_microphones() if direction == "input" else soundcard.all_speakers()
-        labels = {DEFAULT_DEVICE: "System default"}
-        for device in devices:
-            identifier = device_id(device)
-            labels[identifier] = device.name
-        return labels
+    labels = {DEFAULT_DEVICE: "System default"}
+    for device in list_devices(direction):
+        labels[device.id] = device.name
+    return labels
 
 
-def resolve_device(soundcard, selection, direction: str):
+def resolve_device(selection, direction: str):
     if selection in DEFAULT_ALIASES:
-        device = soundcard.default_microphone() if direction == "input" else soundcard.default_speaker()
-        if device is None:
-            raise RuntimeError(f"No default audio {direction} device available")
-        return device
-    devices = soundcard.all_microphones() if direction == "input" else soundcard.all_speakers()
-    matches = [device for device in devices if device_id(device) == selection]
+        return None
+    matches = [device for device in list_devices(direction) if device.id == selection]
     if len(matches) != 1:
         from .Logger import log
 
-        log('warn', f"Saved audio {direction} device is unavailable; using system default. Select a device again in Settings.")
-        return resolve_device(soundcard, DEFAULT_DEVICE, direction)
-    return matches[0]
+        log(
+            "warn",
+            f"Saved audio {direction} device is unavailable; using system default. Select a device again in Settings.",
+        )
+        return None
+    return matches[0].device_id
 
 
 class PCMInput:
     def __init__(self, selection, samplerate=16000, blocksize=512):
-        self._session = audio_session()
-        self._context = None
-        soundcard = self._session.__enter__()
+        import miniaudio
+
+        self.samplerate = samplerate
+        self.blocksize = blocksize
+        self._condition = threading.Condition()
+        self._buffer = bytearray()
+        self._closed = False
+        self._stopped = False
+        self._device = None
+        self._device_id = resolve_device(selection, "input")
+        self._max_buffer_bytes = max(
+            blocksize * BYTES_PER_SAMPLE * 8,
+            int(samplerate * CAPTURE_MAX_BUFFER_SECONDS) * BYTES_PER_SAMPLE,
+        )
+
+        buffersize_msec = max(10, round(blocksize * 1000 / samplerate))
+        device = _open_managed_device(
+            miniaudio,
+            miniaudio.CaptureDevice,
+            input_format=miniaudio.SampleFormat.SIGNED16,
+            nchannels=1,
+            sample_rate=samplerate,
+            buffersize_msec=buffersize_msec,
+            device_id=self._device_id,
+            backends=_platform_backends(miniaudio),
+            app_name=APP_NAME,
+        )
         try:
-            device = resolve_device(soundcard, selection, "input")
-            channels = max(2, device.channels) if sys.platform == "win32" else device.channels
-            self._context = device.recorder(samplerate=samplerate, channels=channels, blocksize=blocksize)
-            self._recorder = self._context.__enter__()
+            device.stop_callback = self._on_stop
+            callback = self._capture_callback()
+            next(callback)
+            device.start(callback)
+            self._device = device
         except BaseException:
-            self._session.__exit__(*sys.exc_info())
+            _close_device(device)
             raise
 
-    def read(self, frames: int) -> bytes:
-        samples = np.asarray(self._recorder.record(numframes=frames), dtype=np.float32)
-        if samples.ndim == 2:
-            samples = samples.mean(axis=1)
-        samples = np.nan_to_num(samples)
-        return np.clip(np.rint(samples * 32768), -32768, 32767).astype("<i2").tobytes()
+    def _on_stop(self) -> None:
+        with self._condition:
+            self._stopped = True
+            self._condition.notify_all()
 
-    def close(self):
-        context, self._context = self._context, None
-        if context is not None:
-            try:
-                context.__exit__(None, None, None)
-            finally:
-                self._session.__exit__(None, None, None)
+    def _capture_callback(self):
+        while True:
+            chunk = yield
+            if not chunk:
+                continue
+            raw = memoryview(chunk).tobytes()
+            with self._condition:
+                if self._closed:
+                    return
+                self._buffer.extend(raw)
+                if len(self._buffer) > self._max_buffer_bytes:
+                    excess = len(self._buffer) - self._max_buffer_bytes
+                    excess += excess % BYTES_PER_SAMPLE
+                    del self._buffer[:excess]
+                self._condition.notify_all()
+
+    def read(self, frames: int) -> bytes:
+        needed = frames * BYTES_PER_SAMPLE
+        if needed <= 0:
+            return b""
+        with self._condition:
+            while len(self._buffer) < needed:
+                if self._closed or self._stopped:
+                    return b""
+                device = self._device
+                if device is not None and not getattr(device, "running", True):
+                    self._stopped = True
+                    return b""
+                self._condition.wait(timeout=WAIT_POLL_SECONDS)
+            chunk = bytes(self._buffer[:needed])
+            del self._buffer[:needed]
+            return chunk
+
+    def close(self) -> None:
+        with self._condition:
+            self._closed = True
+            self._buffer.clear()
+            self._condition.notify_all()
+        device, self._device = self._device, None
+        if device is not None:
+            _close_device(device)
 
 
 class PCMOutput:
@@ -113,77 +286,145 @@ class PCMOutput:
         self.interrupted = interrupted
         self.samplerate = samplerate
         self.blocksize = blocksize
-        self._context = None
+        self._condition = threading.Condition()
+        self._buffer = bytearray()
+        self._device = None
+        self._device_id = None
+        self._finishing = False
+        self._drained = False
+        self._stopped = False
+        self._closed = False
+        self._drain_frames_remaining = 0
+        self._max_buffer_bytes = max(
+            blocksize * BYTES_PER_SAMPLE * 4,
+            int(samplerate * PLAYBACK_MAX_BUFFER_SECONDS) * BYTES_PER_SAMPLE,
+        )
 
-    def _open(self):
-        self._session = audio_session()
-        soundcard = self._session.__enter__()
+    def _open(self) -> None:
+        import miniaudio
+
+        with self._condition:
+            self._buffer.clear()
+            self._finishing = False
+            self._drained = False
+            self._stopped = False
+            self._closed = False
+            self._drain_frames_remaining = 0
+
+        self._device_id = resolve_device(self.selection, "output")
+        buffersize_msec = max(10, round(self.blocksize * 1000 / self.samplerate))
+        device = _open_managed_device(
+            miniaudio,
+            miniaudio.PlaybackDevice,
+            output_format=miniaudio.SampleFormat.SIGNED16,
+            nchannels=1,
+            sample_rate=self.samplerate,
+            buffersize_msec=buffersize_msec,
+            device_id=self._device_id,
+            backends=_platform_backends(miniaudio),
+            app_name=APP_NAME,
+        )
         try:
-            device = resolve_device(soundcard, self.selection, "output")
-            context = device.player(samplerate=self.samplerate, channels=device.channels, blocksize=self.blocksize)
-            self._player = context.__enter__()
-            self._context = context
-            self._writer = self._write_wasapi if sys.platform == "win32" else self._player.play
-            self._writer_parameters = signature(self._writer).parameters
-            self._deadline = monotonic()
+            device.stop_callback = self._on_stop
+            callback = self._playback_callback()
+            next(callback)
+            device.start(callback)
+            self._device = device
         except BaseException:
-            self._session.__exit__(*sys.exc_info())
+            _close_device(device)
             raise
 
-    def write(self, pcm: bytes):
+    def _on_stop(self) -> None:
+        with self._condition:
+            self._stopped = True
+            self._condition.notify_all()
+
+    def _playback_callback(self):
+        framecount = yield b""
+        while True:
+            requested_frames = max(0, int(framecount))
+            requested_bytes = requested_frames * BYTES_PER_SAMPLE
+            with self._condition:
+                if self._closed or self.interrupted():
+                    self._buffer.clear()
+                    self._drained = True
+                    self._condition.notify_all()
+                    return
+                available = len(self._buffer) - (len(self._buffer) % BYTES_PER_SAMPLE)
+                if available > 0:
+                    take = min(requested_bytes, available)
+                    payload = bytes(self._buffer[:take])
+                    del self._buffer[:take]
+                    self._condition.notify_all()
+                elif self._finishing:
+                    self._drain_frames_remaining -= requested_frames
+                    if self._drain_frames_remaining <= 0:
+                        self._drained = True
+                        self._condition.notify_all()
+                        return
+                    payload = b""
+                else:
+                    payload = b""
+            framecount = yield payload
+
+    def write(self, pcm: bytes) -> None:
         if not pcm or self.interrupted():
             return
-        if self._context is None:
+        if self._device is None:
             self._open()
-        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-        for offset in range(0, len(samples), self.blocksize):
+        view = memoryview(pcm)
+        offset = 0
+        chunk_limit = self.blocksize * BYTES_PER_SAMPLE
+        while offset < len(view):
             if self.interrupted():
-                break
-            block = samples[offset:offset + self.blocksize]
-            self._deadline = max(self._deadline, monotonic()) + len(block) / self.samplerate
-            self._play(block, wait=False)
-            self._wait_until(self._deadline - self.blocksize / self.samplerate)
+                with self._condition:
+                    self._buffer.clear()
+                    self._condition.notify_all()
+                return
+            with self._condition:
+                while len(self._buffer) >= self._max_buffer_bytes:
+                    if self.interrupted() or self._closed:
+                        self._buffer.clear()
+                        self._condition.notify_all()
+                        return
+                    if self._stopped or (self._device is not None and not getattr(self._device, "running", True)):
+                        raise RuntimeError("Audio output device stopped unexpectedly")
+                    self._condition.wait(timeout=WAIT_POLL_SECONDS)
+                if self._stopped or (self._device is not None and not getattr(self._device, "running", True)):
+                    raise RuntimeError("Audio output device stopped unexpectedly")
+                space = self._max_buffer_bytes - len(self._buffer)
+                take = min(chunk_limit, space, len(view) - offset)
+                self._buffer.extend(view[offset:offset + take])
+                offset += take
+                self._condition.notify_all()
 
-    def _play(self, samples, *, wait):
-        options = {"wait": wait}
-        self._writer(samples, **{name: value for name, value in options.items() if name in self._writer_parameters})
+    def finish(self) -> None:
+        if self._device is None:
+            return
+        try:
+            if not self.interrupted():
+                with self._condition:
+                    self._finishing = True
+                    self._drain_frames_remaining = max(
+                        self.blocksize,
+                        int(self.samplerate * PLAYBACK_DRAIN_SECONDS),
+                    )
+                    self._condition.notify_all()
+                    while not self._drained and not self._closed and not self._stopped:
+                        if self.interrupted():
+                            self._buffer.clear()
+                            break
+                        if self._device is not None and not getattr(self._device, "running", True):
+                            break
+                        self._condition.wait(timeout=WAIT_POLL_SECONDS)
+        finally:
+            self.close()
 
-    def _write_wasapi(self, samples):
-        """Work around SoundCard 0.4.6 releasing more frames than it copies."""
-        from soundcard.mediafoundation import _ffi
-
-        data = np.repeat(samples[:, None], len(self._player.channelmap), axis=1)
-        while len(data) and not self.interrupted():
-            frames = min(len(data), self._player._render_available_frames())
-            if frames == 0:
-                sleep(0.001)
-                continue
-            payload = data[:frames].tobytes()
-            buffer = self._player._render_buffer(frames)
-            _ffi.memmove(buffer[0], payload, len(payload))
-            self._player._render_release(frames)
-            data = data[frames:]
-
-    def _wait_until(self, deadline):
-        while not self.interrupted():
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                break
-            sleep(min(remaining, 0.01))
-
-    def finish(self):
-        if self._context is not None:
-            try:
-                if not self.interrupted():
-                    self.write(bytes(int(self.samplerate * 0.1) * 2))
-                    self._wait_until(max(self._deadline, monotonic()) + 0.1)
-            finally:
-                self.close()
-
-    def close(self):
-        context, self._context = self._context, None
-        if context is not None:
-            try:
-                context.__exit__(None, None, None)
-            finally:
-                self._session.__exit__(None, None, None)
+    def close(self) -> None:
+        with self._condition:
+            self._closed = True
+            self._buffer.clear()
+            self._condition.notify_all()
+        device, self._device = self._device, None
+        if device is not None:
+            _close_device(device)
