@@ -1168,6 +1168,7 @@ known_ships = [
     "Caspian Explorer",
     "Cobra MkIII",
     "Cobra MkIV",
+    "Copperhead",
     "Corsair",
     "Diamondback Explorer",
     "Diamondback Scout",

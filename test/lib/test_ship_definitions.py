@@ -31,3 +31,15 @@ def test_anaconda_mkii_is_known_ship_name():
     from lib.actions.data import known_ships
 
     assert "Anaconda Mk II" in known_ships
+
+
+def test_copperhead_has_medium_pad_size():
+    ship_sizes = json.loads((ROOT / "src" / "assets" / "ship_sizes.json").read_text())
+
+    assert ship_sizes["mediumsmuggler01"] == "M"
+
+
+def test_copperhead_is_known_ship_name():
+    from lib.actions.data import known_ships
+
+    assert "Copperhead" in known_ships
