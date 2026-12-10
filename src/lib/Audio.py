@@ -417,6 +417,8 @@ class PCMOutput:
                         if self._device is not None and not getattr(self._device, "running", True):
                             break
                         self._condition.wait(timeout=WAIT_POLL_SECONDS)
+                    if self._buffer and not self._drained and not self._closed and not self.interrupted():
+                        raise RuntimeError("Audio output device stopped unexpectedly")
         finally:
             self.close()
 
