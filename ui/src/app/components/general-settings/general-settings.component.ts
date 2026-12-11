@@ -48,7 +48,7 @@ export type GeneralSettingsTarget =
     | "overlay"
     | "actions";
 type AvatarPreviewStateClass = "listening" | "thinking" | "speaking" | "acting";
-type PreflightChecklistItem = "commander" | "input" | "output" | "overlay" | "actions" | "covas";
+type PreflightChecklistItem = "commander" | "input" | "output" | "overlay" | "actions" | "covas" | "update";
 
 @Component({
     selector: "app-general-settings",
@@ -114,6 +114,7 @@ export class GeneralSettingsComponent implements OnDestroy {
     assigningPTTIndex: number | null = null;
     isRefreshingAudioDevices = false;
     activePreflightItem: PreflightChecklistItem = "commander";
+    readonly availableUpdate$ = this.tauriService.availableUpdate$;
 
     constructor(
         private configService: ConfigService,
@@ -129,6 +130,9 @@ export class GeneralSettingsComponent implements OnDestroy {
             (config) => {
                 this.config = config;
                 this.assigningPTTIndex = null;
+                if (config?.cn_autostart && this.activePreflightItem === "update") {
+                    this.activePreflightItem = "commander";
+                }
             },
         );
         this.systemSubscription = this.configService.system$.subscribe(
