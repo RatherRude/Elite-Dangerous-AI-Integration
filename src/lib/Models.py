@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import Any, List, Optional, Iterable
+from typing import Any, List, Literal, Optional, Iterable
 import io
 import base64
 import json
@@ -664,6 +664,9 @@ class OpenAIEmbeddingModel(EmbeddingModel):
         self.extra_headers = extra_headers or {}
         self.extra_body = extra_body or {}
 
+    def _prepare_request_params(self, params: dict[str, Any]) -> dict[str, Any]:
+        return params
+
     def create_embedding(self, input_text: str) -> tuple[str, List[float]]:
         params: dict[str, Any] = {
             "model": self.model_name,
@@ -673,7 +676,7 @@ class OpenAIEmbeddingModel(EmbeddingModel):
         if self.extra_headers:
             params["extra_headers"] = self.extra_headers
             
-        response = self.client.embeddings.create(**params)
+        response = self.client.embeddings.create(**self._prepare_request_params(params))
         return (response.model, response.data[0].embedding)
 
 class STTModel(ABC):
@@ -717,9 +720,14 @@ class StreamingSTTModel(STTModel):
 
 
 class OpenAISTTModel(STTModel):
-    def __init__(self, base_url: str, api_key: str, model_name: str, language: Optional[str] = None, prompt: Optional[str] = None, provider_name: str | None = None):
+    def __init__(
+        self, base_url: str, api_key: str, model_name: str, language: Optional[str] = None,
+        prompt: Optional[str] = None, provider_name: str | None = None, *,
+        audio_format: Literal["ogg", "wav"] = "ogg",
+    ):
         super().__init__(model_name, provider_name=provider_name)
         self.client = OpenAI(base_url=base_url, api_key=api_key)
+        self.audio_format = audio_format
         self.language = language
         self.prompt = prompt
 
@@ -727,22 +735,20 @@ class OpenAISTTModel(STTModel):
         return params
 
     def transcribe(self, audio: sr.AudioData) -> str:
-        audio_raw = audio.get_raw_data(convert_rate=16000, convert_width=2)
-        # Convert raw PCM data to numpy array
-        audio_np = np.frombuffer(audio_raw, dtype=np.int16).astype(np.float32) / 32768.0
-        
-        # Create a BytesIO buffer for the Ogg file
-        audio_ogg = io.BytesIO()
-        
-        # Write as Ogg Vorbis
-        sf.write(audio_ogg, audio_np, 16000, format='OGG', subtype='VORBIS')
-        audio_ogg.seek(0)
-        audio_ogg.name = "audio.ogg"  # OpenAI needs a filename
-        
+        if self.audio_format == "wav":
+            audio_file = io.BytesIO(audio.get_wav_data(convert_rate=16000, convert_width=2))
+        else:
+            audio_raw = audio.get_raw_data(convert_rate=16000, convert_width=2)
+            audio_np = np.frombuffer(audio_raw, dtype=np.int16).astype(np.float32) / 32768.0
+            audio_file = io.BytesIO()
+            sf.write(audio_file, audio_np, 16000, format='OGG', subtype='VORBIS')
+            audio_file.seek(0)
+        audio_file.name = f"audio.{self.audio_format}"
+
         try:
             kwargs: dict[str, Any] = {
                 "model": self.model_name,
-                "file": audio_ogg,
+                "file": audio_file,
                 "language": self.language if self.language else None,
             }
             if self.prompt:
@@ -850,11 +856,14 @@ class TTSModel(ABC):
         return self.synthesize(text, str(settings.get("voice") or ""))
 
 class OpenAITTSModel(TTSModel):
-    def __init__(self, base_url: str, api_key: str, model_name: str, speed: float = 1.0, voice_instructions: str | None = None, provider_name: str | None = None):
+    def __init__(self, base_url: str, api_key: str, model_name: str, speed: float | None = 1.0, voice_instructions: str | None = None, provider_name: str | None = None):
         super().__init__(model_name, provider_name=provider_name)
         self.client = OpenAI(base_url=base_url, api_key=api_key)
         self.speed = speed
         self.voice_instructions = voice_instructions
+
+    def _prepare_request_params(self, params: dict[str, Any]) -> dict[str, Any]:
+        return params
 
     def synthesize(self, text: str, voice: str) -> Iterable[bytes]:
         try:
@@ -863,12 +872,13 @@ class OpenAITTSModel(TTSModel):
                 "voice": voice, # pyright: ignore[reportArgumentType]
                 "input": text,
                 "response_format": "pcm",
-                "speed": self.speed
             }
+            if self.speed is not None:
+                kwargs["speed"] = self.speed
             if self.voice_instructions and self.model_name == "gpt-4o-mini-tts":
                 kwargs["instructions"] = self.voice_instructions
             
-            with self.client.audio.speech.with_streaming_response.create(**kwargs) as response:
+            with self.client.audio.speech.with_streaming_response.create(**self._prepare_request_params(kwargs)) as response:
                 for chunk in response.iter_bytes(1024):
                     yield chunk
         except APIStatusError as e:

@@ -25,14 +25,14 @@ The cloud service https://openrouter.ai provides a free tier that can be used to
 - Tool use is unreliable and may crash the integration, [see why here](llmInternals.md).
 - The free tier has significant rate-limiting
 - The available models are not as powerful as the ones available on OpenAI, they may hallucinate more and be less coherent
-- Does not support STT or TTS, so you need to mix and match with other services
+- Speech models can incur charges. Select local STT and TTS providers for a free voice setup.
 
 To use OpenRouter.ai, you need to sign up for an account and create an API key.
-Once you have an account and an API key, you can check the website for the available models in the `:free` tier. At the time of writing we recommend using `meta-llama/llama-3.3-70b-instruct:free`.
+Once you have an account and an API key, you can check the website for the available models in the `:free` tier. Each OpenRouter task has its own model dropdown. Choose **Other** to enter an exact OpenRouter model ID.
 
 ```
 LLM Provider: OpenRouter
-Model: meta-llama/llama-3.3-70b-instruct:free
+Model: openrouter/free
 OpenRouter API Key: <your API key>
 Enable Tool Use: Disable unless the selected model supports tools reliably
 ```

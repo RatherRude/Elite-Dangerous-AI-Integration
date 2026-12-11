@@ -22,6 +22,7 @@
         } @else {
         <app-settings-field
             [field]="field"
+            [pluginGuid]="pluginGuid"
             [value]="getFieldValue(field)"
             [buttonEnabled]="onButtonClick !== undefined"
             (valueChange)="onFieldChange(field, $event)"

@@ -156,3 +156,45 @@ class ToolToggleOpenAILLMModel(OpenAILLMModel):
             tools if self.tools_enabled else None,
             tool_choice if self.tools_enabled else None,
         )
+
+
+def search_options(options: list[dict[str, Any]], query: str, limit: int) -> list[dict[str, Any]]:
+    """Rank exact, prefix, substring, and fuzzy word matches without external I/O."""
+    from difflib import SequenceMatcher
+    import re
+
+    query = query.casefold().strip()
+    if not query:
+        return options[:limit]
+    ranked = []
+    for index, option in enumerate(options):
+        value = str(option['value']).casefold()
+        label = option['label'].casefold()
+        text = f'{value} {label}'
+        if query == value:
+            score = (0, 0)
+        elif value.startswith(query):
+            score = (1, len(value))
+        elif query in text:
+            score = (2, text.index(query))
+        else:
+            words = re.findall(r'\w+', text)
+            tokens = query.split()
+            similarities = [max((1.0 if token in word else SequenceMatcher(None, token, word).ratio()
+                                 for word in words), default=0.0) for token in tokens]
+            # Abbreviations also match characters in order, e.g. "gpt4m".
+            compact = ''.join(re.findall(r'\w+', value))
+            position = 0
+            for character in ''.join(re.findall(r'\w+', query)):
+                position = compact.find(character, position)
+                if position < 0:
+                    break
+                position += 1
+            if similarities and min(similarities) >= 0.65:
+                score = (3, -sum(similarities))
+            elif position > 0:
+                score = (4, len(compact))
+            else:
+                continue
+        ranked.append((score, index, option))
+    return [option for _, _, option in sorted(ranked, key=lambda item: (item[0], item[1]))[:limit]]

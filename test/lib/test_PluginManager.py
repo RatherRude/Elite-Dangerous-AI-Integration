@@ -404,3 +404,101 @@ def test_unchanged_elevenlabs_plugin_loads_creates_and_executes_tts() -> None:
             "use_speaker_boost": True,
         },
     )
+
+
+
+def test_settings_hook_receives_selected_providers_and_refreshes_ui(monkeypatch) -> None:
+    import lib.PluginManager as module
+
+    guid = 'configured'
+    config: Any = {'llm_provider': f'plugin:{guid}:llm', 'plugin_settings': {guid: {'model': 'first'}}}
+    manager = PluginManager(config)
+    plugin = MetadataFreeProviderPlugin(PluginManifest(json.dumps({'guid': guid, 'name': 'Configured'})))
+    manager.plugin_list[guid] = manager._initialize_plugin_settings(plugin)
+    calls = []
+    emitted = []
+
+    def changed():
+        calls.append((deepcopy(plugin.active_model_providers), deepcopy(plugin.settings)))
+        plugin.model_providers[0]['label'] = plugin.settings.get('model', 'default')
+
+    plugin.on_settings_changed = changed
+    plugin.create_model = MagicMock(side_effect=AssertionError('Configuration must not create models'))
+    monkeypatch.setattr(module, 'emit_message', lambda kind, **kwargs: emitted.append((kind, deepcopy(kwargs))))
+    manager.register_settings()
+    assert calls == [({'llm': 'llm'}, {'model': 'first'})]
+    assert manager.get_plugin_provider(guid, 'llm')['label'] == 'first'
+
+    config['agent_llm_provider'] = config['llm_provider']
+    config['tts_provider'] = f'plugin:{guid}:tts'
+    config['plugin_settings'][guid]['model'] = 'second'
+    manager.on_settings_changed(config)
+    assert calls[-1] == ({'llm': 'llm', 'agent_llm': 'llm', 'tts': 'tts'}, {'model': 'second'})
+    assert emitted[-1][0] == 'plugin_model_providers'
+    assert emitted[-1][1]['providers'][0]['label'] == 'second'
+
+    # Unrelated changes still notify the plugin; it controls discovery caching.
+    config['commander_name'] = 'Changed'
+    manager.on_settings_changed(config)
+    assert len(calls) == 3
+    for slot in ('llm', 'agent_llm', 'tts'):
+        config[f'{slot}_provider'] = 'none'
+    manager.on_settings_changed(config)
+    assert calls[-1][0] == {}
+    plugin.create_model.assert_not_called()
+
+
+def test_settings_hook_ignores_invalid_selections_and_isolates_errors(monkeypatch) -> None:
+    import lib.PluginManager as module
+
+    guid = 'configured'
+    config: Any = {'plugin_settings': {}, 'tts_provider': f'plugin:{guid}:llm',
+                   'llm_provider': f'plugin:{guid}:restricted', 'stt_provider': 'plugin:missing:stt'}
+    manager = PluginManager(config)
+    plugin = MetadataFreeProviderPlugin(PluginManifest(json.dumps({'guid': guid, 'name': 'Configured'})))
+    plugin.model_providers.append({'id': 'restricted', 'kind': 'llm', 'label': 'Restricted',
+                                   'slots': ['agent_llm'], 'settings_config': []})
+    plugin.on_settings_changed = MagicMock(side_effect=RuntimeError('offline'))
+    other = MetadataFreeProviderPlugin(PluginManifest(json.dumps({'guid': 'other', 'name': 'Other'})))
+    other.on_settings_changed = MagicMock()
+    manager.plugin_list = {guid: plugin, 'other': other}
+    monkeypatch.setattr(module, 'emit_message', lambda *args, **kwargs: None)
+    manager.register_settings()
+    assert plugin.active_model_providers == {}
+    other.on_settings_changed.assert_called_once_with()
+    config['stt_provider'] = f'plugin:{guid}:stt'
+    manager.on_settings_changed(config)
+    assert plugin.active_model_providers == {'stt': 'stt'}
+    assert other.active_model_providers == {}
+    assert other.on_settings_changed.call_count == 2
+
+
+def test_search_callback_is_registered_bounded_and_errors_are_correlated(monkeypatch):
+    import lib.PluginManager as module
+    guid = 'searchable'
+    plugin = MetadataFreeProviderPlugin(PluginManifest(json.dumps({'guid': guid, 'name': 'Searchable'})))
+    plugin.model_providers[0]['settings_config'] = [{'key': 'models', 'label': 'Models', 'fields': [{
+        'key': 'model', 'type': 'search_select', 'search_callback': 'models', 'result_limit': 2,
+        'default_value': '', 'multi_select': False,
+    }]}]
+    plugin.search_settings_options = MagicMock(return_value=[
+        {'value': 'a', 'label': 'First'}, {'value': 'a', 'label': 'Duplicate'},
+        {'value': {}, 'label': 'Invalid'}, {'value': 'b', 'label': 'Second'}, {'value': 'c', 'label': 'Third'},
+    ])
+    manager = PluginManager({'plugin_settings': {}})
+    manager.plugin_list[guid] = plugin
+    emitted = []
+    monkeypatch.setattr(module, 'emit_message', lambda kind, **kwargs: emitted.append((kind, kwargs)))
+    request = {'request_id': 'request', 'plugin_guid': guid, 'callback': 'models', 'query': 'gpt'}
+    manager.search_settings_options(request)
+    plugin.search_settings_options.assert_called_once_with('models', 'gpt', 2)
+    assert [o['value'] for o in emitted[-1][1]['options']] == ['a', 'b']
+    assert emitted[-1][1]['request_id'] == 'request'
+    assert emitted[-1][1]['error'] is None
+    for invalid in ({'callback': 'unregistered'}, {'plugin_guid': 'other'}, {'query': 'x' * 257}):
+        manager.search_settings_options({**request, **invalid})
+        assert emitted[-1][1]['options'] == [] and emitted[-1][1]['error']
+    assert plugin.search_settings_options.call_count == 1
+    plugin.search_settings_options.side_effect = RuntimeError('private exception')
+    manager.search_settings_options(request)
+    assert emitted[-1][1]['error'] == 'Unable to search options.'

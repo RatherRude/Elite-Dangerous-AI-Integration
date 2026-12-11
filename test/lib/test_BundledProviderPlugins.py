@@ -47,7 +47,7 @@ from plugins.GoogleAIStudioPlugin import (
 from plugins.MistralPlugin import MISTRAL_API_URL, MISTRAL_PLUGIN_GUID, MistralPlugin
 from plugins.OpenAICompatiblePlugin import OPENAI_COMPATIBLE_PLUGIN_GUID, OpenAICompatiblePlugin
 from plugins.OpenAIPlugin import OPENAI_API_URL, OPENAI_MODELS, OPENAI_PLUGIN_GUID, OpenAIPlugin
-from plugins.OpenRouterPlugin import OPENROUTER_API_URL, OPENROUTER_PLUGIN_GUID, OpenRouterPlugin
+from plugins.OpenRouterPlugin import OPENROUTER_API_URL, OPENROUTER_PLUGIN_GUID, MODEL_PICKS, OpenRouterPlugin
 from plugins.ProviderPluginHelpers import ToolToggleOpenAILLMModel, api_key
 
 
@@ -182,7 +182,7 @@ def test_google_provider_definitions_and_models() -> None:
     assert isinstance(plugin.create_model("embedding", {}), OpenAIEmbeddingModel)
 
     detection = plugin.model_providers[0]["api_key_detection"]["provider_selections"]
-    assert detection["tts_provider"] == f"plugin:{EDGE_TTS_PLUGIN_GUID}:tts"
+    assert "tts_provider" not in detection
 
 
 @pytest.mark.parametrize("plugin_type,guid,cases", [
@@ -282,15 +282,84 @@ def test_google_tts_streams_pcm_and_voice_settings() -> None:
 
 def test_openrouter_slots_and_models_are_independent() -> None:
     plugin = OpenRouterPlugin(manifest(OPENROUTER_PLUGIN_GUID, "OpenRouter"))
+    settings = {}
     providers = {provider["id"]: provider for provider in plugin.model_providers or []}
-    assert providers["llm"]["slots"] == ["llm"]
-    assert providers["agent-llm"]["slots"] == ["agent_llm"]
-    settings = {"llm_model": "main", "agent_llm_model": "agent"}
-    main = plugin.create_model("llm", settings)
-    agent = plugin.create_model("agent-llm", settings)
-    assert isinstance(main, OpenAILLMModel)
-    assert main.model_name == "main"
-    assert agent.model_name == "agent"
+    for provider_id, slot, prefix, model_type in [
+        ("llm", "llm", "llm", OpenAILLMModel),
+        ("agent-llm", "agent_llm", "agent_llm", OpenAILLMModel),
+        ("vlm", "vision", "vlm", OpenAILLMModel),
+        ("stt", "stt", "stt", OpenAISTTModel),
+        ("tts", "tts", "tts", OpenAITTSModel),
+        ("embedding", "embedding", "embedding", OpenAIEmbeddingModel),
+    ]:
+        provider = providers[provider_id]
+        assert provider["slots"] == [slot]
+        field = next(field for field in settings_fields(provider["settings_config"][0]["fields"]) if field["key"] == f"{prefix}_model")
+        assert field["type"] == "search_select" and field["allow_custom"]
+        results = plugin.search_settings_options(field["search_callback"], "", 10)
+        assert len(results) <= 10
+        if provider_id == 'tts':
+            with pytest.raises(ValueError, match='full model ID'):
+                plugin.create_model(provider_id, settings)
+        else:
+            assert plugin.create_model(provider_id, settings).model_name == MODEL_PICKS[prefix][0]
+        if field['default_value']:
+            assert plugin.search_settings_options(field["search_callback"], field["default_value"], 1)[0]["value"] == field["default_value"]
+        for name in [f"custom/{prefix}:exact", f"another/{prefix}"]:
+            settings[field["key"]] = name
+            model = plugin.create_model(provider_id, settings)
+            assert isinstance(model, model_type)
+            assert model.model_name == name
+
+
+def test_openrouter_memory_embedding_request() -> None:
+    plugin = OpenRouterPlugin(manifest(OPENROUTER_PLUGIN_GUID, "OpenRouter"))
+    model = plugin.create_model("embedding", {"api_key": "test-key", "embedding_model": "custom/embed"})
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == OPENROUTER_API_URL + "embeddings"
+        assert request.headers["authorization"] == "Bearer test-key"
+        assert json.loads(request.content) == {
+            "model": "custom/embed", "input": "Docking request", "encoding_format": "float",
+        }
+        return httpx.Response(200, json={
+            "object": "list", "model": "custom/embed",
+            "data": [{"object": "embedding", "index": 0, "embedding": [0.25, 0.75]}],
+            "usage": {"prompt_tokens": 2, "total_tokens": 2},
+        })
+
+    model.client = OpenAI(base_url=model.client.base_url, api_key=model.client.api_key,
+                          http_client=httpx.Client(transport=httpx.MockTransport(handle)))
+    assert model.create_embedding("Docking request") == ("custom/embed", [0.25, 0.75])
+
+
+def test_openrouter_speech_endpoints() -> None:
+    plugin = OpenRouterPlugin(manifest(OPENROUTER_PLUGIN_GUID, "OpenRouter"))
+    settings = {"api_key": "test-key", "stt_language": "en", "stt_preset": "custom", "stt_model": "test/transcribe", "tts_model": "test/speech"}
+    stt = plugin.create_model("stt", settings)
+    tts = plugin.create_model("tts", settings)
+    pcm = bytes(1024)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer test-key"
+        if request.url.path == "/api/v1/audio/transcriptions":
+            assert b'filename="audio.wav"' in request.content and b"RIFF" in request.content
+            assert stt.model_name.encode() in request.content
+            assert b'name="language"\r\n\r\nen' in request.content
+            return httpx.Response(200, json={"text": "Docking request granted."})
+        assert request.url.path == "/api/v1/audio/speech"
+        assert json.loads(request.content) == {
+            "model": tts.model_name, "voice": "Kore", "response_format": "pcm", "input": "Docking.",
+        }
+        return httpx.Response(200, content=pcm, headers={"content-type": "audio/pcm"})
+
+    for model in [stt, tts]:
+        model.client = OpenAI(base_url=OPENROUTER_API_URL, api_key=settings["api_key"],
+                              http_client=httpx.Client(transport=httpx.MockTransport(handle)))
+    assert stt.transcribe(sr.AudioData(bytes(3200), 16000, 2)) == "Docking request granted."
+    provider = next(provider for provider in plugin.model_providers if provider["id"] == "tts")
+    voice = resolve_voice_settings(provider["voice_settings_config"], settings, {})
+    assert b"".join(tts.synthesize_with_settings("Docking.", voice)) == pcm
 
 
 def test_openrouter_tool_toggle_suppresses_tools_per_role() -> None:

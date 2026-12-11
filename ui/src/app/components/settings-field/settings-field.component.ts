@@ -7,6 +7,8 @@ import { MatSelectModule } from "@angular/material/select";
 import { MatSlideToggleModule } from "@angular/material/slide-toggle";
 import { MatOptionModule } from "@angular/material/core";
 import { MatButtonModule } from "@angular/material/button";
+import { JsonSettingsFieldComponent } from "../json-settings-field/json-settings-field.component";
+import { PluginSearchSelectComponent } from "../plugin-search-select/plugin-search-select.component";
 import { SettingBase } from "../../services/plugin-settings";
 
 /**
@@ -18,6 +20,8 @@ import { SettingBase } from "../../services/plugin-settings";
     standalone: true,
     imports: [
         CommonModule,
+        PluginSearchSelectComponent,
+        JsonSettingsFieldComponent,
         FormsModule,
         MatFormFieldModule,
         MatInputModule,
@@ -40,6 +44,8 @@ export class SettingsFieldComponent {
      */
     @Input() value: any;
 
+    @Input() pluginGuid = "";
+
     @Input() buttonEnabled: boolean = true;
     
     /**
@@ -54,6 +60,24 @@ export class SettingsFieldComponent {
 
     onButtonClick(): void {
         this.buttonClick.emit();
+    }
+
+    readonly otherOption = Symbol("Other");
+    editingCustomValue = false;
+
+    get customSearchField(): SettingBase {
+        return { ...this.field, type: 'search_select', label: this.field.custom_value_label || 'Exact model ID',
+            search_callback: this.field.custom_search_callback, multi_select: false, allow_custom: true };
+    }
+
+    get showCustomInput(): boolean {
+        return !!this.field.custom_value_label && !this.field.multi_select
+            && (this.editingCustomValue || this.hasUnknownSelectValue());
+    }
+
+    onSelect(value: any): void {
+        this.editingCustomValue = value === this.otherOption;
+        if (!this.editingCustomValue) this.onValueChange(value);
     }
 
     hasUnknownSelectValue(): boolean {

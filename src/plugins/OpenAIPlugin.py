@@ -19,7 +19,6 @@ from plugins.ProviderPluginHelpers import (
     textarea_field,
     text_field,
 )
-from plugins.EdgeTTSPlugin import EDGE_TTS_PLUGIN_GUID
 
 
 OPENAI_PLUGIN_GUID = "7f6f8e98-576f-4d1d-9d87-0f8f7f2f3c61"
@@ -293,7 +292,6 @@ class OpenAIPlugin(PluginBase):
                 "agent_llm_provider": "agent-llm",
                 "vision_provider": "vlm",
                 "stt_provider": "stt",
-                "tts_provider": f"plugin:{EDGE_TTS_PLUGIN_GUID}:tts",
                 "embedding_provider": "embedding",
             },
         }

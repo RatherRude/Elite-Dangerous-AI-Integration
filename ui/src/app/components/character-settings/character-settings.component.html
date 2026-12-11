@@ -220,7 +220,7 @@
                                 <div class="provider-voice-settings">
                                     @if (hasVoiceSettingsConfig) {
                                         @for (grid of selectedVoiceSettingsConfig; track grid.key) {
-                                            <app-settings-grid
+                                            <app-settings-grid [pluginGuid]="selectedTtsProvider?.plugin_guid || ''"
                                                 [grid]="grid"
                                                 [getValue]="createVoiceGetValueFn()"
                                                 [setValue]="createVoiceSetValueFn()"
