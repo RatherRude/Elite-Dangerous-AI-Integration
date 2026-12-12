@@ -68,7 +68,15 @@ describe('Plugin speaker selection', () => {
                 expect(row.previousElementSibling?.textContent).toContain('COVAS');
                 expect(row.nextElementSibling?.textContent).toContain('Tower');
                 expect(row.nextElementSibling?.nextElementSibling?.textContent).toContain('Clear Conversation');
-                const component = fixture.componentInstance;
+                const checkVoiceEffects = async () => {
+                    await fixture.whenStable();
+                    const effects = root.querySelector<HTMLElement>('#character-creation .voice-effects-section')!;
+                    expect(effects.getBoundingClientRect().height).toBeGreaterThan(0);
+                    expect(getComputedStyle(effects).visibility).toBe('visible');
+                    expect(effects.closest('.mat-expansion-panel')?.classList.contains('mat-expanded')).toBeTrue();
+                    expect(effects.querySelectorAll('mat-select')).toHaveSize(6);
+                    expect(effects.querySelectorAll('mat-slide-toggle')).toHaveSize(3);
+                };
                 const provider = { plugin_guid: 'synth', id: 'tts', kind: 'tts', handles_speech_presentation: true };
                 output$.next({ type: 'plugin_model_providers', providers: [provider] });
                 output$.next({ type: 'config', config: { characters, active_character_index: 0, tts_provider: 'plugin:synth:tts' } });
@@ -79,8 +87,8 @@ describe('Plugin speaker selection', () => {
                     await Promise.resolve();
                     expect(open).not.toHaveBeenCalled();
                     expect(root.textContent).toContain('Read EDCoPilot messages aloud');
-                    expect(root.querySelector('#character-creation')).toBeNull();
-                    const input = root.querySelector<HTMLInputElement>('#plugin-character-edit .character-edit-header input')!;
+                    await checkVoiceEffects();
+                    const input = root.querySelector<HTMLInputElement>('#character-creation .character-edit-header input')!;
                     expect(root.querySelector('input[type=color]')).toBeNull();
                     expect(root.textContent).toContain('Voice & processing');
                     expect(root.textContent).toContain('Voice FX');
@@ -89,8 +97,12 @@ describe('Plugin speaker selection', () => {
                     expect(voice.value).toBe('Pilot');
                     voice.value = 'New voice';
                     voice.dispatchEvent(new Event('input'));
-                    await component.applyVoiceEffectPreset('reverb', 'small-room');
-                    await component.setCharacterProperty('tts_environment_srv_effects_var', true);
+                    const presets = await loader.getAllHarnesses(MatSelectHarness.with({ ancestor: '.voice-effects-section' }));
+                    const reverb = presets[4];
+                    await reverb.open();
+                    await reverb.clickOptions({ text: 'Small Room' });
+                    expect(await reverb.getValueText()).toBe('Small Room');
+                    root.querySelectorAll<HTMLButtonElement>('.voice-effects-section mat-slide-toggle button')[1].click();
                     expect(input.value).toBe('EDCoPilot');
                     input.value = 'Tower';
                     input.dispatchEvent(new Event('input'));
@@ -123,7 +135,7 @@ describe('Plugin speaker selection', () => {
                 fixture.detectChanges();
                 root.querySelector<HTMLButtonElement>('.character-buttons button')!.click();
                 fixture.detectChanges();
-                expect(root.querySelector('#character-creation')).toBeTruthy();
+                await checkVoiceEffects();
                 root.querySelector<HTMLButtonElement>('.character-buttons button')!.click();
                 fixture.detectChanges();
                 expect(root.querySelector('#character-creation')).toBeNull();

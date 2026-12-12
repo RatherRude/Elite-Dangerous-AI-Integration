@@ -1,51 +1,6 @@
 <div class="settings-grid">
     @if (config && activeCharacter) {
-        <ng-template #editActions let-editor>
-            <button mat-raised-button color="primary" [disabled]="editor && !editor.canSave"
-                    (click)="editor ? savePluginCharacter(editor) : saveCharacters()" matTooltip="Save all changes made to this character">
-                <mat-icon>save</mat-icon> Save
-            </button>
-            <button mat-raised-button [disabled]="editor?.saving"
-                    (click)="editor ? editingPlugin = null : cancelEditMode()" matTooltip="Discard all unsaved changes and exit edit mode">
-                <mat-icon>cancel</mat-icon> Cancel
-            </button>
-        </ng-template>
-        <ng-template #avatarEditor let-editor>
-            <div class="avatar-edit-section">
-                <div class="avatar-container">
-                    <!-- Avatar Image (Left Side) -->
-                    <div class="avatar-display-container">
-                        <div class="avatar-full-display">
-                            @if (editor) {
-                                <img class="avatar-full-image" [ngClass]="avatarPreviewStateClass"
-                                     [appCharacterAvatar]="editor.draft.avatar || editor.profile.default_avatar"
-                                     [alt]="editor.draft.name || 'Avatar'">
-                            } @else if (avatarPreviewUsesInlineSvg) {
-                                <div class="avatar-preview-svg"
-                                     #avatarPreviewSvg
-                                     [ngClass]="avatarPreviewStateClass"
-                                     [innerHTML]="sanitizedAvatarPreviewSvg"
-                                     [attr.aria-label]="activeCharacter.name + ' avatar'"
-                                     role="img"></div>
-                            } @else {
-                                <img [src]="getAvatarUrl()"
-                                     [alt]="activeCharacter.name + ' avatar'"
-                                     class="avatar-full-image"
-                                     [ngClass]="avatarPreviewStateClass">
-                            }
-                            <button mat-icon-button
-                                    class="avatar-edit-button"
-                                    (click)="openAvatarCatalog()"
-                                    matTooltip="Change avatar">
-                                <mat-icon>edit</mat-icon>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </ng-template>
-
-        <div [class.editing-active]="editMode || editingPlugin">
+        <div [class.editing-active]="editMode">
             <!-- Character Management Section -->
             <div
                 #characterOverview
@@ -80,7 +35,7 @@
                             </mat-select>
                         </mat-form-field>
                     }
-                    @if (!editMode && !editingPlugin) {
+                    @if (!editMode) {
                         <div class="character-display" [class.with-traits]="!isCustomPreset()">
                             <div class="character-avatar-preview">
                                 @if (avatarPreviewUsesInlineSvg) {
@@ -150,12 +105,12 @@
 
                     <div class="character-buttons">
                         <!-- When not in edit mode, show Edit and New buttons -->
-                        @if (!editMode && !editingPlugin) {
+                        @if (!editMode) {
                             <button mat-raised-button color="primary"
                                     [disabled]="selectedCharacterIndex === 0"
                                     [matTooltip]="'Enter edit mode to modify character name, personality traits, and event reactions'"
                                     matTooltipPosition="above"
-                                    (click)="toggleEditMode()">
+                                    (click)="editCharacter()">
                                 <mat-icon>edit</mat-icon> Edit
                             </button>
 
@@ -180,18 +135,22 @@
                                     matTooltipPosition="above">
                                 <mat-icon>delete</mat-icon> Delete
                             </button>
-                        }
-
-                        <!-- When in edit mode, show Save and Cancel buttons -->
-                        @if (editMode || editingPlugin) {
-                            <ng-container *ngTemplateOutlet="editActions; context: { $implicit: editingPlugin }" />
+                        } @else {
+                            <button mat-raised-button color="primary" [disabled]="editingPlugin && !editingPlugin.canSave"
+                                    (click)="saveCharacters()" matTooltip="Save all changes made to this character">
+                                <mat-icon>save</mat-icon> Save
+                            </button>
+                            <button mat-raised-button [disabled]="editingPlugin?.saving"
+                                    (click)="cancelEditMode()" matTooltip="Discard all unsaved changes and exit edit mode">
+                                <mat-icon>cancel</mat-icon> Cancel
+                            </button>
                         }
                     </div>
                 </div>
             </div>
 
             <!-- Character settings - only visible when editing -->
-            <div *ngIf="editMode || editingPlugin" [attr.id]="editingPlugin ? 'plugin-character-edit' : 'character-creation'">
+            <div *ngIf="editMode" id="character-creation">
                 <div class="character-settings">
                     <div class="character-edit-header">
                         <div class="character-edit-header-left-column">
@@ -200,7 +159,7 @@
                                     <mat-label>Character Name</mat-label>
                                     <input matInput [ngModel]="editedCharacter?.name"
                                            [ngModelOptions]="{updateOn: editingPlugin ? 'change' : 'blur'}"
-                                           (ngModelChange)="editingPlugin ? editingPlugin.setField('name', $event) : setCharacterPropertyAndUpdatePrompt('name', $event)">
+                                           (ngModelChange)="setCharacterPropertyAndUpdatePrompt('name', $event)">
                                 </mat-form-field>
                             </div>
                             @if (!editingPlugin) {
@@ -217,13 +176,41 @@
                             }
                         </div>
 
-                        <ng-container *ngTemplateOutlet="avatarEditor; context: { $implicit: editingPlugin }" />
+                        <div class="avatar-edit-section">
+                            <div class="avatar-container">
+                                <!-- Avatar Image (Left Side) -->
+                                <div class="avatar-display-container">
+                                    <div class="avatar-full-display">
+                                        @if (editingPlugin; as editor) {
+                                            <img class="avatar-full-image" [ngClass]="avatarPreviewStateClass"
+                                                 [appCharacterAvatar]="editor.draft.avatar || editor.profile.default_avatar"
+                                                 [alt]="editor.draft.name || 'Avatar'">
+                                        } @else if (avatarPreviewUsesInlineSvg) {
+                                            <div class="avatar-preview-svg"
+                                                 #avatarPreviewSvg
+                                                 [ngClass]="avatarPreviewStateClass"
+                                                 [innerHTML]="sanitizedAvatarPreviewSvg"
+                                                 [attr.aria-label]="activeCharacter.name + ' avatar'"
+                                                 role="img"></div>
+                                        } @else {
+                                            <img [src]="getAvatarUrl()"
+                                                 [alt]="activeCharacter.name + ' avatar'"
+                                                 class="avatar-full-image"
+                                                 [ngClass]="avatarPreviewStateClass">
+                                        }
+                                        <button mat-icon-button
+                                                class="avatar-edit-button"
+                                                (click)="openAvatarCatalog()"
+                                                matTooltip="Change avatar">
+                                            <mat-icon>edit</mat-icon>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
                     </div>
 
-                    <mat-expansion-panel class="character-voice-panel"
-                                         [expanded]="showVoiceSettings"
-                                         (opened)="showVoiceSettings = true"
-                                         (closed)="showVoiceSettings = false">
+                    <mat-expansion-panel class="character-voice-panel" [expanded]="true">
                         <mat-expansion-panel-header>
                             <mat-panel-title>
                                 <mat-icon>record_voice_over</mat-icon>
@@ -596,7 +583,7 @@
             </div>
         </div>
 
-        @if (!editMode && !editingPlugin) {
+        @if (!editMode) {
             @for (profile of pluginCharacters; track profile.plugin_guid + ':' + profile.plugin_character_id) {
                 <section class="character-management-section character-selector" [attr.aria-label]="profile.character.name">
                     <div class="character-display">
@@ -610,7 +597,7 @@
                         </div>
                     </div>
                     <div class="character-buttons">
-                        <button mat-raised-button color="primary" (click)="editPluginCharacter(profile)"
+                        <button mat-raised-button color="primary" (click)="editCharacter(profile)"
                                 [attr.aria-label]="'Edit ' + (profile.character.name || 'character')">
                             <mat-icon>edit</mat-icon> Edit
                         </button>

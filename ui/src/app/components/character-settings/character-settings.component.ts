@@ -117,7 +117,15 @@ interface LowHighPassPresetOption {
 })
 export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     pluginCharacters: PluginCharacter[] = [];
-    editingPlugin: PluginCharacterDraft | null = null;
+    private editor: PluginCharacterDraft | { index: number; original: Character } | null = null;
+
+    get editingPlugin(): PluginCharacterDraft | null {
+        return this.editor instanceof PluginCharacterDraft ? this.editor : null;
+    }
+
+    get editMode(): boolean {
+        return this.editor !== null;
+    }
     private pluginCharactersSubscription: Subscription;
 
     @ViewChild("characterOverview") private characterOverview?: ElementRef<HTMLElement>;
@@ -132,8 +140,6 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     activeCharacter: Character | null = null;
     pluginTTSProviders: ModelProviderDefinition[] = [];
     selectedCharacterIndex: number | null = null;
-    editMode = false;
-    showVoiceSettings = false;
     initializing: boolean = true;
     /** Primary MIME from CharacterService (blob avatars); null when no file or unknown. */
     private avatarMimePrimary: string | null = null;
@@ -145,7 +151,6 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     private readonly avatarPreviewInterval = setInterval(() => this.advanceAvatarPreviewState(), 3000);
     avatarPreviewStateClass: AvatarPreviewStateClass = "listening";
     highlightCharacterOverview = false;
-    private localCharacterCopy: Character | null = null;
     isApplyingChange: boolean = false;
     readonly lowHighPassPresets: LowHighPassPresetOption[] = [
         { id: "off", label: "Off", lowpass: null, highpass: null },
@@ -224,9 +229,10 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     ) {
         this.pluginCharactersSubscription = this.configService.activePluginCharacters$.subscribe(profiles => {
             this.pluginCharacters = profiles;
-            if (!profiles.some(profile => profile.plugin_guid === this.editingPlugin?.profile.plugin_guid
-                && profile.plugin_character_id === this.editingPlugin?.profile.plugin_character_id)) {
-                this.editingPlugin = null;
+            const current = this.editingPlugin?.profile;
+            if (current && !profiles.some(profile => profile.plugin_guid === current.plugin_guid
+                && profile.plugin_character_id === current.plugin_character_id)) {
+                this.editor = null;
             }
         });
         this.configSubscription = this.configService.config$.subscribe(
@@ -477,6 +483,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         propName: T,
         value: Character[T],
     ): Promise<void> {
+        if (this.editingPlugin) return this.setCharacterProperty(propName, value);
         if (!this.activeCharacter) return;
 
         const char = structuredClone(this.activeCharacter);
@@ -1000,17 +1007,6 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     // Character Management Methods
-    editPluginCharacter(profile: PluginCharacter): void {
-        this.editingPlugin = new PluginCharacterDraft(profile);
-        this.showVoiceSettings = false;
-    }
-
-    async savePluginCharacter(editor: PluginCharacterDraft) {
-        if (await editor.save(this.configService) && this.editingPlugin === editor) {
-            this.editingPlugin = null;
-        }
-    }
-
     get editedCharacter(): Partial<Character> | null {
         return this.editingPlugin?.draft ?? this.activeCharacter;
     }
@@ -1047,73 +1043,26 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         }
     }
 
-    toggleEditMode() {
-        if (!this.config) return;
-        if (this.selectedCharacterIndex === null) return;
-
-        // If not in edit mode, enter edit mode
-        if (!this.editMode) {
-            // Store a copy of the current character state before entering edit mode
-            this.localCharacterCopy = JSON.parse(
-                JSON.stringify(
-                    this.config.characters[this.selectedCharacterIndex],
-                ),
-            );
-            this.showVoiceSettings = false;
-            this.editMode = true;
-        } else {
-            // If already in edit mode, exit with confirmation for unsaved changes
-            this.confirmationDialog.openConfirmationDialog({
-                title: "Unsaved Changes",
-                message:
-                    "You have unsaved changes. Do you want to discard them?",
-                confirmButtonText: "Discard Changes",
-                cancelButtonText: "Keep Editing",
-            }).subscribe((result) => {
-                if (result) {
-                    // User chose to discard changes - cancel edit mode
-                    this.cancelEditMode();
-                }
-                // If false, stay in edit mode
-            });
-        }
+    editCharacter(profile?: PluginCharacter): void {
+        if (this.editMode || !this.config || this.selectedCharacterIndex === null) return;
+        const index = this.selectedCharacterIndex;
+        this.editor = profile
+            ? new PluginCharacterDraft(profile)
+            : { index, original: structuredClone(this.config.characters[index]) };
     }
 
-    // Helper method to save characters
-    public saveCharacters() {
-        if (!this.config || !this.config.characters) return;
-        if (this.selectedCharacterIndex === null) return;
-
-        // actually its all saved already, all we need it to clear the local backup
-
-        this.localCharacterCopy = null;
-        this.showVoiceSettings = false;
-        this.editMode = false;
+    async saveCharacters(): Promise<void> {
+        const editor = this.editor;
+        if (editor instanceof PluginCharacterDraft && !await editor.save(this.configService)) return;
+        if (this.editor === editor) this.editor = null;
     }
 
     cancelEditMode(): void {
-        if (!this.config) return;
-        if (this.selectedCharacterIndex===null) return;
-
-        // If we were editing an existing character, restore it from the local copy
-        if (
-            this.localCharacterCopy
-        ) {
-            // Update the backend with the restored character
-            this.characterService.updateCharacter(
-                this.selectedCharacterIndex,
-                JSON.parse(
-                    JSON.stringify(this.localCharacterCopy),
-                )
-            );
+        // Regular character edits are applied live. Plugin edits stay in the draft until Save.
+        if (this.editor && 'original' in this.editor) {
+            this.characterService.updateCharacter(this.editor.index, this.editor.original);
         }
-
-        // Clear the local copy
-        this.localCharacterCopy = null;
-
-        // Always exit edit mode
-        this.showVoiceSettings = false;
-        this.editMode = false;
+        this.editor = null;
     }
 
     // Update addNewCharacter method to properly initialize with the default preset
