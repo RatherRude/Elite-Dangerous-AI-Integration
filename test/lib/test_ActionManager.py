@@ -247,6 +247,7 @@ def test_cache_predictions_and_clearing_are_scoped_to_the_supplied_store() -> No
     second_action = make_tool_call("testAction", {"value": 2})
 
     first_session.suggest_action_for_cache(user_input, first_action, first_tools)
+    assert first_session.has_action_in_cache(user_input, first_action, first_tools) == "suggested"
     first_session.confirm_action_in_cache(user_input, first_action, first_tools)
     assert second_session.predict_action(user_input, second_tools) is None
 

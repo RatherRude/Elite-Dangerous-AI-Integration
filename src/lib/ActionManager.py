@@ -332,6 +332,8 @@ class ActionManager:
         prediction = self.action_cache.get(input_hash)
         if prediction is not None:
             status = prediction.get("status")
+            if status == "pending":
+                return "suggested"
             if status == "confirmed" or status == "suggested":
                 return status
         log("debug", "Cache: No suggested action found in cache")

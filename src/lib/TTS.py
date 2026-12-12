@@ -31,6 +31,7 @@ from .Config import (
     get_default_character_tts_postprocessing,
     map_character_tts_postprocessing,
 )
+from .Logger import bind_usage_recorder
 from .Logger import log, observe, show_chat_message
 from .Logger import AudioUsageStats, LatencyUsageStats, TextUsageStats, log_tts_usage
 from .Models import TTSModel, OpenAITTSModel
@@ -143,7 +144,7 @@ class TTS:
         )
         self._glitch_state = GlitchState(history=deque(maxlen=64))
 
-        thread = threading.Thread(target=self._playback_thread)
+        thread = threading.Thread(target=bind_usage_recorder(self._playback_thread))
         thread.daemon = True
         self._thread = thread
         thread.start()

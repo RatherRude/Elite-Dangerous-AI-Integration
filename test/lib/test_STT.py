@@ -246,7 +246,7 @@ def test_transcribe_passes_model_for_plugin_usage_attribution(stt, monkeypatch):
     import speech_recognition as sr
 
     usage_logger = MagicMock()
-    monkeypatch.setattr('src.lib.STT.log_stt_usage', usage_logger)
+    monkeypatch.setattr(stt, "_log_usage", usage_logger)
     stt.stt_model.plugin_name = "Speech Plugin"
     stt.stt_model.model_name = "transcription-model"
     audio = sr.AudioData(b'\xff\xff' * 16000, 16000, 2)

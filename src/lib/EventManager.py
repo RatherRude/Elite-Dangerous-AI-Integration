@@ -11,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 from .Database import EventStore, KeyValueStore, VectorStore
 from .EDJournal import *
 from .Event import Event, EventClasses, GameEvent, ConversationEvent, MemoryEvent, PluginEvent, StatusEvent, ToolEvent, ToolProcessingEvent, ExternalEvent, ProjectedEvent, QuestEvent
+from .Logger import bind_usage_recorder
 from .Logger import log, show_chat_message
 
 import threading
@@ -149,7 +150,7 @@ class EventManager:
         self._processing_lock = threading.Lock()
         self._timer_interval = 10.0
         self._timer_stop_event = threading.Event()
-        self._timer_thread = threading.Thread(target=self._run_projection_timer, daemon=True)
+        self._timer_thread = threading.Thread(target=bind_usage_recorder(self._run_projection_timer), daemon=True)
         self._timer_thread.start()
 
         min_history_id, max_history_id = self.load_history()

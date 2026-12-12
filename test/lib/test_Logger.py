@@ -402,3 +402,38 @@ def test_get_reasoning_tokens_falls_back_to_response_usage_totals() -> None:
     )
 
     assert _get_reasoning_tokens(usage) == 106
+
+
+def test_usage_worker_binding_survives_thread_handoff(tmp_path):
+    from threading import Thread
+    from src.lib.DatabaseWorker import DatabaseWorker
+    from src.lib.Logger import bind_usage_recorder
+
+    worker = DatabaseWorker(str(tmp_path / "session.db"))
+    try:
+        store = worker.store(ModelUsageStore)
+        with use_usage_recorder(store.insert):
+            target = bind_usage_recorder(log_llm_usage)
+        thread = Thread(target=target, args=("generate", ModelUsageStats(input_tokens=2), PromptUsageStats()))
+        thread.start()
+        thread.join()
+        assert store.get_history(usage_kind="llm")[1] == 1
+    finally:
+        worker.close()
+
+
+def test_default_recorder_recreates_rolled_back_schema(tmp_path, monkeypatch):
+    from src.lib import Database
+    from src.lib.Logger import _default_usage_recorder
+
+    provider = ConnectionProvider(tmp_path / "rollback.db")
+    monkeypatch.setattr(Database, "ModelUsageStore", lambda: ModelUsageStore(connection_provider=provider))
+    try:
+        with pytest.raises(ValueError):
+            with provider.transaction():
+                _default_usage_recorder()
+                raise ValueError("rollback")
+        _default_usage_recorder()(timestamp="2026-01-01", usage_kind="llm", payload={})
+        assert ModelUsageStore(connection_provider=provider).get_history()[1] == 1
+    finally:
+        provider.close()

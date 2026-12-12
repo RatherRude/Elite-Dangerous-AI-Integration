@@ -440,7 +440,7 @@ class VectorStore():
         self.vector_table = f'{store_name}_vec_v1'
         self.meta_table = f'{store_name}_vec_meta_v1'
         self.keyword_table = f'{store_name}_vec_keywords_v1'
-        self.initialized = False
+        self._schema_version: int | None = None
         self.keywords_enabled = False
     
     @staticmethod
@@ -487,8 +487,15 @@ class VectorStore():
                         return None
         return None
     
+    def _current_schema_version(self) -> int:
+        return self.connection_provider.get_connection().execute("PRAGMA schema_version").fetchone()[0]
+
+    @property
+    def initialized(self) -> bool:
+        # SQLite rolls the schema cookie back together with transactional DDL.
+        return self._schema_version is not None and self._schema_version == self._current_schema_version()
+
     def initialize(self, model_name: str, embedding_dim: int) -> None:
-        caller_owns_transaction = self.connection_provider.get_connection().in_transaction
         with self.connection_provider.write() as conn:
             current_dim = self.get_current_embedding_dim()
             cursor = conn.cursor()
@@ -576,8 +583,7 @@ class VectorStore():
             ''', (str(embedding_dim),))
         
         self.keywords_enabled = keywords_enabled
-        # A caller-owned transaction may still roll back the schema changes.
-        self.initialized = not caller_owns_transaction
+        self._schema_version = self._current_schema_version()
 
 
     def store(self, model_name: str, content: str, embedding: list[float], metadata: Mapping[str, object]) -> None:
@@ -634,7 +640,6 @@ class VectorStore():
         """
         if not self.initialized:
             self.initialize(model_name, len(query_embedding))
-            return []
         conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         # Convert query embedding to JSON for the match query
@@ -789,7 +794,7 @@ class VectorStore():
 
     def delete(self, id: str) -> None:
         """Delete an embedding by id"""
-        if not self.initialized:
+        if not self._table_exists(self.vector_table):
             log('error', f"VectorStore '{self.store_name}' not initialized. Call 'initialize' first.")
             return
         with self.connection_provider.write() as conn:

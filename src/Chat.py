@@ -76,7 +76,7 @@ from lib.Event import (
     ToolEvent,
     PluginEvent,
 )
-from lib.Logger import show_chat_message, configure_stdio
+from lib.Logger import show_chat_message, configure_stdio, bind_usage_recorder, use_usage_recorder
 from lib.Projections import registerProjections
 from lib.PromptGenerator import PromptGenerator
 from lib.STT import STT
@@ -1287,20 +1287,21 @@ if __name__ == "__main__":
         startup_phase = "assistant_initialization"
         storage = DatabaseWorker()
         try:
-            chat = Chat(config, plugin_manager, storage=storage)
-            # run chat in a thread
-            stdin_thread = threading.Thread(target=read_stdin, args=(chat,), daemon=True)
-            stdin_thread.start()
+            with use_usage_recorder(storage.store(ModelUsageStore).insert):
+                chat = Chat(config, plugin_manager, storage=storage)
+                # run chat in a thread
+                stdin_thread = threading.Thread(target=bind_usage_recorder(read_stdin), args=(chat,), daemon=True)
+                stdin_thread.start()
 
-            if sys.platform.startswith(("linux", "darwin")):
-                zombie_check_thread = threading.Thread(
-                    target=check_zombie_status, daemon=True
-                )
-                zombie_check_thread.start()
+                if sys.platform.startswith(("linux", "darwin")):
+                    zombie_check_thread = threading.Thread(
+                        target=check_zombie_status, daemon=True
+                    )
+                    zombie_check_thread.start()
 
-            log("debug", "Running chat...")
-            startup_phase = "running"
-            chat.run()
+                log("debug", "Running chat...")
+                startup_phase = "running"
+                chat.run()
         finally:
             storage.close()
     except Exception as e:

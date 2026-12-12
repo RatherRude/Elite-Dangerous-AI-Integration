@@ -9,6 +9,7 @@ from time import time
 
 from pydantic import BaseModel
 from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage
+from .Logger import bind_usage_recorder
 from .Logger import (
     CacheUsageStats,
     PromptUsageStats,
@@ -149,7 +150,7 @@ class Assistant:
             if (len(conversational_messages) > 40 or len(short_term) > 120) and not self.is_summarizing and (time() - last_memory_time) >= 300:
                 log('info', f'Starting summarization of {len(short_term[30:])} events into long-term memory')
                 self.is_summarizing = True
-                Thread(target=self.summarize_memory, args=(short_term[30:],), daemon=True).start()
+                Thread(target=bind_usage_recorder(self.summarize_memory), args=(short_term[30:],), daemon=True).start()
 
         if (isinstance(event, GameEvent) and event.content.get('event') == 'LoadGame'):
             self._load_quests()
@@ -866,7 +867,7 @@ class Assistant:
         if self.is_replying:
             log('debug', 'Cache: Reply already in progress, skipping new reply')
             return
-        thread = Thread(target=self.reply_thread, args=(projected_states,), daemon=True)
+        thread = Thread(target=bind_usage_recorder(self.reply_thread), args=(projected_states,), daemon=True)
         thread.start()
         
     @observe()
