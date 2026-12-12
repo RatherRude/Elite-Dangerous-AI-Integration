@@ -1,3 +1,4 @@
+import ctypes
 import pytest
 from unittest.mock import MagicMock, call
 import os
@@ -203,9 +204,55 @@ def test_azerty_speed_bindings_load_and_send_on_windows(
         user32.MapVirtualKeyExW.assert_any_call(vk, 0, 0x040C)
 
 
+def _mock_windows_loaded_layouts(monkeypatch, locale_id: int, loaded_layouts: list[int], active_layout: int = 0):
+    user32 = MagicMock()
+    kernel32 = MagicMock()
+    kernel32.LocaleNameToLCID.return_value = locale_id
+    user32.GetKeyboardLayout.return_value = active_layout
+
+    def get_keyboard_layout_list(count, buffer):
+        if count == 0 or buffer is None:
+            return len(loaded_layouts)
+        copied = min(count, len(loaded_layouts))
+        for index in range(copied):
+            buffer[index] = loaded_layouts[index]
+        return copied
+
+    user32.GetKeyboardLayoutList.side_effect = get_keyboard_layout_list
+    monkeypatch.setattr(directinput.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(
+        directinput.ctypes, "windll", MagicMock(user32=user32, kernel32=kernel32), raising=False
+    )
+    return user32, kernel32
+
+
+@pytest.fixture
+def native_french_keyboard_layout():
+    """Ensure French AZERTY is loaded for native Windows tests, unloading it if we loaded it."""
+    if os.name != "nt":
+        pytest.skip("Requires native Windows keyboard layout APIs")
+    user32 = directinput._windows_user32()
+    loaded_before = directinput._get_loaded_keyboard_layouts(user32)
+    existing = next((hkl for hkl in loaded_before if (hkl & 0xFFFF) == 0x040C), None)
+    if existing is not None:
+        yield existing
+        return
+
+    user32.LoadKeyboardLayoutW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]
+    user32.LoadKeyboardLayoutW.restype = ctypes.c_void_p
+    user32.UnloadKeyboardLayout.argtypes = [ctypes.c_void_p]
+    user32.UnloadKeyboardLayout.restype = ctypes.c_bool
+    layout = user32.LoadKeyboardLayoutW("0000040c", 0)
+    assert layout and (layout & 0xFFFF) == 0x040C
+    try:
+        yield int(layout)
+    finally:
+        user32.UnloadKeyboardLayout(layout)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Requires native Windows keyboard layout APIs")
 def test_azerty_speed_bindings_resolve_with_native_french_layout(
-    mock_directinput, azerty_speed_bindings, monkeypatch
+    mock_directinput, azerty_speed_bindings, native_french_keyboard_layout, monkeypatch
 ):
     appdata_path, bindings = azerty_speed_bindings
     monkeypatch.setattr("src.lib.EDKeys.load_keyboard_layout", directinput.load_keyboard_layout)
@@ -329,7 +376,7 @@ def test_windows_layout_preserves_explicit_altgr(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Requires native Windows keyboard layout APIs")
-def test_azerty_symbols_resolve_with_native_french_layout():
+def test_azerty_symbols_resolve_with_native_french_layout(native_french_keyboard_layout):
     layout = directinput.load_keyboard_layout("fr-FR")
 
     for key_name, (character, scan_code, shift_state) in AZERTY_SYMBOL_KEYS.items():
@@ -768,21 +815,28 @@ def test_linux_bindings_use_pynput_characters_for_active_layout(
     assert keys.keys["CycleNextTarget"] == {"key": "e", "mods": []}
 
 
-@pytest.mark.parametrize("locale_name, locale_id", [("fr-FR", 0x040C), ("de-DE", 0x0407)])
-def test_load_game_keyboard_layout_without_requesting_activation(monkeypatch, locale_name, locale_id):
-    user32 = MagicMock()
-    kernel32 = MagicMock()
-    kernel32.LocaleNameToLCID.return_value = locale_id
-    user32.LoadKeyboardLayoutW.return_value = (locale_id << 16) | locale_id
-    monkeypatch.setattr(directinput.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(
-        directinput.ctypes, "windll", MagicMock(user32=user32, kernel32=kernel32), raising=False
+@pytest.mark.parametrize(
+    "locale_name, locale_id, loaded_layouts, active_layout, expected_layout",
+    [
+        ("fr-FR", 0x040C, [0x04090409, 0x040C040C], 0x04090409, 0x040C040C),
+        ("de-DE", 0x0407, [0x04070407], 0x04070407, 0x04070407),
+        ("en-AU", 0x0C09, [0x04090C09], 0x04090C09, 0x04090C09),
+        ("fr-FR", 0x040C, [0x040C0409], 0x040C0409, 0x040C0409),
+    ],
+)
+def test_load_game_keyboard_layout_retrieves_already_loaded_layout_without_loading(
+    monkeypatch, locale_name, locale_id, loaded_layouts, active_layout, expected_layout
+):
+    user32, kernel32 = _mock_windows_loaded_layouts(
+        monkeypatch, locale_id, loaded_layouts, active_layout=active_layout
     )
+    warn_log = MagicMock()
+    monkeypatch.setattr(directinput, "log", warn_log)
 
-    assert directinput.load_keyboard_layout(locale_name) == (locale_id << 16) | locale_id
+    assert directinput.load_keyboard_layout(locale_name) == expected_layout
     kernel32.LocaleNameToLCID.assert_called_once_with(locale_name, 0)
-    user32.LoadKeyboardLayoutW.assert_called_once_with(f"{locale_id:08x}", 0)
-    user32.GetKeyboardLayout.assert_not_called()
+    user32.LoadKeyboardLayoutW.assert_not_called()
+    warn_log.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1079,23 +1133,79 @@ def test_any_key_can_modify_a_binding_in_the_game_layout(
     assert all(arguments.args[-1] == 0x040C for arguments in user32.MapVirtualKeyExW.call_args_list)
 
 
-@pytest.mark.parametrize("locale_id, returned_layout", [
-    (0, 0),
-    (0x040C, 0),
-    (0x040C, 0x04090409),
-])
-def test_unavailable_or_wrong_windows_layout_is_rejected(monkeypatch, locale_id, returned_layout):
-    user32 = MagicMock()
-    kernel32 = MagicMock()
-    kernel32.LocaleNameToLCID.return_value = locale_id
-    user32.LoadKeyboardLayoutW.return_value = returned_layout
-    monkeypatch.setattr(directinput, "_windows_user32", lambda: user32)
-    monkeypatch.setattr(directinput.ctypes, "windll", MagicMock(kernel32=kernel32), raising=False)
+@pytest.mark.parametrize("locale_id", [0, 0x040C])
+def test_no_loaded_windows_layouts_raises_value_error(monkeypatch, locale_id):
+    user32, _ = _mock_windows_loaded_layouts(monkeypatch, locale_id, [], active_layout=0)
 
     with pytest.raises(ValueError):
         directinput.load_keyboard_layout("fr-FR")
 
-    user32.GetKeyboardLayout.assert_not_called()
+    user32.LoadKeyboardLayoutW.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "locale_name, locale_id, loaded_layouts, active_layout, expected_layout, expected_log_fragment",
+    [
+        ("en-AU", 0x0C09, [0x04090409], 0x04090409, 0x04090409, "0x00000c09"),
+        ("en-AU", 0x0C09, [0x04070407, 0x04090409], 0x04070407, 0x04090409, "0x00000c09"),
+        ("fr-FR", 0x040C, [0x04090409], 0x04090409, 0x04090409, "0x0000040c"),
+        ("xx-UNKNOWN", 0, [0x04090409], 0x04090409, 0x04090409, "xx-UNKNOWN"),
+    ],
+)
+def test_mismatched_or_unloaded_windows_layout_warns_and_falls_back_without_loading(
+    monkeypatch,
+    locale_name,
+    locale_id,
+    loaded_layouts,
+    active_layout,
+    expected_layout,
+    expected_log_fragment,
+):
+    user32, _ = _mock_windows_loaded_layouts(
+        monkeypatch, locale_id, loaded_layouts, active_layout=active_layout
+    )
+    warn_log = MagicMock()
+    monkeypatch.setattr(directinput, "log", warn_log)
+
+    assert directinput.load_keyboard_layout(locale_name) == expected_layout
+    user32.LoadKeyboardLayoutW.assert_not_called()
+    warn_log.assert_called_once()
+    assert warn_log.call_args.args[0] == "warn"
+    message = warn_log.call_args.args[1]
+    assert locale_name in message
+    assert expected_log_fragment in message
+    assert f"0x{expected_layout:08x}" in message
+
+
+def test_en_au_binds_resolve_when_windows_only_has_en_us_loaded(
+    mock_directinput, tmp_path, monkeypatch
+):
+    path = tmp_path / "Options" / "Bindings" / "Custom.4.2.binds"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        '<Root><KeyboardLayout>en-AU</KeyboardLayout>'
+        '<PrimaryFire><Primary Device="Keyboard" Key="Key_A" /></PrimaryFire></Root>'
+    )
+    user32, _ = _mock_windows_loaded_layouts(
+        monkeypatch, 0x0C09, [0x04090409], active_layout=0x04090409
+    )
+    user32.VkKeyScanExW.side_effect = lambda ch, layout: {"a": 0x41}[ch]
+    user32.MapVirtualKeyExW.side_effect = lambda vk, mode, layout: {0x41: 0x1E}[vk]
+    warn_log = MagicMock()
+    monkeypatch.setattr(directinput, "log", warn_log)
+    monkeypatch.setattr("src.lib.EDKeys.load_keyboard_layout", directinput.load_keyboard_layout)
+    monkeypatch.setattr("src.lib.EDKeys.resolve_layout_key_name", directinput.resolve_layout_key_name)
+
+    keys = EDKeys(str(tmp_path))
+
+    assert keys.keyboard_layout == 0x04090409
+    assert keys.keyboard_layout_error is None
+    assert keys.unsupported_keys == []
+    assert keys.unresolved_keys == []
+    assert keys.keys["PrimaryFire"] == {"key": 0x1E, "mods": []}
+    user32.LoadKeyboardLayoutW.assert_not_called()
+    warn_log.assert_called_once()
+    assert warn_log.call_args.args[0] == "warn"
 
 
 @pytest.mark.parametrize("layout", [None, 0])

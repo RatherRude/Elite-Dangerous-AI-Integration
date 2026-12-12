@@ -13,6 +13,7 @@ from pynput.keyboard import Controller, Key, KeyCode  # pyright: ignore[reportMi
 from pynput.mouse import Button, Controller as MouseController  # pyright: ignore[reportMissingModuleSource]
 
 from .Config import get_asset_path
+from .Logger import log
 
 SendInput = ctypes.windll.user32.SendInput if 'windll' in dir(ctypes) else None
 pynput_keyboard = Controller()
@@ -42,24 +43,92 @@ def _windows_user32():
     return ctypes.windll.user32
 
 
+def _format_hkl(layout: int) -> str:
+    return f"0x{layout & 0xFFFFFFFF:08x}"
+
+
+def _get_loaded_keyboard_layouts(user32) -> list[int]:
+    """Return keyboard layout handles already loaded in the user's Windows session."""
+    user32.GetKeyboardLayout.argtypes = [ctypes.c_uint]
+    user32.GetKeyboardLayout.restype = ctypes.c_void_p
+    user32.GetKeyboardLayoutList.argtypes = [
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    user32.GetKeyboardLayoutList.restype = ctypes.c_int
+
+    layouts: list[int] = []
+    active_layout = user32.GetKeyboardLayout(0)
+    if active_layout:
+        layouts.append(int(active_layout))
+
+    count = user32.GetKeyboardLayoutList(0, None)
+    if count > 0:
+        buffer = (ctypes.c_void_p * count)()
+        actual_count = user32.GetKeyboardLayoutList(count, buffer)
+        if actual_count > 0:
+            for layout in buffer[:actual_count]:
+                if layout:
+                    layout_int = int(layout)
+                    if layout_int not in layouts:
+                        layouts.append(layout_int)
+
+    return layouts
+
+
 def load_keyboard_layout(locale_name: str) -> int:
-    """Load the .binds locale's keyboard layout without requesting activation."""
+    """Retrieve an already-loaded Windows keyboard layout for the .binds locale."""
     user32 = _windows_user32()
     locale_name_to_lcid = ctypes.windll.kernel32.LocaleNameToLCID
     locale_name_to_lcid.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]
     locale_name_to_lcid.restype = ctypes.c_uint
     locale_id = locale_name_to_lcid(locale_name, 0)
-    if not locale_id:
-        raise ValueError(f"Unknown keyboard layout locale {locale_name!r}.")
 
-    user32.LoadKeyboardLayoutW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint]
-    user32.LoadKeyboardLayoutW.restype = ctypes.c_void_p
-    layout = user32.LoadKeyboardLayoutW(f"{locale_id:08x}", 0)
-    if not layout:
-        raise ValueError(f"Unable to load keyboard layout {locale_name!r}.")
-    if layout & 0xFFFF != locale_id & 0xFFFF:
-        raise ValueError(f"Windows returned a different keyboard layout for {locale_name!r}.")
-    return layout
+    loaded_layouts = _get_loaded_keyboard_layouts(user32)
+    if not loaded_layouts:
+        if not locale_id:
+            raise ValueError(f"Unknown keyboard layout locale {locale_name!r}.")
+        raise ValueError(f"Unable to retrieve a loaded keyboard layout for {locale_name!r}.")
+
+    if locale_id:
+        expected_lang_id = locale_id & 0xFFFF
+
+        for layout in loaded_layouts:
+            if (layout & 0xFFFF) == expected_lang_id:
+                return layout
+
+        for layout in loaded_layouts:
+            if ((layout >> 16) & 0xFFFF) == expected_lang_id:
+                return layout
+
+        expected_primary_lang = expected_lang_id & 0x03FF
+        for layout in loaded_layouts:
+            if (layout & 0x03FF) == expected_primary_lang:
+                log(
+                    "warn",
+                    f"Game keyboard layout {locale_name!r} (LCID 0x{locale_id:08x}) is not loaded; "
+                    f"using loaded layout {_format_hkl(layout)} "
+                    f"(loaded: {', '.join(_format_hkl(h) for h in loaded_layouts)}).",
+                )
+                return layout
+
+    fallback_layout = loaded_layouts[0]
+    if not locale_id:
+        log(
+            "warn",
+            f"Unknown keyboard layout locale {locale_name!r}; "
+            f"falling back to loaded layout {_format_hkl(fallback_layout)} "
+            f"(loaded: {', '.join(_format_hkl(h) for h in loaded_layouts)}).",
+        )
+    else:
+        log(
+            "warn",
+            f"Game keyboard layout {locale_name!r} (LCID 0x{locale_id:08x}) is not loaded; "
+            f"falling back to loaded layout {_format_hkl(fallback_layout)} "
+            f"(loaded: {', '.join(_format_hkl(h) for h in loaded_layouts)}). "
+            "Some layout-dependent keybindings may map to different physical keys.",
+        )
+    return fallback_layout
 
 
 def resolve_layout_character(character: str, layout: int) -> int:
