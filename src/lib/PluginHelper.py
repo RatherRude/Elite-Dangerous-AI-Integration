@@ -110,6 +110,10 @@ class PluginHelper():
             raise ValueError("Event must be of type PluginEvent")
         self._event_manager.incoming.put(event)
 
+    def refresh_character_visibility(self) -> None:
+        """Recheck is_character_active for the Characters tab after a runtime state change."""
+        self._plugin_manager.refresh_character_visibility()
+
     def queue_utterance(self, plugin: 'PluginBase', response: LLMResponse, *, reaction_event: PluginEvent | None = None,
                         speak: bool = True, interrupt: bool = False, use_profile_voice: bool = True,
                         character_id: str | None = None, retain_on_interrupt: bool = False) -> TTSLine | None:

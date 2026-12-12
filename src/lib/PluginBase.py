@@ -81,7 +81,11 @@ class PluginBase(ABC):
         return {}
 
     def is_character_active(self, character_id: str) -> bool:
-        """Hide an unavailable character without losing its settings."""
+        """Return whether this character appears in the Characters tab.
+
+        For changes outside settings updates, call helper.refresh_character_visibility().
+        Hidden profiles keep their saved settings.
+        """
         return True
 
     def on_character_changed(self, character_id: str) -> None:

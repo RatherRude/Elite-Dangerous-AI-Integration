@@ -62,6 +62,29 @@ def character_manager(tmp_path, monkeypatch):
     return manager, plugin, emitted
 
 
+def test_runtime_visibility_refresh_preserves_profiles(character_manager, monkeypatch):
+    from lib.PluginHelper import PluginHelper
+
+    manager, plugin, emitted = character_manager
+    helper = PluginHelper.__new__(PluginHelper)
+    helper._plugin_manager = manager
+    saved = deepcopy(manager.config)
+    save = MagicMock()
+    monkeypatch.setattr("lib.PluginManager.save_config", save)
+    visible = set()
+    plugin.is_character_active = lambda character_id: character_id in visible
+
+    for expected in [[], ['ground'], ['tower', 'ground'], ['tower']]:
+        visible = set(expected)
+        helper.refresh_character_visibility()
+        assert emitted.call_args.args == ('plugin_settings_configs',)
+        profiles = emitted.call_args.kwargs['character_configs']
+        assert [row['plugin_character_id'] for row in profiles if row['active']] == expected
+
+    assert manager.config == saved
+    save.assert_not_called()
+
+
 def test_characters_persist_by_owner_and_id_across_rename_and_reorder(character_manager):
     from lib.Config import load_config
     manager, plugin, emitted = character_manager

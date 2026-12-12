@@ -417,6 +417,10 @@ class PluginManager:
             except Exception as e:
                 log('error', f"Failed to execute on_settings_changed hook for {module.plugin_manifest.name}: {e}")
         self._persist_migrated_settings()
+        self.refresh_character_visibility()
+
+    def refresh_character_visibility(self) -> None:
+        """Publish current availability without changing saved profiles."""
         if any(plugin.character_config for plugin in self.plugin_list.values()):
             self._broadcast_settings()
 
@@ -432,6 +436,8 @@ class PluginManager:
             return
         try:
             plugin.on_settings_button(key)
+            if plugin.character_config:
+                self.refresh_character_visibility()
         except Exception as e:
             log('error', f"Plugin settings button '{key}' raised an exception: {e}")
 

@@ -404,7 +404,7 @@ Each profile lives in `characters[]` under the pair `plugin_guid` and `plugin_ch
 
 - The host stores name, avatar, color, speed, voice settings and effects on the character. Each TTS provider has its own entry in `tts_voice_settings`.
 - The plugin's grid values live in `character["plugin_settings"][guid]`. Global plugin options remain in `self.settings`. Read the current values when handling an event because the host replaces profiles after edits.
-- Override `is_character_active(self, character_id)` to control which profiles appear below the assistant in **Characters**. Hiding a profile preserves its settings. The host calls `on_character_changed(self, character_id)` after saving an edit.
+- The host calls `on_character_changed(self, character_id)` after saving an edit.
 - The host always displays the standard character controls. Plugin grids can conditionally show their own fields. The plugin decides when to speak.
 
 Playback is asynchronous. The host records the line when playback starts, or immediately for `speak=False`. To let the assistant react, pass a `reaction_event` registered with `register_event`. The helper dispatches it once with `plugin_guid` and `plugin_character_id`. A reply handler can use `self.get_character_settings(event.plugin_character_id)` to check the originating speaker's reply preference. The model sees the recorded speaker label and line once.
@@ -414,6 +414,23 @@ A TTS provider that owns presentation outside COVAS:NEXT can declare `handles_sp
 Spoken lines do not interrupt an active reply unless `interrupt=True`. Interrupting discards the obsolete reply; generation waits for a fresh reply-triggering event. Pass `retain_on_interrupt=True` only for plugin lines that should stay queued across later interruptions. This does not replay audio that has already started, and clearing or resetting history discards retained lines. These options do not change text-only playback (`speak=False`).
 
 The plugin GUID identifies the source, and the profile name is the display label. A plugin's `LLMResponse.character_name` does not select a model crew member. The helper routes plugin lines through `Assistant.queue_plugin_line()`. For model callers, `CharacterManager.active_prompts` exposes the primary-first active roster; `Assistant.queue_model_line()` uses the primary for unnamed responses and warns and drops explicit labels not in that roster. The current model still generates only a primary response.
+
+#### Character visibility
+
+Override `is_character_active` to decide which characters appear in **Characters**. The host checks each ID at registration and after settings changes. A single character receives the ID `default`. For example, a plugin can show its tower whenever it is enabled and its ground controller only when connected.
+
+```python
+def is_character_active(self, character_id: str) -> bool:
+    return self.settings.get("enabled", False) and (
+        character_id == "tower" or self.ground_connected
+    )
+
+def on_ground_connection_changed(self, connected: bool):
+    self.ground_connected = connected
+    self._helper.refresh_character_visibility()
+```
+
+Initialize `self.ground_connected` in the constructor and store `self._helper` in `on_chat_start` before subscribing to connection events. Hiding a character preserves its saved profile. Visibility affects the editor only. The plugin decides when to submit speech.
 
 ### Event Management
 
