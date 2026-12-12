@@ -417,9 +417,9 @@ class PluginManager:
             except Exception as e:
                 log('error', f"Failed to execute on_settings_changed hook for {module.plugin_manifest.name}: {e}")
         self._persist_migrated_settings()
-        self.refresh_character_visibility()
+        self._publish_character_availability()
 
-    def refresh_character_visibility(self) -> None:
+    def _publish_character_availability(self) -> None:
         """Publish current availability without changing saved profiles."""
         if any(plugin.character_config for plugin in self.plugin_list.values()):
             self._broadcast_settings()
@@ -437,7 +437,7 @@ class PluginManager:
         try:
             plugin.on_settings_button(key)
             if plugin.character_config:
-                self.refresh_character_visibility()
+                self._broadcast_settings()
         except Exception as e:
             log('error', f"Plugin settings button '{key}' raised an exception: {e}")
 
@@ -451,6 +451,7 @@ class PluginManager:
                 module.on_chat_start(helper)
             except Exception as e:
                 log('error', f"Failed to execute on_chat_start hook for {module.plugin_manifest.name}: {e}")
+        self._publish_character_availability()
 
     def on_chat_stop(self, helper: 'PluginHelper'):
         """
@@ -462,6 +463,7 @@ class PluginManager:
                 module.on_chat_stop(helper)
             except Exception as e:
                 log('error', f"Failed to execute on_chat_stop hook for {module.plugin_manifest.name}: {e}")
+        self._publish_character_availability()
 
     def create_plugin_model(self, plugin_guid: str, provider_id: str, expected_kind: str) -> LLMModel | STTModel | TTSModel | EmbeddingModel | None:
         """

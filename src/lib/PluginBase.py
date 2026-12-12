@@ -83,7 +83,7 @@ class PluginBase(ABC):
     def is_character_active(self, character_id: str) -> bool:
         """Return whether this character appears in the Characters tab.
 
-        For changes outside settings updates, call helper.refresh_character_visibility().
+        The host checks after registration, settings changes, and chat start/stop.
         Hidden profiles keep their saved settings.
         """
         return True

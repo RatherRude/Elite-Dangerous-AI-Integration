@@ -62,25 +62,28 @@ def character_manager(tmp_path, monkeypatch):
     return manager, plugin, emitted
 
 
-def test_runtime_visibility_refresh_preserves_profiles(character_manager, monkeypatch):
-    from lib.PluginHelper import PluginHelper
-
+def test_plugin_controls_character_visibility_through_lifecycle(character_manager, monkeypatch):
     manager, plugin, emitted = character_manager
-    helper = PluginHelper.__new__(PluginHelper)
-    helper._plugin_manager = manager
     saved = deepcopy(manager.config)
     save = MagicMock()
     monkeypatch.setattr("lib.PluginManager.save_config", save)
-    visible = set()
+    visible = {'tower'}
     plugin.is_character_active = lambda character_id: character_id in visible
+    plugin.on_chat_start = lambda helper: visible.add('ground')
+    plugin.on_chat_stop = lambda helper: visible.clear()
+    plugin.on_settings_button = lambda key: visible.add(key)
 
-    for expected in [[], ['ground'], ['tower', 'ground'], ['tower']]:
-        visible = set(expected)
-        helper.refresh_character_visibility()
+    def shown():
         assert emitted.call_args.args == ('plugin_settings_configs',)
         profiles = emitted.call_args.kwargs['character_configs']
-        assert [row['plugin_character_id'] for row in profiles if row['active']] == expected
+        return [row['plugin_character_id'] for row in profiles if row['active']]
 
+    manager.on_chat_start(MagicMock())
+    assert shown() == ['tower', 'ground']
+    manager.on_chat_stop(MagicMock())
+    assert shown() == []
+    manager.on_settings_button('radio', 'ground')
+    assert shown() == ['ground']
     assert manager.config == saved
     save.assert_not_called()
 

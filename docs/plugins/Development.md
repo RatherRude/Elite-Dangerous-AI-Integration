@@ -417,20 +417,16 @@ The plugin GUID identifies the source, and the profile name is the display label
 
 #### Character visibility
 
-Override `is_character_active` to decide which characters appear in **Characters**. The host checks each ID at registration and after settings changes. A single character receives the ID `default`. For example, a plugin can show its tower whenever it is enabled and its ground controller only when connected.
+Override `is_character_active` to decide which characters appear in **Characters**. The host checks each ID at registration, after settings changes, and when chat starts or stops. A single character receives the ID `default`.
 
 ```python
 def is_character_active(self, character_id: str) -> bool:
     return self.settings.get("enabled", False) and (
-        character_id == "tower" or self.ground_connected
+        character_id == "tower" or self.settings.get("ground_enabled", False)
     )
-
-def on_ground_connection_changed(self, connected: bool):
-    self.ground_connected = connected
-    self._helper.refresh_character_visibility()
 ```
 
-Initialize `self.ground_connected` in the constructor and store `self._helper` in `on_chat_start` before subscribing to connection events. Hiding a character preserves its saved profile. Visibility affects the editor only. The plugin decides when to submit speech.
+Hiding a character preserves its saved profile. Visibility affects the editor only. The plugin decides when to submit speech.
 
 ### Event Management
 
