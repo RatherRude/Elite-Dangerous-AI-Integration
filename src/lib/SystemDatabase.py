@@ -560,6 +560,36 @@ class SystemDatabase:
         with self._merge_lock:
             self._with_system_info(name, address, update)
 
+    @staticmethod
+    def _merge_genuses(existing, fetched):
+        # Journal names may be identifiers while Spansh uses localized names.
+        merged = [dict(g) for g in existing or [] if isinstance(g, dict)]
+        for genus in fetched:
+            names = {genus.get("Genus"), genus.get("Genus_Localised")} - {None, ""}
+            if not any(names.intersection((g.get("Genus"), g.get("Genus_Localised"))) for g in merged):
+                merged.append(genus)
+        return merged
+
+    def _merge_bodies(self, info, fetched):
+        # Read the latest journal data inside the merge lock, after the HTTP response.
+        bodies = list(info.get("bodies") or [])
+        by_id = {
+            self._normalize_body_id(b.get("bodyId", b.get("body_id"))): b
+            for b in bodies if isinstance(b, dict)
+        }
+        for remote in fetched:
+            body_id = self._normalize_body_id(remote.get("bodyId", remote.get("body_id")))
+            local = by_id.get(body_id) if body_id is not None else None
+            if local is None:
+                bodies.append(remote)
+                continue
+            if "genuses" in remote:
+                local["genuses"] = self._merge_genuses(local.get("genuses"), remote["genuses"] or [])
+            for key, value in remote.items():
+                if key not in ("genuses", "bodyId", "body_id"):
+                    local[key] = value
+        info["bodies"] = bodies
+
     def _merge_metadata(self, name, metadata):
         def update(info):
             info.pop("error", None)
@@ -684,7 +714,7 @@ class SystemDatabase:
             star_address = data.get("id64")
             bodies = data.get("bodies", [])
 
-            self._merge_system_info(system_name, star_address, lambda info: info.update(bodies=bodies))
+            self._merge_system_info(system_name, star_address, lambda info: self._merge_bodies(info, bodies))
 
         except Exception as e:
             error_msg = str(e)
@@ -895,7 +925,7 @@ class SystemDatabase:
                 star_address = data.get("id64")
                 bodies = data.get("bodies", [])
 
-                self._merge_system_info(system_name, star_address, lambda info: info.update(bodies=bodies))
+                self._merge_system_info(system_name, star_address, lambda info: self._merge_bodies(info, bodies))
 
         except Exception as e:
             error_msg = str(e)
@@ -1217,7 +1247,7 @@ class SystemDatabase:
             if "genuses" in spansh_body:
                 mapped_genuses = self._map_spansh_genuses(spansh_body.get("genuses"))
                 if mapped_genuses is not None:
-                    body_entry["genuses"] = mapped_genuses
+                    body_entry["genuses"] = self._merge_genuses(body_entry.get("genuses"), mapped_genuses)
                     updated = True
 
             if "landmarks" in spansh_body:

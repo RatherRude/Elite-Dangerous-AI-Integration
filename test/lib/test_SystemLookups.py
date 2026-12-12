@@ -86,3 +86,28 @@ def test_single_and_bulk_fetch_share_reservations_and_allow_retry(systems, monke
     db.fetch_system_data_nonblocking("Sol")
     threads[-1].join(timeout=5)
     assert calls == ["Sol", (["Lave"], 10), "Sol"]
+
+
+def test_body_refresh_preserves_journal_scans_and_local_only_bodies(systems):
+    db, owner = systems
+
+    def scenario():
+        db._merge_metadata("Sol", {"id64": 42})
+        for body in (0, 7):
+            db.record_scan_organic({
+                "SystemAddress": 42, "Body": body, "ScanType": "Analyse",
+                "Genus": "$Test;", "Genus_Localised": "Test", "Species": "Recorded",
+            })
+        incoming = [{"bodyId": "0", "name": "Updated", "genuses": []}, {"bodyId": 2}]
+        db._merge_system_info("Sol", 42, lambda info: db._merge_bodies(info, incoming))
+        db._merge_spansh_bodies("Sol", [{"body_id": 0, "genuses": [{"name": "Test"}, {"name": "Other"}]}])
+        return db._get_system_record("Sol")["system_info"]["bodies"]
+
+    bodies = {body["bodyId"]: body for body in owner.submit(scenario).result()}
+    assert set(bodies) == {0, 2, 7}
+    assert bodies[0]["name"] == "Updated"
+    assert len(bodies[0]["genuses"]) == 2
+    for body in (0, 7):
+        genus = bodies[body]["genuses"][0]
+        assert genus["scanned"] is True
+        assert genus["Species"] == "Recorded"
