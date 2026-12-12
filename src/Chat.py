@@ -343,6 +343,7 @@ class Chat:
 
         log("debug", "Initializing event manager...")
         self.event_manager = EventManager(
+            storage=storage,
             game_events=self.enabled_game_events,
         )
 
@@ -1300,7 +1301,10 @@ if __name__ == "__main__":
 
             log("debug", "Running chat...")
             startup_phase = "running"
-            chat.run()
+            try:
+                chat.run()
+            finally:
+                chat.event_manager.close()
         finally:
             storage.close()
     except Exception as e:
