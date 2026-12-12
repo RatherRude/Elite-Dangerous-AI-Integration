@@ -43,7 +43,20 @@ FALLBACK_STAGE_ID = "__fallback__"
 
 @final
 class Assistant:
-    def __init__(self, config: Config, enabled_game_events: list[str], event_manager: EventManager, action_manager: ActionManager, llmModel: LLMModel, tts: TTS, prompt_generator: PromptGenerator, embeddingModel: EmbeddingModel | None = None, disabled_game_events: list[str] | None = None):
+    def __init__(
+        self,
+        config: Config,
+        enabled_game_events: list[str],
+        event_manager: EventManager,
+        action_manager: ActionManager,
+        llmModel: LLMModel,
+        tts: TTS,
+        prompt_generator: PromptGenerator,
+        embeddingModel: EmbeddingModel | None = None,
+        disabled_game_events: list[str] | None = None,
+        *,
+        quest_db: QuestDatabase | None = None,
+    ):
         self.config = config
         self.enabled_game_events = enabled_game_events
         self.disabled_game_events = disabled_game_events if disabled_game_events is not None else []
@@ -59,7 +72,7 @@ class Assistant:
         self.registered_should_reply_handlers: list[Callable[[Event, dict[str, Any]], bool | None]] = []
         self.is_summarizing = False
         self.short_term_memories = []
-        self.quest_db = QuestDatabase()
+        self.quest_db = quest_db if quest_db is not None else QuestDatabase()
         self.quest_catalog: dict[str, dict[str, Any]] = {}
         self.quest_actors: dict[str, dict[str, Any]] = {}
         self.quests_loaded = False

@@ -87,7 +87,8 @@ from lib.EventManager import EventManager
 from lib.UI import send_message, emit_message
 from lib.QuestCatalogManager import QuestCatalogManager
 from lib.SystemDatabase import SystemDatabase
-from lib.Database import ModelUsageStore, QuestDatabase, VectorStore
+from lib.DatabaseWorker import DatabaseWorker
+from lib.Database import KeyValueStore, ModelUsageStore, QuestDatabase, VectorStore
 from lib.Assistant import Assistant
 
 
@@ -130,7 +131,7 @@ def get_model_usage_history_payload(
 
 @final
 class Chat:
-    def __init__(self, config: Config, plugin_manager: PluginManager):
+    def __init__(self, config: Config, plugin_manager: PluginManager, *, storage: DatabaseWorker | None = None):
         self.config = config  # todo: remove
         self.plugin_manager = plugin_manager
         if self.config["api_key"] == "":
@@ -157,7 +158,8 @@ class Chat:
         self.controller_manager = ControllerManager()
 
         log("debug", "Initializing Action Manager...")
-        self.action_manager = ActionManager()
+        cache = storage.store(KeyValueStore, "action_cache") if storage else KeyValueStore("action_cache")
+        self.action_manager = ActionManager(action_cache=cache)
         # Set enabled action permissions from config. Missing keys are disabled.
         try:
             self.action_manager.set_allowed_actions(
@@ -314,11 +316,13 @@ class Chat:
         )
 
         log("debug", "Initializing SystemDatabase...")
-        self.system_database = SystemDatabase()
+        self.system_database = SystemDatabase(
+            connection_provider=storage.provider, run_database_operation=storage.call
+        ) if storage else SystemDatabase()
         log("debug", "Initializing QuestDatabase...")
-        self.quest_database = QuestDatabase()
+        self.quest_database = storage.store(QuestDatabase) if storage else QuestDatabase()
         log("debug", "Initializing ModelUsageStore...")
-        self.model_usage_store = ModelUsageStore()
+        self.model_usage_store = storage.store(ModelUsageStore) if storage else ModelUsageStore()
         log("debug", "Initializing EDKeys...")
         self.ed_keys = EDKeys(
             get_ed_appdata_path(config),
@@ -334,6 +338,7 @@ class Chat:
             system_db=self.system_database,
             weapon_types=cast(list[dict], self.config.get("weapon_types", [])),
             disabled_game_events=disabled_events,
+            quest_db=self.quest_database,
         )
 
         log("debug", "Initializing event manager...")
@@ -352,6 +357,7 @@ class Chat:
             prompt_generator=self.prompt_generator,
             embeddingModel=self.embeddingModel,
             disabled_game_events=disabled_events,
+            quest_db=self.quest_database,
         )
         self.quest_catalog_manager = QuestCatalogManager(
             reload_callback=self.assistant._load_quests,
@@ -1279,20 +1285,24 @@ if __name__ == "__main__":
         emit_message("start")
 
         startup_phase = "assistant_initialization"
-        chat = Chat(config, plugin_manager)
-        # run chat in a thread
-        stdin_thread = threading.Thread(target=read_stdin, args=(chat,), daemon=True)
-        stdin_thread.start()
+        storage = DatabaseWorker()
+        try:
+            chat = Chat(config, plugin_manager, storage=storage)
+            # run chat in a thread
+            stdin_thread = threading.Thread(target=read_stdin, args=(chat,), daemon=True)
+            stdin_thread.start()
 
-        if sys.platform.startswith(("linux", "darwin")):
-            zombie_check_thread = threading.Thread(
-                target=check_zombie_status, daemon=True
-            )
-            zombie_check_thread.start()
+            if sys.platform.startswith(("linux", "darwin")):
+                zombie_check_thread = threading.Thread(
+                    target=check_zombie_status, daemon=True
+                )
+                zombie_check_thread.start()
 
-        log("debug", "Running chat...")
-        startup_phase = "running"
-        chat.run()
+            log("debug", "Running chat...")
+            startup_phase = "running"
+            chat.run()
+        finally:
+            storage.close()
     except Exception as e:
         details = traceback.format_exc()
         if startup_phase != "running":

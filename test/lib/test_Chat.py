@@ -10,6 +10,102 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import Chat as ChatModule
+from lib.Event import ConversationEvent
+from lib.projections.current_status import CurrentStatusState
+
+
+def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp_path):
+    class QuestStore:
+        def __init__(self):
+            self.set("test_quest", "start", True, "1")
+
+        def get(self, quest_id):
+            return self.state if self.state["quest_id"] == quest_id else None
+
+        def get_all(self):
+            return [self.state]
+
+        def set(self, quest_id, stage_id, active, version):
+            self.state = {
+                "quest_id": quest_id,
+                "stage_id": stage_id,
+                "active": active,
+                "version": version,
+            }
+
+    for name in (
+        "ControllerManager",
+        "ActionManager",
+        "EDJournal",
+        "KeyValueStore",
+        "SystemDatabase",
+        "ModelUsageStore",
+        "EDKeys",
+        "StatusParser",
+        "TTS",
+        "STT",
+        "EventManager",
+        "PluginHelper",
+    ):
+        monkeypatch.setattr(ChatModule, name, MagicMock())
+    quest_factory = MagicMock(side_effect=QuestStore)
+    monkeypatch.setattr(ChatModule, "QuestDatabase", quest_factory)
+
+    quest = {
+        "id": "test_quest",
+        "title": "Test Quest",
+        "stages": [
+            {"id": "start", "description": "First stage"},
+            {"id": "finish", "description": "Final stage"},
+        ],
+    }
+    catalog = {quest["id"]: quest}
+    monkeypatch.setattr(ChatModule.Chat, "_load_quest_catalog", lambda self: catalog)
+    monkeypatch.setattr(ChatModule.PromptGenerator, "_load_quest_catalog", lambda self: catalog)
+
+    def create_chat(commander_name):
+        return ChatModule.Chat(
+            {
+                "api_key": "-",
+                "commander_name": commander_name,
+                "active_character_index": 0,
+                "characters": [{"character": "Test character", "tts_speed": "1.0"}],
+                "llm_provider": "plugin:test:llm",
+                "agent_llm_provider": "plugin:test:llm",
+                "embedding_provider": "none",
+                "vision_var": False,
+                "stt_provider": "none",
+                "tts_provider": "none",
+                "output_device_name": "",
+                "input_device_name": "",
+                "stt_required_word": "",
+                "ed_journal_path": str(tmp_path),
+                "ed_appdata_path": str(tmp_path),
+            },
+            MagicMock(),
+        )
+
+    chat_a = create_chat("Alpha")
+    chat_b = create_chat("Bravo")
+    event = ConversationEvent(kind="user", content="What's my quest?")
+    states = {"CurrentStatus": CurrentStatusState()}
+
+    def prompt_contains_stage(chat, stage):
+        messages, _ = chat.prompt_generator.generate_prompt([event], states, [event], [])
+        return any(f"Stage: {stage}" in message["content"] for message in messages)
+
+    assert quest_factory.call_count == 2
+    for chat in (chat_a, chat_b):
+        assert chat.assistant.quest_db is chat.prompt_generator.quest_db is chat.quest_database
+        assert chat.get_quest_overview()["quests"][0]["stage_id"] == "start"
+        assert prompt_contains_stage(chat, "First stage")
+
+    chat_a.assistant._advance_quest_stage(quest, "finish", quest["id"])
+
+    assert chat_a.get_quest_overview()["quests"][0]["stage_id"] == "finish"
+    assert prompt_contains_stage(chat_a, "Final stage")
+    assert chat_b.get_quest_overview()["quests"][0]["stage_id"] == "start"
+    assert prompt_contains_stage(chat_b, "First stage")
 
 
 @pytest.fixture
