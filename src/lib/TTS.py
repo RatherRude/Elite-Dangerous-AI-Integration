@@ -259,11 +259,12 @@ class TTS:
             drop_if = item.get("drop_if")
             line = item.get("line")
             requeued = False
-            dropped = False
+            started = False
             try:
                 dropped = callable(drop_if) and drop_if()
                 if dropped or self.is_aborted or self._shutdown.is_set():
                     continue
+                started = True
                 if isinstance(line, TTSLine):
                     line.mark_speaking()
                 if callable(on_start):
@@ -304,7 +305,7 @@ class TTS:
                         self._is_playing = False
                         self._queue_changed.notify_all()
                     self._notify_state()
-                    if not dropped and callable(on_complete):
+                    if started and callable(on_complete):
                         try:
                             on_complete()
                         except Exception as callback_error:

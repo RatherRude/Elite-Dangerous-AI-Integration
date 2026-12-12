@@ -182,12 +182,14 @@ class STT:
         # print('Running STT in PTT mode')
         log('debug', 'listen_once_thread start')
         source = None
-        self.recording = True
         text = None
         try:
             if self._shutdown.is_set():
                 return
             source = self._open_capture()
+            if self._shutdown.is_set():
+                return
+            self.recording = True
             timestamp = time()
             frames = []
             while self.listening:

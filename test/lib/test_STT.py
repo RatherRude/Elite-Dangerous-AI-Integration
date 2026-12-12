@@ -390,3 +390,12 @@ def test_push_to_talk_read_failure_closes_source(stt, mock_audio_input):
     mock_audio_input['stream'].close.assert_called_once()
     assert not stt.listening
     assert not stt.recording
+
+
+def test_push_to_talk_worker_starting_after_shutdown_stays_idle(stt):
+    states = []
+    stt.set_state_callback(lambda: states.append(stt.recording))
+    stt.quit()
+    stt._listen_once_thread()
+    assert states == []
+    assert not stt.recording

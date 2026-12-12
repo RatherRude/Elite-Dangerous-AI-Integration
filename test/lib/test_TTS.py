@@ -1031,3 +1031,31 @@ def test_time_pitch_effect_combines_independent_pitch_and_time(mock_audio_output
 
     assert abs(processed.shape[0] - int(round(source.shape[0] * 1.5))) <= 8
     assert dominant_frequency(processed, sample_rate) == pytest.approx(880.0, abs=35.0)
+
+
+@pytest.mark.parametrize("reason", ["abort", "shutdown", "exception"])
+def test_unstarted_item_never_emits_completion(mock_audio_output, reason):
+    tts = TTS(None)
+    started, completed = MagicMock(), MagicMock()
+    checked = threading.Event()
+
+    def before_start():
+        checked.set()
+        if reason == "exception":
+            raise ValueError("predicate failed")
+        if reason == "abort":
+            tts.abort()
+        else:
+            tts.quit()
+        return False
+
+    try:
+        line = tts.say("Skipped", drop_if=before_start, on_start=started, on_complete=completed)
+        assert checked.wait(2)
+    finally:
+        tts.quit()
+    assert not tts._thread.is_alive()
+    assert line.is_completed()
+    assert not line.wait_for_speaking()
+    started.assert_not_called()
+    completed.assert_not_called()
