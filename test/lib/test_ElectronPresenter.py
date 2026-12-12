@@ -1,0 +1,53 @@
+from copy import deepcopy
+from unittest.mock import Mock
+
+import pytest
+
+from src.lib.ElectronPresenter import ElectronPresenter
+from src.lib.Event import ConversationEvent, PluginEvent, QuestEvent, StatusEvent, ToolEvent
+
+
+def test_presenter_snapshot_nested_changes_wire_order_and_reset():
+    output = []
+    presenter = ElectronPresenter(lambda message: output.append(deepcopy(message)),
+                                  lambda role, text: output.append((role, text)))
+    states = {"Location": {"system": "A"}, "Counter": 1}
+    presenter.snapshot(states)
+    states["Location"]["system"] = "B"
+    event = ConversationEvent(kind="user", content="Hello")
+    presenter.on_event(event, states)
+    presenter.on_event(event, states)
+    assert output == [
+        {"type": "states", "states": {"Location": {"system": "A"}, "Counter": 1}},
+        {"type": "states", "states": {"Location": {"system": "B"}}},
+        {"type": "event", "event": event}, ("cmdr", "Hello"),
+        {"type": "event", "event": event}, ("cmdr", "Hello"),
+    ]
+    presenter.reset()
+    presenter.on_event(event, states)
+    assert output[-4:-2] == [
+        {"type": "states", "states": {"Location": {"system": "B"}}},
+        {"type": "states", "states": {"Counter": 1}},
+    ]
+
+
+@pytest.mark.parametrize("event", [
+    QuestEvent(content={"action": "play_sound"}),
+    QuestEvent(content={"action": "npc_message"}),
+    StatusEvent(status={"event": "Status"}),
+])
+def test_silent_events_still_reach_electron(event):
+    send, chat = Mock(), Mock()
+    ElectronPresenter(send, chat).on_event(event, {})
+    send.assert_called_once_with({"type": "event", "event": event})
+    chat.assert_not_called()
+
+
+def test_plugin_attribution_and_tool_fallback():
+    chat = Mock()
+    presenter = ElectronPresenter(Mock(), chat)
+    event = PluginEvent(plugin_event_name="Radio", plugin_event_content={"text": "Hi", "avatar_url": "avatar"})
+    presenter.on_event(event, {})
+    chat.assert_called_once_with("plugin", "Hi", plugin_event_name="Radio", avatar_url="avatar")
+    presenter.on_event(ToolEvent(request=[{"function": {"name": "lookup"}}], results=[]), {})
+    chat.assert_called_with("action", "lookup")
