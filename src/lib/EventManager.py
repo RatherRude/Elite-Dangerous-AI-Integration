@@ -25,6 +25,10 @@ ProjectedStates = dict[str, BaseModel]
 
 StateModel = TypeVar("StateModel", bound=BaseModel)
 
+class CheckpointBusy(RuntimeError):
+    """SQLite contention prevented the event batch from committing."""
+
+
 class Projection(ABC, Generic[StateModel]):
     """
     Base class for projections. Subclasses should define a StateModel class attribute
@@ -341,8 +345,10 @@ class EventManager:
                 return
             except sqlite3.OperationalError as error:
                 code = getattr(error, "sqlite_errorcode", 0) & 0xff
-                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or attempt == 2:
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                     raise
+                if attempt == 2:
+                    raise CheckpointBusy(str(error)) from error
                 sleep(0.05 * (attempt + 1))
 
     def process(self):
@@ -452,6 +458,8 @@ class EventManager:
 
     def process_timer_tick(self):
         with self._processing_lock:
+            if self._retry_batch:
+                return
             timestamp = datetime.now(timezone.utc).timestamp()
             projected_events: list[ProjectedEvent] = []
             projected_states: dict[str, Any] | None = None
@@ -539,6 +547,7 @@ class EventManager:
                 raise
             self.processed.extend(self.pending[pending_start:])
             del self.pending[pending_start:]
+            self.check_conditions(projection_class_name, projection.state)
         except Exception as e:
             del self.pending[pending_start:]
             if raise_error:

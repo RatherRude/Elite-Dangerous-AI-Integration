@@ -155,3 +155,49 @@ def test_condition_timeout_includes_processing_lock(manager):
             future = pool.submit(manager.wait_for_condition, "EventCounter", bool, 0.02)
             with pytest.raises(TimeoutError, match="Condition not met"):
                 future.result(timeout=2)
+
+
+def test_exhausted_lock_retries_hold_timer_until_batch_commits(manager, monkeypatch):
+    import pysqlite3 as sqlite3
+    from src.lib.EventManager import CheckpointBusy
+
+    class Idle(EventCounter):
+        StateModel = EventCounter.StateModel
+
+        def process_timer(self):
+            pytest.fail("timer overtook the retained batch")
+
+    manager.register_projection(Idle())
+    manager.add_conversation_event("user", "First")
+    with monkeypatch.context() as patch:
+        def locked():
+            error = sqlite3.OperationalError("locked")
+            error.sqlite_errorcode = sqlite3.SQLITE_LOCKED
+            raise error
+
+        patch.setattr(manager, "save_projections", locked)
+        with pytest.raises(CheckpointBusy):
+            manager.process()
+    manager.process_timer_tick()
+    manager.add_conversation_event("user", "Second")
+    manager.process()
+    manager.process()
+    assert [event.content for event in manager.get_short_term_memory()] == ["Second", "First"]
+
+
+def test_replay_notifies_registered_waiters_only_after_commit(manager, monkeypatch):
+    from threading import Event
+    manager.add_conversation_event("user", "Before registration")
+    manager.process()
+    notified = Event()
+    manager._conditions_registry["EventCounter"].append((lambda state: state.count == 1, notified, [None]))
+    with monkeypatch.context() as patch:
+        def fail():
+            raise ValueError("commit failed")
+
+        patch.setattr(manager, "save_projections", fail)
+        with pytest.raises(ValueError):
+            manager.register_projection(EventCounter())
+    assert not notified.is_set()
+    manager.register_projection(EventCounter())
+    assert notified.is_set()

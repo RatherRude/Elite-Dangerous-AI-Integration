@@ -239,3 +239,16 @@ def test_direct_chat_records_initialization_and_run_in_session_database(tmp_path
         assert chat.model_usage_store.get_history()[1] == 2
     finally:
         worker.close()
+
+
+def test_chat_retries_busy_checkpoints_only(monkeypatch):
+    events = MagicMock()
+    pause = MagicMock()
+    monkeypatch.setattr(ChatModule, "sleep", pause)
+    events.process.side_effect = [ChatModule.CheckpointBusy("locked"), None]
+    ChatModule._process_events(events)
+    assert events.process.call_count == 2
+    pause.assert_called_once_with(0.25)
+    events.process.side_effect = ValueError("invalid event")
+    with pytest.raises(ValueError, match="invalid event"):
+        ChatModule._process_events(events)
