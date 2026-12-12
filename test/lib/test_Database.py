@@ -480,3 +480,31 @@ def test_vector_store_transactional_schema_and_first_search(vector_store):
     assert vector_store.search("memory", "model", vector)
     reopened = VectorStore(vector_store.store_name, connection_provider=provider)
     assert reopened.search("memory", "model", vector)
+
+
+def test_vector_readiness_tracks_own_tables_across_rollback_and_unrelated_ddl(vector_store, monkeypatch):
+    provider = vector_store.connection_provider
+    conn = provider.get_connection()
+    with pytest.raises(ValueError):
+        with provider.transaction():
+            vector_store.initialize("test", 2)
+            version = conn.execute("PRAGMA schema_version").fetchone()[0]
+            raise ValueError
+    vector_store.delete_all()
+    for i in range(version - conn.execute("PRAGMA schema_version").fetchone()[0]):
+        conn.execute(f"CREATE TABLE unrelated_{i}(id INTEGER)")
+    assert not vector_store.initialized
+    vector_store.store("test", "entry", [0.2, 0.4], {})
+    conn.execute("CREATE TABLE unrelated_more(id INTEGER)")
+    monkeypatch.setattr(vector_store, "initialize", lambda *_: pytest.fail("unnecessary initialization"))
+    assert vector_store.search("entry", "test", [0.2, 0.4])
+
+
+def test_reopened_vector_store_deletes_keyword_rows(vector_store):
+    vector_store.store("test", "entry", [0.2, 0.4], {})
+    if not vector_store.keywords_enabled:
+        pytest.skip("SQLite without FTS5")
+    provider = vector_store.connection_provider
+    reopened = VectorStore(vector_store.store_name, connection_provider=provider)
+    reopened.delete("1")
+    assert provider.get_connection().execute(f"SELECT count(*) FROM {vector_store.keyword_table}").fetchone()[0] == 0

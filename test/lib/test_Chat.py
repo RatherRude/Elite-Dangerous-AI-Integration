@@ -214,3 +214,28 @@ def test_push_to_mute_stays_muted_until_release_during_responses(chat, monkeypat
     ChatModule.Chat.run(chat)
 
     assert observed_states == [False, True, True, False]
+
+
+def test_direct_chat_records_initialization_and_run_in_session_database(tmp_path, monkeypatch):
+    from lib.DatabaseWorker import DatabaseWorker
+    from lib.Logger import ModelUsageStats, PromptUsageStats, log_llm_usage
+
+    def record(*args, **kwargs):
+        log_llm_usage("generate", ModelUsageStats(input_tokens=2), PromptUsageStats())
+
+    worker = DatabaseWorker(str(tmp_path / "chat.db"))
+    try:
+        monkeypatch.setattr(ChatModule.Chat, "_initialize", record)
+        chat = ChatModule.Chat({}, MagicMock(), storage=worker)
+        chat.stt, chat.tts = MagicMock(), MagicMock()
+
+        def stop(*args, **kwargs):
+            record()
+            raise RuntimeError("session stopped")
+        chat.config = {"commander_name": "Test"}
+        monkeypatch.setattr(ChatModule, "show_chat_message", stop)
+        with pytest.raises(RuntimeError, match="session stopped"):
+            chat.run()
+        assert chat.model_usage_store.get_history()[1] == 2
+    finally:
+        worker.close()

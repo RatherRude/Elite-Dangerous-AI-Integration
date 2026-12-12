@@ -26,3 +26,20 @@ def test_worker_serializes_nested_store_calls_and_closes(tmp_path):
         worker.close()
     with pytest.raises(RuntimeError):
         store.get("0")
+
+
+def test_worker_rejects_descriptors_without_running_them_and_allows_repeated_close(tmp_path):
+    from src.lib.Database import VectorStore
+
+    worker = DatabaseWorker(str(tmp_path / "vectors.db"))
+    try:
+        store = worker.store(VectorStore, "test")
+        store.initialize("model", 2)
+        with pytest.raises(AttributeError):
+            _ = store.initialized
+        assert store.get_current_embedding_dim() == 2
+        worker.call(worker.close)
+    finally:
+        worker.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        worker.call(lambda: None)

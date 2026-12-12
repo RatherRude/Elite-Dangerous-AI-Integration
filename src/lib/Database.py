@@ -440,8 +440,6 @@ class VectorStore():
         self.vector_table = f'{store_name}_vec_v1'
         self.meta_table = f'{store_name}_vec_meta_v1'
         self.keyword_table = f'{store_name}_vec_keywords_v1'
-        self._schema_version: int | None = None
-        self.keywords_enabled = False
     
     @staticmethod
     def _load_metadata(raw: str | None) -> dict[str, object]:
@@ -487,13 +485,21 @@ class VectorStore():
                         return None
         return None
     
-    def _current_schema_version(self) -> int:
-        return self.connection_provider.get_connection().execute("PRAGMA schema_version").fetchone()[0]
-
     @property
     def initialized(self) -> bool:
-        # SQLite rolls the schema cookie back together with transactional DDL.
-        return self._schema_version is not None and self._schema_version == self._current_schema_version()
+        # Transactional DDL can be rolled back, so inspect this store's actual schema.
+        return all(self._table_exists(name) for name in (self.table_name, self.vector_table, self.meta_table))
+
+    @property
+    def keywords_enabled(self) -> bool:
+        return self._table_exists(self.keyword_table)
+
+    def _matches_model(self, model_name: str, dimension: int) -> bool:
+        if not self.initialized:
+            return False
+        conn = self.connection_provider.get_connection()
+        metadata = dict(conn.execute(f"SELECT key, value FROM {self.meta_table}"))
+        return metadata.get("model_name") == model_name and metadata.get("embedding_dim") == str(dimension)
 
     def initialize(self, model_name: str, embedding_dim: int) -> None:
         with self.connection_provider.write() as conn:
@@ -567,9 +573,7 @@ class VectorStore():
                         tokenize='porter'
                     )
                 ''')
-                keywords_enabled = True
             except Exception as exc:
-                keywords_enabled = False
                 log('warn', f"VectorStore '{self.store_name}' keyword index unavailable: {exc}")
             cursor.execute(f'''
                 INSERT INTO {self.meta_table} (key, value)
@@ -582,9 +586,6 @@ class VectorStore():
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
             ''', (str(embedding_dim),))
         
-        self.keywords_enabled = keywords_enabled
-        self._schema_version = self._current_schema_version()
-
 
     def store(self, model_name: str, content: str, embedding: list[float], metadata: Mapping[str, object]) -> None:
         """
@@ -597,7 +598,7 @@ class VectorStore():
             embedding: List of floats representing the embedding vector
             metadata: Dictionary of metadata to store with the embedding
         """
-        if not self.initialized:
+        if not self._matches_model(model_name, len(embedding)):
             self.initialize(model_name, len(embedding))
         with self.connection_provider.write() as conn:
             cursor = conn.cursor()
@@ -638,7 +639,7 @@ class VectorStore():
         Returns:
             List of tuples containing (id, metadata, similarity_score)
         """
-        if not self.initialized:
+        if not self._matches_model(model_name, len(query_embedding)):
             self.initialize(model_name, len(query_embedding))
         conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
@@ -833,7 +834,7 @@ class VectorStore():
                     DELETE FROM {self.vector_table}
                 ''')
 
-            if self.keywords_enabled or self._table_exists(self.keyword_table):
+            if self.keywords_enabled:
                 cursor.execute(f'''
                     DELETE FROM {self.keyword_table}
                 ''')

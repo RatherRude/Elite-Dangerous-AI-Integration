@@ -1,5 +1,6 @@
 import copy
 import sys
+from functools import wraps
 from time import sleep
 from typing import Any, cast, final
 import os
@@ -129,9 +130,22 @@ def get_model_usage_history_payload(
         return {"error": str(e)}
 
 
+def _with_session_usage(method):
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        with use_usage_recorder(self.model_usage_store.insert):
+            return method(self, *args, **kwargs)
+    return run
+
+
 @final
 class Chat:
     def __init__(self, config: Config, plugin_manager: PluginManager, *, storage: DatabaseWorker | None = None):
+        self.model_usage_store = storage.store(ModelUsageStore) if storage else ModelUsageStore()
+        with use_usage_recorder(self.model_usage_store.insert):
+            self._initialize(config, plugin_manager, storage)
+
+    def _initialize(self, config: Config, plugin_manager: PluginManager, storage: DatabaseWorker | None):
         self.config = config  # todo: remove
         self.plugin_manager = plugin_manager
         if self.config["api_key"] == "":
@@ -321,8 +335,6 @@ class Chat:
         ) if storage else SystemDatabase()
         log("debug", "Initializing QuestDatabase...")
         self.quest_database = storage.store(QuestDatabase) if storage else QuestDatabase()
-        log("debug", "Initializing ModelUsageStore...")
-        self.model_usage_store = storage.store(ModelUsageStore) if storage else ModelUsageStore()
         log("debug", "Initializing EDKeys...")
         self.ed_keys = EDKeys(
             get_ed_appdata_path(config),
@@ -727,6 +739,7 @@ class Chat:
             log("error", traceback.format_exc())
             return {"error": str(e)}
 
+    @_with_session_usage
     def run(self):
         show_chat_message(
             "info",
@@ -1287,8 +1300,8 @@ if __name__ == "__main__":
         startup_phase = "assistant_initialization"
         storage = DatabaseWorker()
         try:
-            with use_usage_recorder(storage.store(ModelUsageStore).insert):
-                chat = Chat(config, plugin_manager, storage=storage)
+            chat = Chat(config, plugin_manager, storage=storage)
+            with use_usage_recorder(chat.model_usage_store.insert):
                 # run chat in a thread
                 stdin_thread = threading.Thread(target=bind_usage_recorder(read_stdin), args=(chat,), daemon=True)
                 stdin_thread.start()
