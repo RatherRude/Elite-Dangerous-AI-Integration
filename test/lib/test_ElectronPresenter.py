@@ -51,3 +51,33 @@ def test_plugin_attribution_and_tool_fallback():
     chat.assert_called_once_with("plugin", "Hi", plugin_event_name="Radio", avatar_url="avatar")
     presenter.on_event(ToolEvent(request=[{"function": {"name": "lookup"}}], results=[]), {})
     chat.assert_called_with("action", "lookup")
+
+
+@pytest.mark.parametrize("initial_snapshot", [True, False])
+def test_mutation_during_send_is_in_next_delta(initial_snapshot):
+    states = {"Location": {"system": "A"}}
+    published = []
+
+    def send(message):
+        if message["type"] == "states":
+            published.append(message["states"])
+            states["Location"]["system"] = "B"
+
+    presenter = ElectronPresenter(send, Mock())
+    event = StatusEvent(status={"event": "Status"})
+    if initial_snapshot:
+        presenter.snapshot(states)
+    else:
+        presenter.on_event(event, states)
+    presenter.on_event(event, states)
+    presenter.reset()
+    assert published == [{"Location": {"system": "A"}}, {"Location": {"system": "B"}}]
+
+
+@pytest.mark.parametrize("content", [None, "legacy quest", {"action": ["play_sound"]}])
+def test_invalid_quest_audio_payload_is_rendered_without_playback(content):
+    event = QuestEvent(content=content)
+    chat = Mock()
+    ElectronPresenter(Mock(), chat).on_event(event, {})
+    assert event.audio_action is None
+    chat.assert_called_once_with("quest", content)

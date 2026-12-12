@@ -20,20 +20,22 @@ class ElectronPresenter:
 
     def reset(self) -> None:
         with self._lock:
-            self._previous_states.clear()
+            self._previous_states = {}
 
     def snapshot(self, states: dict[str, Any]) -> None:
         with self._lock:
-            self.send({"type": "states", "states": states})
-            self._previous_states = copy.deepcopy(states)
+            snapshot = copy.deepcopy(states)
+            self.send({"type": "states", "states": snapshot})
+            self._previous_states = snapshot
 
     def on_event(self, event: Event, projected_states: dict[str, Any]) -> None:
         # Runtime snapshots can arrive on stdin while the event loop publishes changes.
         with self._lock:
-            for key, value in projected_states.items():
+            snapshot = copy.deepcopy(projected_states)
+            for key, value in snapshot.items():
                 if key not in self._previous_states or self._previous_states[key] != value:
                     self.send({"type": "states", "states": {key: value}})
-            self._previous_states = copy.deepcopy(projected_states)
+            self._previous_states = snapshot
             self.send({"type": "event", "event": event})
             self._show_event(event)
 
@@ -86,5 +88,5 @@ class ElectronPresenter:
             )
         if event.kind == "quest":
             event = cast(QuestEvent, event)
-            if event.content.get("action") not in ("play_sound", "npc_message"):
+            if event.audio_action is None:
                 self.chat("quest", event.content)

@@ -77,7 +77,7 @@ from lib.TTS import TTS
 from lib.StatusParser import StatusParser
 from lib.EDJournal import *
 from lib.EventManager import EventManager
-from lib.UI import emit_message
+from lib.UI import send_message, emit_message
 from lib.QuestCatalogManager import QuestCatalogManager
 from lib.SystemDatabase import SystemDatabase
 from lib.Database import ModelUsageStore, QuestDatabase, VectorStore
@@ -353,7 +353,7 @@ class Chat:
         self.listening = False
 
         log("debug", "Registering side effect...")
-        self.presenter = ElectronPresenter()
+        self.presenter = ElectronPresenter(send=send_message, chat=show_chat_message)
         self.event_manager.register_sideeffect(self.presenter.on_event)
         self.event_manager.register_sideeffect(self.on_event)
         self.event_manager.register_sideeffect(self.assistant.on_event)
@@ -380,8 +380,8 @@ class Chat:
 
     def on_event(self, event: Event, projected_states: dict[str, Any]):
         if isinstance(event, QuestEvent):
-            action_name = event.content.get("action")
-            if action_name in ("play_sound", "npc_message"):
+            action_name = event.audio_action
+            if action_name is not None:
                 self._schedule_quest_audio_event(action_name, cast(dict[str, Any], event.content))
 
         if isinstance(event, GameEvent) and event.content.get("event") == "FSDTarget":
