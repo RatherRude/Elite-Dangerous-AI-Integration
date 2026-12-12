@@ -96,10 +96,10 @@ class PluginManager:
                 if 'default_value' in field
             }
             profile = {
-                'plugin_guid': guid, 'plugin_character_id': key,
                 'name': definition.name, 'avatar': definition.avatar, 'color': definition.color,
                 'tts_voice_settings': {}, 'tts_postprocessing': {}, 'tts_speed': '1.0',
-                **(stored or {}),
+                **(stored if stored is not None else plugin.initial_character_profile(key, self.config)),
+                'plugin_guid': guid, 'plugin_character_id': key,
             }
             settings = profile.get('plugin_settings', {})
             profile['plugin_settings'] = {**settings, guid: {**defaults, **settings.get(guid, {})}}

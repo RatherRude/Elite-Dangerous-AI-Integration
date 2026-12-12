@@ -77,6 +77,10 @@ class PluginBase(ABC):
             raise ValueError('Use get_character_settings(character_id) for a character mapping')
         return self.get_character_settings('default')
 
+    def initial_character_profile(self, character_id: str, config: 'Config') -> dict[str, Any]:
+        """Supply initial presentation values only when the host creates a new profile."""
+        return {}
+
     def is_character_active(self, character_id: str) -> bool:
         """Hide an unavailable character without losing its settings."""
         return True

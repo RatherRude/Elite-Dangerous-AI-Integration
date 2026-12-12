@@ -39,6 +39,8 @@ To enable it, open **Advanced Settings -> TTS Settings** and select EDCoPilot as
 
 In this mode, COVAS:NEXT sends its response text to EDCoPilot. EDCoPilot then handles the actual voice output. Slower or delayed responses are expected because COVAS:NEXT speech is routed through EDCoPilot.
 
+When COVAS:NEXT first creates the EDCoPilot character, it checks the old **EDCoPilot Character Name / Voice** setting. If it matches a regular character's name exactly, EDCoPilot gets an independent copy of that character's avatar, color, voice settings, speed and effects. Later edits to either character stay separate. Raw voice names and unmatched values leave the new profile at its defaults.
+
 ## Read EDCoPilot Commentary Through COVAS:NEXT
 
 With the integration enabled, open **Characters** and select **Edit** below EDCoPilot. Turn on **Read EDCoPilot messages aloud** and select **Save**. You can also change EDCoPilot's name, avatar and chat color here.

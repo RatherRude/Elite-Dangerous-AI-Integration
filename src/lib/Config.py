@@ -1691,6 +1691,7 @@ def getDefaultCharacter(config: Config) -> Character:
         "tts_environment_helmet_effects_var": True,
         "tts_environment_srv_effects_var": True,
         "avatar": '',  # No avatar by default
+        "color": '',
         "event_reactions": default_event_reactions,
         "event_reaction_enabled_var": True,
         "react_to_text_local_var": True,

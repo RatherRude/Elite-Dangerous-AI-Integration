@@ -146,6 +146,69 @@ def test_commentary_does_not_apply_character_voice_settings_in_dominant_mode(com
     assert kwargs["postprocessing_layers"][0]['volume'] == 0.5
 
 
+def test_edcopilot_seeds_new_profile_from_named_character_once(commentary_plugin, monkeypatch, tmp_path):
+    from lib import Config as ConfigModule
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ConfigModule, 'get_audio_device_labels', lambda direction: {'default': 'System default'})
+    monkeypatch.setattr("lib.PluginManager.emit_message", MagicMock())
+    manifest = commentary_plugin.plugin_manifest
+    guid = manifest.guid
+    config = ConfigModule.load_config()
+    source = config['characters'][0]
+    source.update(name='Commentator', avatar='tower.png', color='#123456', tts_speed='1.4',
+                  tts_environment_damage_effects_var=False, tts_environment_srv_effects_var=True,
+                  tts_environment_helmet_effects_var=False,
+                  tts_voice_settings={'plugin:one:tts': {'voice': 'Nova'}, 'plugin:two:tts': {'voice': 'Echo'}})
+    source['tts_postprocessing']['effects']['reverb']['enabled'] = True
+    config['plugin_settings'][guid] = {'enabled': True, 'voice': 'Commentator', 'read_commentary': True}
+    ConfigModule.save_config(config)
+
+    manager = PluginManager(ConfigModule.load_config())
+    plugin = manager._initialize_plugin_settings(EDCoPilotPlugin(manifest))
+    manager.plugin_list[guid] = plugin
+    manager.register_settings()
+    saved = ConfigModule.load_config()
+    original, profile = saved['characters']
+    assert original == source
+    assert saved['plugin_settings'][guid] == {'enabled': True, 'read_commentary': True}
+    assert profile['name'] == 'EDCoPilot'
+    assert profile['plugin_guid'] == guid
+    assert profile['plugin_settings'][guid] == {'read_commentary': False, 'react_to_commentary': False}
+    assert 'personality_preset' not in profile and 'event_reactions' not in profile
+    for key in ('avatar', 'color', 'tts_speed', 'tts_voice_settings', 'tts_postprocessing',
+                'tts_environment_damage_effects_var', 'tts_environment_srv_effects_var',
+                'tts_environment_helmet_effects_var'):
+        assert profile[key] == source[key]
+    manager.config['characters'][0]['tts_voice_settings']['plugin:one:tts']['voice'] = 'Changed'
+    manager.config['characters'][0]['tts_postprocessing']['effects']['reverb']['enabled'] = False
+    copied = manager.config['characters'][1]
+    assert copied['tts_voice_settings']['plugin:one:tts']['voice'] == 'Nova'
+    assert copied['tts_postprocessing']['effects']['reverb']['enabled'] is True
+
+    # An existing profile wins even if a backup reintroduces the old setting.
+    saved['plugin_settings'][guid]['voice'] = 'Commentator'
+    profile['avatar'] = 'custom.png'
+    profile['tts_voice_settings'] = {}
+    manager.on_settings_changed(saved)
+    assert plugin.character['avatar'] == 'custom.png'
+    assert plugin.character['tts_voice_settings'] == {}
+    assert len(saved['characters']) == 2
+
+
+@pytest.mark.parametrize('voice', ['', 'raw-voice', 'commentator', 'Other plugin'])
+def test_edcopilot_requires_an_exact_regular_character_match(commentary_plugin, voice):
+    guid = commentary_plugin.plugin_manifest.guid
+    config = {'plugin_settings': {guid: {'voice': voice}}, 'characters': [
+        {'name': 'Commentator', 'avatar': 'other.png'},
+        {'name': 'Other plugin', 'plugin_guid': 'other', 'avatar': 'other.png'},
+    ]}
+    plugin = PluginManager(config)._initialize_plugin_settings(EDCoPilotPlugin(commentary_plugin.plugin_manifest))
+    assert plugin.character['avatar'] == 'assets/EDCoPilot.png'
+    assert plugin.character['tts_voice_settings'] == {}
+    assert plugin.settings == {'voice': voice}
+
+
 def test_edcopilot_uses_only_owned_character_settings(commentary_plugin, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     guid = commentary_plugin.plugin_manifest.guid

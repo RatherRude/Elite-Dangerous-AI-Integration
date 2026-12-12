@@ -2,6 +2,7 @@ import queue
 import threading
 import time
 import traceback
+from copy import deepcopy
 from typing import Any, override, Optional, Iterable, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -407,6 +408,25 @@ class EDCoPilotPlugin(PluginBase):
                     handles_speech_presentation=True,
                 ),
             ]
+
+    def initial_character_profile(self, character_id: str, config: Config) -> dict[str, Any]:
+        # The old voice field accepted either an exact character name or a raw TTS voice.
+        name = self.settings.get('voice')
+        if character_id != 'default' or not isinstance(name, str) or not name.strip():
+            return {}
+        source = next((row for row in config['characters']
+                       if not row.get('plugin_guid') and row.get('name') == name), None)
+        if source is None:
+            return {}
+
+        fields = (
+            'avatar', 'color', 'tts_voice_settings', 'tts_speed', 'tts_postprocessing',
+            'tts_environment_damage_effects_var', 'tts_environment_helmet_effects_var',
+            'tts_environment_srv_effects_var',
+        )
+        profile = {key: deepcopy(source[key]) for key in fields if key in source and source[key] not in (None, '')}
+        self.settings.pop('voice')
+        return profile
 
     def is_character_active(self, character_id: str) -> bool:
         return self.is_installed() and bool(self.settings.get('enabled', False))
