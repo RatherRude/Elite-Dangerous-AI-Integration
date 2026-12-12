@@ -570,24 +570,108 @@ class SystemDatabase:
                 merged.append(genus)
         return merged
 
+    def _record_lookup_failure(self, name, update):
+        # A failed cache write must not suppress a fallback lookup or cancel sibling requests.
+        try:
+            self._merge_system_info(name, None, update)
+        except Exception as error:
+            log("error", f"Could not cache lookup failure for {name}", error)
+
+    @staticmethod
+    def _merge_signals(existing, fetched):
+        merged = [dict(signal) for signal in existing or [] if isinstance(signal, dict)]
+        for signal in fetched or []:
+            if not isinstance(signal, dict):
+                continue
+            names = {signal.get("Type"), signal.get("Type_Localised")} - {None, ""}
+            local = next((entry for entry in merged if names.intersection(
+                (entry.get("Type"), entry.get("Type_Localised"))
+            )), None)
+            if local is None:
+                merged.append(dict(signal))
+            else:
+                # The journal may already have newer counts and localized identifiers.
+                for key, value in signal.items():
+                    local.setdefault(key, value)
+        return merged
+
+    @staticmethod
+    def _named_entries(existing, fetched):
+        """Yield matching entries and append newly discovered stations or rings."""
+        by_name = {item["name"].casefold(): item for item in existing
+                   if isinstance(item, dict) and isinstance(item.get("name"), str)}
+        for remote in fetched or []:
+            if not isinstance(remote, dict) or not isinstance(remote.get("name"), str):
+                continue
+            key = remote["name"].casefold()
+            if key not in by_name:
+                by_name[key] = {"name": remote["name"]}
+                existing.append(by_name[key])
+            yield by_name[key], remote
+
+    def _merge_stations(self, info, fetched):
+        stations = list(info.get("stations") or [])
+        for local, remote in self._named_entries(stations, fetched):
+            for key, value in remote.items():
+                if key == "services":
+                    services = list(local.get("services") or [])
+                    for service in value or []:
+                        if service not in services:
+                            services.append(service)
+                    local[key] = services
+                elif key not in local or value not in (None, "Unknown", "None", ""):
+                    local[key] = value
+        info["stations"] = stations
+
+    def _merge_rings(self, existing, fetched):
+        rings = list(existing or [])
+        for local, remote in self._named_entries(rings, fetched):
+            for key, value in remote.items():
+                local[key] = self._merge_signals(local.get(key), value) if key == "signals" else value
+        return rings
+
+    def _body_id(self, body):
+        raw = body.get("bodyId")
+        return self._normalize_body_id(body.get("body_id") if raw is None else raw)
+
     def _merge_bodies(self, info, fetched):
         # Read the latest journal data inside the merge lock, after the HTTP response.
         bodies = list(info.get("bodies") or [])
-        by_id = {
-            self._normalize_body_id(b.get("bodyId", b.get("body_id"))): b
-            for b in bodies if isinstance(b, dict)
-        }
+        by_id = {}
+        by_name = {}
+
+        def index(body):
+            body_id = self._body_id(body)
+            if body_id is not None:
+                by_id[body_id] = body
+            if body.get("name"):
+                by_name[body["name"].casefold()] = body
+
+        for body in bodies:
+            if isinstance(body, dict):
+                index(body)
         for remote in fetched:
-            body_id = self._normalize_body_id(remote.get("bodyId", remote.get("body_id")))
-            local = by_id.get(body_id) if body_id is not None else None
+            body_id = self._body_id(remote)
+            local = by_id.get(body_id)
+            if local is None and remote.get("name"):
+                candidate = by_name.get(remote["name"].casefold())
+                if candidate is not None and (body_id is None or self._body_id(candidate) is None):
+                    local = candidate
             if local is None:
-                bodies.append(remote)
-                continue
-            if "genuses" in remote:
-                local["genuses"] = self._merge_genuses(local.get("genuses"), remote["genuses"] or [])
+                local = {}
+                bodies.append(local)
+            if body_id is not None:
+                local["bodyId"] = body_id
             for key, value in remote.items():
-                if key not in ("genuses", "bodyId", "body_id"):
+                if key == "genuses":
+                    local[key] = self._merge_genuses(local.get(key), value or [])
+                elif key == "signals":
+                    local[key] = self._merge_signals(local.get(key), value)
+                elif key == "rings":
+                    local[key] = self._merge_rings(local.get(key), value)
+                elif key not in ("bodyId", "body_id"):
                     local[key] = value
+            index(local)
         info["bodies"] = bodies
 
     def _merge_metadata(self, name, metadata):
@@ -644,7 +728,7 @@ class SystemDatabase:
             error_msg = str(e)
             log('error', f"Error fetching system info for {system_name}: {error_msg}", traceback.format_exc())
 
-            self._merge_system_info(system_name, None, lambda info: info.update(error=error_msg))
+            self._record_lookup_failure(system_name, lambda info: info.update(error=error_msg))
 
         # Fetch station info from EDSM
         try:
@@ -684,13 +768,13 @@ class SystemDatabase:
                 if station.get("type") != "Fleet Carrier"
             ]
 
-            self._merge_system_info(system_name, star_address, lambda info: info.update(stations=stations))
+            self._merge_system_info(system_name, star_address, lambda info: self._merge_stations(info, stations))
 
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error fetching station info for {system_name}: {error_msg}", traceback.format_exc())
 
-            self._merge_system_info(system_name, None, lambda info: info.setdefault("stations", []))
+            self._record_lookup_failure(system_name, lambda info: info.setdefault("stations", []))
 
         try:
             self._update_stations_from_spansh(system_name)
@@ -720,7 +804,7 @@ class SystemDatabase:
             error_msg = str(e)
             log('error', f"Error fetching bodies for {system_name}: {error_msg}", traceback.format_exc())
 
-            self._merge_system_info(system_name, None, lambda info: info.setdefault("bodies", []))
+            self._record_lookup_failure(system_name, lambda info: info.setdefault("bodies", []))
 
         try:
             self._update_bodies_from_spansh(system_name)
@@ -845,7 +929,7 @@ class SystemDatabase:
             error_msg = str(e)
             log('error', f"Error fetching system info async for {system_name}: {error_msg}", traceback.format_exc())
 
-            self._merge_system_info(system_name, None, lambda info: info.update(error=error_msg))
+            self._record_lookup_failure(system_name, lambda info: info.update(error=error_msg))
 
     async def _fetch_stations_async(self, session: aiohttp.ClientSession, system_name: str) -> None:
         """Fetch station info from EDSM API asynchronously"""
@@ -894,13 +978,13 @@ class SystemDatabase:
                     if station.get("type") != "Fleet Carrier"
                 ]
 
-                self._merge_system_info(system_name, star_address, lambda info: info.update(stations=stations))
+                self._merge_system_info(system_name, star_address, lambda info: self._merge_stations(info, stations))
 
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error fetching station info async for {system_name}: {error_msg}", traceback.format_exc())
 
-            self._merge_system_info(system_name, None, lambda info: info.setdefault("stations", []))
+            self._record_lookup_failure(system_name, lambda info: info.setdefault("stations", []))
 
         try:
             await self._update_stations_from_spansh_async(session, system_name)
@@ -931,7 +1015,7 @@ class SystemDatabase:
             error_msg = str(e)
             log('error', f"Error fetching bodies async for {system_name}: {error_msg}", traceback.format_exc())
 
-            self._merge_system_info(system_name, None, lambda info: info.setdefault("bodies", []))
+            self._record_lookup_failure(system_name, lambda info: info.setdefault("bodies", []))
 
         try:
             await self._update_bodies_from_spansh_async(session, system_name)
@@ -1241,7 +1325,7 @@ class SystemDatabase:
             if "signals" in spansh_body:
                 mapped_signals = self._map_spansh_signals(spansh_body.get("signals"))
                 if mapped_signals is not None:
-                    body_entry["signals"] = mapped_signals
+                    body_entry["signals"] = self._merge_signals(body_entry.get("signals"), mapped_signals)
                     updated = True
 
             if "genuses" in spansh_body:
@@ -1274,7 +1358,7 @@ class SystemDatabase:
                                 continue
                             mapped_signals = self._map_spansh_signals(spansh_ring.get("signals"))
                             if mapped_signals is not None:
-                                ring["signals"] = mapped_signals
+                                ring["signals"] = self._merge_signals(ring.get("signals"), mapped_signals)
                                 updated = True
                             break
 
@@ -1386,10 +1470,7 @@ class SystemDatabase:
 
             # Mark systems with error
             for system_name in chunk:
-                try:
-                    self._merge_system_info(system_name, None, lambda info: info.update(error=error_msg))
-                except Exception as update_err:
-                    log('error', f"Error updating system {system_name} with error info: {update_err}")
+                self._record_lookup_failure(system_name, lambda info: info.update(error=error_msg))
 
     def _schedule_fetch(self, names: list[str], chunk_size: int | None) -> None:
         with self._fetch_locks_lock:

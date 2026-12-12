@@ -111,3 +111,62 @@ def test_body_refresh_preserves_journal_scans_and_local_only_bodies(systems):
         genus = bodies[body]["genuses"][0]
         assert genus["scanned"] is True
         assert genus["Species"] == "Recorded"
+
+
+def test_station_refresh_preserves_journal_and_spansh_data(systems):
+    db, _ = systems
+    info = {"stations": [{"name": "Journal only"}, {
+        "name": "Galileo", "hasLargePad": True, "services": ["market"], "economy": "Tourism"
+    }]}
+    db._merge_stations(info, [
+        {"name": "GALILEO", "services": [], "economy": "None"},
+        {"name": "Galileo", "services": ["market", "shipyard"]},
+    ])
+    assert info["stations"] == [{"name": "Journal only"}, {
+        "name": "Galileo", "hasLargePad": True, "services": ["market", "shipyard"], "economy": "Tourism"
+    }]
+
+
+def test_missing_body_ids_and_duplicates_are_matched_on_refresh(systems):
+    db, _ = systems
+    info = {"bodies": [{"bodyId": None, "body_id": 0, "name": "Sol"}]}
+    page = [{"bodyId": "0", "name": "Sun"}, {"bodyId": None, "name": "Earth"},
+            {"name": "EARTH"}, {"bodyId": 2, "name": "Mars"}, {"bodyId": 2, "type": "Planet"}]
+    db._merge_bodies(info, page)
+    db._merge_bodies(info, page)
+    assert len(info["bodies"]) == 3
+    assert info["bodies"][0]["bodyId"] == 0
+    assert info["bodies"][2]["type"] == "Planet"
+
+
+def test_edsm_and_spansh_keep_local_body_and_ring_signals(systems):
+    db, owner = systems
+
+    def scenario():
+        def update(info):
+            signals = [{"Type": "$Journal;", "Type_Localised": "Journal", "Count": 3}]
+            info["bodies"] = [{"bodyId": 0, "signals": signals, "rings": [{"name": "A", "signals": signals}]}]
+            db._merge_bodies(info, [{"bodyId": 0, "signals": [], "rings": [{"name": "A", "mass": 5}]}])
+
+        db._merge_system_info("Sol", 42, update)
+        signals = [{"name": "Journal", "count": 1}, {"name": "Spansh", "count": 2}]
+        db._merge_spansh_bodies("Sol", [{"body_id": 0, "signals": signals,
+                                         "rings": [{"name": "A", "signals": signals}]}])
+        return db._get_system_record("Sol")["system_info"]["bodies"][0]
+
+    body = owner.submit(scenario).result()
+    assert body["rings"][0]["mass"] == 5
+    for target in [body, body["rings"][0]]:
+        assert [(s["Type"], s["Count"]) for s in target["signals"]] == [("$Journal;", 3), ("Spansh", 2)]
+
+
+@pytest.mark.parametrize("kind", ["stations", "bodies"])
+def test_failed_cache_write_does_not_skip_fallback(systems, monkeypatch, kind):
+    db, _ = systems
+    fallback = AsyncMock()
+    monkeypatch.setattr(db, f"_update_{kind}_from_spansh_async", fallback)
+    monkeypatch.setattr(db, "_merge_system_info", MagicMock(side_effect=RuntimeError("busy")))
+    session = MagicMock()
+    session.get.side_effect = TimeoutError("offline")
+    asyncio.run(getattr(db, f"_fetch_{kind}_async")(session, "Sol"))
+    fallback.assert_awaited_once_with(session, "Sol")
