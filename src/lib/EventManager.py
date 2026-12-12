@@ -12,6 +12,7 @@ from .DatabaseWorker import DatabaseWorker
 from .Database import default_connection_provider, EventStore, KeyValueStore, VectorStore
 from .EDJournal import *
 from .Event import Event, EventClasses, GameEvent, ConversationEvent, MemoryEvent, PluginEvent, StatusEvent, ToolEvent, ToolProcessingEvent, ExternalEvent, ProjectedEvent, QuestEvent
+from .Logger import bind_usage_recorder
 from .Logger import log, show_chat_message
 
 import threading
@@ -155,7 +156,7 @@ class EventManager:
         self._retry_batch: list[Event] = []
         self._timer_interval = 10.0
         self._timer_stop_event = threading.Event()
-        self._timer_thread = threading.Thread(target=self._run_projection_timer, daemon=True)
+        self._timer_thread = threading.Thread(target=bind_usage_recorder(self._run_projection_timer), daemon=True)
 
         min_history_id, max_history_id = self.load_history()
         self.min_history_id = min_history_id

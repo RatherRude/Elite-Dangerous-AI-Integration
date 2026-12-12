@@ -9,6 +9,7 @@ import speech_recognition as sr
 from pysilero_vad import SileroVoiceActivityDetector
 
 from .Audio import PCMInput
+from .Logger import bind_usage_recorder
 from .Logger import (
     AudioUsageStats,
     LatencyUsageStats,
@@ -99,6 +100,7 @@ class STT:
 
     def __init__(self, stt_model: STTModel | None, input_device_name, required_word=None):
         self.stt_model = stt_model
+        self._log_usage = bind_usage_recorder(log_stt_usage)
         self.vad = SileroVoiceActivityDetector()
         self.input_device_name = input_device_name
         self.required_word = required_word
@@ -319,7 +321,7 @@ class STT:
         if self.required_word and self.required_word.lower() not in text.lower():
             return ''
 
-        log_stt_usage(
+        self._log_usage(
             "speech",
             stt_model=self.stt_model,
             latency_usage=LatencyUsageStats(response_ms=processing_time * 1000),

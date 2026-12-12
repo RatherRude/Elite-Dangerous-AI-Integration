@@ -8,7 +8,7 @@ import io
 import datetime
 import logging
 import atexit
-from functools import lru_cache, wraps
+from functools import wraps
 from dataclasses import dataclass
 from pythonjsonlogger.json import JsonFormatter
 from opentelemetry import trace
@@ -390,7 +390,19 @@ def use_usage_recorder(recorder: UsageRecorder) -> Iterator[None]:
         _usage_recorder.reset(token)
 
 
-@lru_cache(maxsize=1)
+def bind_usage_recorder(target):
+    """Capture only the caller's usage sink when starting a session thread."""
+    recorder = _usage_recorder.get()
+    if recorder is None:
+        return target
+
+    @wraps(target)
+    def run(*args, **kwargs):
+        with use_usage_recorder(recorder):
+            return target(*args, **kwargs)
+    return run
+
+
 def _default_usage_recorder() -> UsageRecorder:
     from .Database import ModelUsageStore
 

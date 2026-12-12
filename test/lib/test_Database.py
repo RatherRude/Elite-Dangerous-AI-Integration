@@ -462,3 +462,21 @@ def test_model_usage_store_time_window_history(model_usage_store: ModelUsageStor
     assert rows[0]["timestamp"] == "2026-03-20T10:00:00.000000Z"
     assert rows[0]["payload"]["context"] == "genui"
     assert rows[0]["payload"]["model_usage"]["total_tokens"] == 22
+
+
+def test_vector_store_transactional_schema_and_first_search(vector_store):
+    provider = vector_store.connection_provider
+    vector = [0.2, 0.3, 0.4]
+    with pytest.raises(ValueError, match="rollback"):
+        with provider.transaction():
+            vector_store.store("model", "memory", vector, {})
+            assert vector_store.search("memory", "model", vector)
+            vector_store.delete("1")
+            assert not vector_store.search("memory", "model", vector)
+            raise ValueError("rollback")
+    assert not vector_store.initialized
+    with provider.transaction():
+        vector_store.store("model", "memory", vector, {})
+    assert vector_store.search("memory", "model", vector)
+    reopened = VectorStore(vector_store.store_name, connection_provider=provider)
+    assert reopened.search("memory", "model", vector)
