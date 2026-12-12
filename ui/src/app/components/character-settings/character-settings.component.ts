@@ -7,11 +7,12 @@ import {
     MatLabel,
 } from "@angular/material/form-field";
 import { MatIcon } from "@angular/material/icon";
-import { MatOptgroup, MatOption, MatSelect, MatSelectChange } from "@angular/material/select";
+import { MatOption, MatSelect } from "@angular/material/select";
 import { combineLatest, Subscription } from "rxjs";
 import {
     Config,
     ConfigService,
+    PluginCharacter,
 } from "../../services/config.service";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { FormsModule } from "@angular/forms";
@@ -42,9 +43,9 @@ import {MatSlideToggle} from "@angular/material/slide-toggle";
 import { MatExpansionModule } from "@angular/material/expansion";
 import { ChatService } from "../../services/chat.service";
 import { SettingsGridComponent } from "../settings-grid/settings-grid.component";
-import { openPluginCharacterEditor, PluginCharacterLinkComponent } from './plugin-character-link.component';
-
-import { ModelProviderDefinition, providerVoiceDisplayValue, SettingsGrid, voiceSettingsContext } from "../../services/plugin-settings";
+import { CharacterAvatarDirective } from './character-avatar.directive';
+import { PluginCharacterEditorComponent, EditorData } from './plugin-character-editor.component';
+import { hostPresentsSpeech, ModelProviderDefinition, providerVoiceDisplayValue, SettingsGrid, voiceSettingsContext } from "../../services/plugin-settings";
 
 interface PromptSettings {
     // Existing settings
@@ -109,14 +110,17 @@ interface LowHighPassPresetOption {
         MatSlideToggle,
         MatExpansionModule,
         SettingsGridComponent,
-        MatOptgroup,
-        PluginCharacterLinkComponent,
+        CharacterAvatarDirective,
+        PluginCharacterEditorComponent,
     ],
     templateUrl: "./character-settings.component.html",
     styleUrl: "./character-settings.component.scss",
 })
 export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
-    readonly pluginCharacters$ = this.configService.activePluginCharacters$;
+    pluginCharacters: PluginCharacter[] = [];
+    editingPlugin: EditorData | null = null;
+    private pluginCharactersSubscription: Subscription;
+
     @ViewChild("characterOverview") private characterOverview?: ElementRef<HTMLElement>;
     @ViewChildren("avatarPreviewSvg") private avatarPreviewSvgElements?: QueryList<ElementRef<HTMLDivElement>>;
     private readonly svgStateClasses = ["listening", "speaking", "thinking", "acting"];
@@ -219,6 +223,12 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         private sanitizer: DomSanitizer,
         private chatService: ChatService,
     ) {
+        this.pluginCharactersSubscription = this.configService.activePluginCharacters$.subscribe(profiles => {
+            this.pluginCharacters = profiles;
+            if (!profiles.some(profile => profile.plugin_guid === this.editingPlugin?.profile.plugin_guid)) {
+                this.editingPlugin = null;
+            }
+        });
         this.configSubscription = this.configService.config$.subscribe(
             (config) => {
                 this.config = config as ConfigWithCharacters;
@@ -261,6 +271,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         if (this.avatarMimeSubscription) {
             this.avatarMimeSubscription.unsubscribe();
         }
+        this.pluginCharactersSubscription.unsubscribe();
         this.pluginProvidersSubscription.unsubscribe();
         if (this.avatarPreviewSvgElementsSubscription) {
             this.avatarPreviewSvgElementsSubscription.unsubscribe();
@@ -985,13 +996,16 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     // Character Management Methods
-    onCharacterSelect({ source, value }: MatSelectChange) {
-        if (typeof value !== "number") {
-            source.value = this.selectedCharacterIndex;
-            void openPluginCharacterEditor(this.configService, this.dialog, value);
-            return;
-        }
-        const index = value;
+    editPluginCharacter(profile: PluginCharacter): void {
+        const provider = this.selectedTtsProvider;
+        this.editingPlugin = {
+            profile, provider,
+            hostSpeech: hostPresentsSpeech(this.config?.tts_provider, provider ?? undefined),
+            providerDefaults: provider ? this.config?.plugin_settings?.[provider.plugin_guid] : undefined,
+        };
+    }
+
+    onCharacterSelect(index: number) {
         if (!this.config) return;
 
         // Check if we're in edit mode with unsaved changes

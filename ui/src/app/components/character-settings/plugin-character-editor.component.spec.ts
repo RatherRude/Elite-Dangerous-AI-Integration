@@ -1,4 +1,4 @@
-import { MAT_DIALOG_DATA, MatDialog, MatDialogRef } from '@angular/material/dialog';
+import { MatDialog } from '@angular/material/dialog';
 import { TestBed } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { of, Subject } from 'rxjs';
@@ -7,9 +7,6 @@ import { ConfigService, PluginCharacter } from '../../services/config.service';
 import { ModelProviderDefinition } from '../../services/plugin-settings';
 import { BaseMessage, TauriService } from '../../services/tauri.service';
 import { PluginCharacterEditorComponent } from './plugin-character-editor.component';
-import { PluginCharacterLinkComponent } from './plugin-character-link.component';
-import { hostPresentsSpeech, selectedSpeechProvider } from '../../services/plugin-settings';
-import { AvatarService } from '../../services/avatar.service';
 
 describe('Plugin character editing', () => {
     const providerRef = 'plugin:synth:tts';
@@ -22,16 +19,18 @@ describe('Plugin character editing', () => {
         };
         const config = jasmine.createSpyObj<ConfigService>('config', ['updatePluginCharacter']);
         const dialog = jasmine.createSpyObj<MatDialog>('dialog', ['open']);
-        const ref = jasmine.createSpyObj<MatDialogRef<PluginCharacterEditorComponent>>('ref', ['close']);
-        const editor = new PluginCharacterEditorComponent({
+        const editor = new PluginCharacterEditorComponent(config, dialog);
+        const saved = jasmine.createSpy();
+        editor.saved.subscribe(saved);
+        editor.data = {
             profile, provider: { plugin_guid: 'synth', id: 'tts' } as ModelProviderDefinition,
             providerDefaults: { speed: 1.2 }, hostSpeech: true,
-        }, config, dialog, ref);
-        return { editor, config, ref, profile, dialog };
+        };
+        return { editor, config, saved, profile, dialog };
     }
 
     it('edits the plugin only and preserves other providers and the original until saved', async () => {
-        const { editor, profile, config, ref } = setup();
+        const { editor, profile, config, saved } = setup();
         expect(editor.getVoice('speed', 1)).toBe(1.2);
         editor.setVoice('voice', 'Tower');
         editor.setField('read_commentary', true);
@@ -41,18 +40,18 @@ describe('Plugin character editing', () => {
         expect(config.updatePluginCharacter).toHaveBeenCalledOnceWith('copilot', {
             read_commentary: true, tts_voice_settings: { [providerRef]: { voice: 'Tower' }, other: { voice: 'Other' } },
         });
-        expect(ref.close).toHaveBeenCalled();
+        expect(saved).toHaveBeenCalled();
     });
 
     it('leaves a cancelled avatar selection alone and keeps the draft on send failure', async () => {
-        const { editor, config, dialog, ref } = setup();
+        const { editor, config, dialog, saved } = setup();
         dialog.open.and.returnValue({ afterClosed: () => of(undefined) } as any);
         editor.chooseAvatar();
         expect(editor.changes).toEqual({});
         editor.setField('name', 'Tower');
         config.updatePluginCharacter.and.rejectWith(new Error('offline'));
         await editor.save();
-        expect(ref.close).not.toHaveBeenCalled();
+        expect(saved).not.toHaveBeenCalled();
         expect(editor.draft.name).toBe('Tower');
         expect(editor.error).toBeTruthy();
     });
@@ -72,13 +71,13 @@ describe('Plugin character editing', () => {
     });
 
     it('edits a schema-less provider voice even without a legacy field', async () => {
-        const {editor, config, ref} = setup();
+        const {editor, config} = setup();
         await TestBed.configureTestingModule({
             imports: [PluginCharacterEditorComponent, NoopAnimationsModule],
-            providers: [{provide: MAT_DIALOG_DATA, useValue: editor.data}, {provide: ConfigService, useValue: config},
-                        {provide: MatDialogRef, useValue: ref}],
+            providers: [{provide: ConfigService, useValue: config}],
         }).compileComponents();
         const fixture = TestBed.createComponent(PluginCharacterEditorComponent);
+        fixture.componentRef.setInput('data', editor.data);
         fixture.detectChanges();
         await fixture.whenStable();
         const fields = Array.from(fixture.nativeElement.querySelectorAll('mat-form-field')) as HTMLElement[];
@@ -135,20 +134,5 @@ describe('Plugin character editing', () => {
         expect(editor.getVoice('voice', '')).toBe('Tower');
         editor.data.hostSpeech = false;
         expect(editor.showVoice).toBeFalse();
-    });
-
-    it('opens the shared editor using the selected provider, not the speaker’s plugin', async () => {
-        const { profile, dialog } = setup();
-        const provider = { plugin_guid: 'synth', id: 'tts', kind: 'tts', handles_speech_presentation: true } as ModelProviderDefinition;
-        const config = jasmine.createSpyObj<ConfigService>('config', ['getCurrentConfig'], {plugin_model_providers$: of([provider])});
-        config.getCurrentConfig.and.returnValue({tts_provider: providerRef} as any);
-        const entry = new PluginCharacterLinkComponent(config, dialog, {} as AvatarService);
-        entry.profile = profile;
-        await entry.edit();
-        expect(dialog.open).toHaveBeenCalledWith(PluginCharacterEditorComponent, jasmine.objectContaining({
-            data: jasmine.objectContaining({profile, provider, hostSpeech: false}),
-        }));
-        expect(hostPresentsSpeech('plugin:synth:other', selectedSpeechProvider('plugin:synth:other', [provider]))).toBeTrue();
-        expect(hostPresentsSpeech('none')).toBeFalse();
     });
 });

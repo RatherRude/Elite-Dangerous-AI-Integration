@@ -77,6 +77,10 @@ mat-slide-toggle {
   min-width: 100px;
 }
 
+.character-buttons button:only-child {
+  flex: 0 1 calc((100% - 30px) / 4);
+}
+
 .character-buttons .secondary-character-button:not(:disabled) {
   --mdc-protected-button-container-color: var(--hud-cyan-dark) !important;
   --mdc-protected-button-label-text-color: var(--hud-cyan) !important;
@@ -453,6 +457,13 @@ ul {
 
       .avatar-full-image.acting {
         transform: translate(-50%, -50%);
+      }
+
+      .avatar-full-image.avatar-preview-image--single {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        transform: none;
       }
 
       .avatar-preview-svg {

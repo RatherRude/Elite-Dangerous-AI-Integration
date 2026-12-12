@@ -41,15 +41,13 @@ In this mode, COVAS:NEXT sends its response text to EDCoPilot. EDCoPilot then ha
 
 ## Read EDCoPilot Commentary Through COVAS:NEXT
 
-The **Read out EDCoPilot commentary** setting lets COVAS:NEXT voice EDCoPilot commentary through COVAS:NEXT's current TTS setup.
+With the integration enabled, open **Characters** and select **Edit** below EDCoPilot. Turn on **Read EDCoPilot messages aloud** and select **Save**. You can also change EDCoPilot's name, avatar and chat color here.
 
-If EDCoPilot sends an interrupting phrase, COVAS:NEXT stops its current TTS before reading the EDCoPilot commentary. You can set **EDCoPilot Voice** to choose which COVAS:NEXT character voice should read EDCoPilot commentary.
-
-When you select a character by name, commentary uses that character's full voice settings for the current TTS provider, including provider-specific instructions and options, along with the character's TTS post-processing settings.
+When COVAS:NEXT handles speech, the editor shows the voice settings for your current provider. EDCoPilot can use its own voice without changing the main character. An interrupting phrase from EDCoPilot stops the current speech before the commentary begins.
 
 ## React to EDCoPilot Commentary
 
-The **React to EDCoPilot commentary** setting lets EDCoPilot commentary become an event that COVAS:NEXT can react to.
+The **Let my assistant reply to EDCoPilot** setting in the same editor lets EDCoPilot commentary become an event that COVAS:NEXT can react to.
 
 This is disabled by default. Enable it only if you want COVAS:NEXT to generate responses based on EDCoPilot's spoken commentary.
 

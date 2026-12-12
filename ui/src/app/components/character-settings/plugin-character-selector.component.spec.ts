@@ -12,11 +12,10 @@ import { ConfirmationDialogService } from '../../services/confirmation-dialog.se
 import { TauriService } from '../../services/tauri.service';
 import { GeneralSettingsComponent } from '../general-settings/general-settings.component';
 import { CharacterSettingsComponent } from './character-settings.component';
-import { PluginCharacterEditorComponent } from './plugin-character-editor.component';
 
 describe('Plugin speaker selection', () => {
     for (const page of [CharacterSettingsComponent, GeneralSettingsComponent]) {
-        it(`lists EDCoPilot in ${page.name} without making it the assistant`, async () => {
+        it(`keeps EDCoPilot out of the assistant selector in ${page.name}`, async () => {
             const output$ = new Subject<unknown>();
             const primary = { name: 'COVAS', personality_preset: 'custom', character: 'Pilot', event_reactions: {} };
             const characters = [primary, { ...primary, name: 'Orion' }];
@@ -45,20 +44,65 @@ describe('Plugin speaker selection', () => {
             }
             output$.next({ type: 'config', config: { characters, active_character_index: 0, tts_provider: 'none' } });
             fixture.detectChanges();
-            const profile = { plugin_guid: 'edcp', active: true, character: { name: 'EDCoPilot' }, settings_config: [] };
+            const profile = {
+                plugin_guid: 'edcp', active: true, character: { name: 'EDCoPilot', avatar: 'assets/EDCoPilot.png', read_commentary: false },
+                settings_config: [{ key: 'commentary', label: 'Commentary', fields: [
+                    { key: 'read_commentary', type: 'toggle', label: 'Read EDCoPilot messages aloud', default_value: false },
+                ] }],
+            };
             output$.next({ type: 'plugin_characters', characters: [profile] });
-            const select = await TestbedHarnessEnvironment.loader(fixture).getHarness(MatSelectHarness);
-            await select.open();
-            await select.clickOptions({ text: /EDCoPilot/ });
-            expect(open).toHaveBeenCalledWith(PluginCharacterEditorComponent, jasmine.objectContaining({
-                data: jasmine.objectContaining({ profile }),
-            }));
-            expect(setActiveCharacter).not.toHaveBeenCalled();
-            expect(await select.getValueText()).toContain('COVAS');
-            output$.next({ type: 'plugin_characters', characters: [{ ...profile, active: false }] });
+            const loader = TestbedHarnessEnvironment.loader(fixture);
+            const select = await loader.getHarness(MatSelectHarness);
             await select.open();
             expect(await select.getOptions({ text: /EDCoPilot/ })).toHaveSize(0);
-            await select.clickOptions({ text: /Orion/ });
+            await select.close();
+            if (fixture.componentInstance instanceof CharacterSettingsComponent) {
+                const root: HTMLElement = fixture.nativeElement;
+                const edit = () => root.querySelector<HTMLButtonElement>('[aria-label="Edit EDCoPilot"]')!;
+                const row = edit().closest('section')!;
+                expect(row.previousElementSibling?.textContent).toContain('COVAS');
+                expect(row.nextElementSibling?.textContent).toContain('Clear Conversation');
+                const update = spyOn(TestBed.inject(ConfigService), 'updatePluginCharacter').and.resolveTo();
+                const startEditing = async () => {
+                    edit().click();
+                    fixture.detectChanges();
+                    await Promise.resolve();
+                    expect(open).not.toHaveBeenCalled();
+                    expect(root.textContent).toContain('Read EDCoPilot messages aloud');
+                    expect(root.querySelector('#character-creation')).toBeNull();
+                    const input = root.querySelector<HTMLInputElement>('app-plugin-character-editor input:not(:disabled)')!;
+                    expect(input.value).toBe('EDCoPilot');
+                    input.value = 'Tower';
+                    input.dispatchEvent(new Event('input'));
+                    fixture.detectChanges();
+                    return root.querySelectorAll<HTMLButtonElement>('.character-buttons button');
+                };
+                (await startEditing())[1].click();
+                fixture.detectChanges();
+                expect(update).not.toHaveBeenCalled();
+                (await startEditing())[0].click();
+                await fixture.whenStable();
+                fixture.detectChanges();
+                expect(update).toHaveBeenCalledOnceWith('edcp', { name: 'Tower' });
+                expect(setActiveCharacter).not.toHaveBeenCalled();
+                expect(edit()).toBeTruthy();
+                output$.next({ type: 'plugin_characters', characters: [{ ...profile, active: false }] });
+                fixture.detectChanges();
+                expect(edit()).toBeNull();
+                output$.next({ type: 'config', config: { characters, active_character_index: 1, tts_provider: 'none' } });
+                fixture.detectChanges();
+                root.querySelector<HTMLButtonElement>('.character-buttons button')!.click();
+                fixture.detectChanges();
+                expect(root.querySelector('#character-creation')).toBeTruthy();
+                root.querySelector<HTMLButtonElement>('.character-buttons button')!.click();
+                fixture.detectChanges();
+                expect(root.querySelector('#character-creation')).toBeNull();
+                output$.next({ type: 'config', config: { characters, active_character_index: 0, tts_provider: 'none' } });
+            }
+            const current = await loader.getHarness(MatSelectHarness);
+            expect(await current.getValueText()).toContain('COVAS');
+            await current.open();
+            await current.clickOptions({ text: /Orion/ });
             expect(setActiveCharacter).toHaveBeenCalledOnceWith(1);
         });
     }

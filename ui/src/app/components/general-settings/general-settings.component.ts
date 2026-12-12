@@ -1,4 +1,3 @@
-import { openPluginCharacterEditor } from '../character-settings/plugin-character-link.component';
 import { Component, ElementRef, EventEmitter, OnDestroy, Output, ViewChild } from "@angular/core";
 import { CommonModule } from "@angular/common";
 import { DomSanitizer, SafeHtml } from "@angular/platform-browser";
@@ -19,7 +18,7 @@ import {
     MatLabel,
 } from "@angular/material/form-field";
 import { MatSlideToggle } from "@angular/material/slide-toggle";
-import { MatOptgroup, MatOption, MatSelect, MatSelectChange } from "@angular/material/select";
+import { MatOptgroup, MatOption, MatSelect } from "@angular/material/select";
 import { OverlayRuntimeInfo, TauriService, VRCompatibilityState, VRIntegrationAction } from "../../services/tauri.service";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { FormsModule } from "@angular/forms";
@@ -84,7 +83,6 @@ export class GeneralSettingsComponent implements OnDestroy {
     overlayRuntimeInfo: OverlayRuntimeInfo | null = null;
     isVrIntegrationBusy = false;
     activeCharacter: Character | null = null;
-    readonly pluginCharacters$ = this.configService.activePluginCharacters$;
     characterList: Character[] = [];
     keybindsData: KeybindsMessages | null = null;
     pluginSTTProviders: ModelProviderDefinition[] = [];
@@ -480,13 +478,7 @@ export class GeneralSettingsComponent implements OnDestroy {
         await this.configService.assignPTT(index);
     }
 
-    async onCharacterSelect({ source, value }: MatSelectChange) {
-        if (typeof value !== "number") {
-            source.value = this.activeCharacterIndex;
-            void openPluginCharacterEditor(this.configService, this.dialog, value);
-            return;
-        }
-        const index = value;
+    async onCharacterSelect(index: number) {
         try {
             await this.characterService.setActiveCharacter(index);
         } catch (error) {

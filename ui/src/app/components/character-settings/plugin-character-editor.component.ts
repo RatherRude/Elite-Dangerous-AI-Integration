@@ -1,14 +1,13 @@
-import { Component, Inject } from '@angular/core';
+import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { MatButtonModule } from '@angular/material/button';
-import { MAT_DIALOG_DATA, MatDialog, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
+import { MatDialog } from '@angular/material/dialog';
 import { MatInputModule } from '@angular/material/input';
 import { ConfigService, PluginCharacter, PluginCharacterProfile } from '../../services/config.service';
 import { matchesSettingCondition, ModelProviderDefinition } from '../../services/plugin-settings';
 import { AvatarCatalogDialogComponent, AvatarCatalogResult } from '../avatar-catalog-dialog/avatar-catalog-dialog.component';
 import { SettingsGridComponent } from '../settings-grid/settings-grid.component';
 
-interface EditorData {
+export interface EditorData {
     profile: PluginCharacter;
     provider: ModelProviderDefinition | null;
     providerDefaults?: Record<string, unknown>;
@@ -16,20 +15,31 @@ interface EditorData {
 }
 
 @Component({
+    selector: 'app-plugin-character-editor',
     standalone: true,
-    imports: [FormsModule, MatButtonModule, MatDialogModule, MatInputModule, SettingsGridComponent],
+    imports: [FormsModule, MatInputModule, SettingsGridComponent],
     templateUrl: './plugin-character-editor.component.html',
-    styles: ['mat-dialog-content { display: grid; gap: 1rem; }'],
+    styles: [':host { display: grid; gap: 1rem; }'],
 })
 export class PluginCharacterEditorComponent {
-    readonly draft: PluginCharacterProfile;
-    readonly changes: PluginCharacterProfile = {};
+    private editorData!: EditorData;
+    @Input({ required: true }) set data(value: EditorData) {
+        this.editorData = value;
+        this.draft = structuredClone(value.profile.character);
+        this.changes = {};
+    }
+    get data() { return this.editorData; }
+    @Output() saved = new EventEmitter<void>();
+    draft!: PluginCharacterProfile;
+    changes: PluginCharacterProfile = {};
     saving = false;
     error = '';
 
-    constructor(@Inject(MAT_DIALOG_DATA) readonly data: EditorData, private config: ConfigService,
-        private dialog: MatDialog, private ref: MatDialogRef<PluginCharacterEditorComponent>) {
-        this.draft = structuredClone(data.profile.character);
+    constructor(private config: ConfigService, private dialog: MatDialog) {}
+
+    get canSave(): boolean {
+        return !this.saving && (!this.hasField('name') || !!this.draft.name?.trim())
+            && (!this.showVoice || !this.hasField('tts_speed') || !!this.draft['tts_speed']);
     }
 
     readonly getField = (key: string, fallback: any) => this.draft[key] ?? fallback;
@@ -85,14 +95,14 @@ export class PluginCharacterEditorComponent {
     }
 
     async save(): Promise<void> {
-        if (this.saving) return;
+        if (!this.canSave) return;
         this.saving = true;
         this.error = '';
         try {
             if (Object.keys(this.changes).length) {
                 await this.config.updatePluginCharacter(this.data.profile.plugin_guid, this.changes);
             }
-            this.ref.close();
+            this.saved.emit();
         } catch {
             this.error = 'Could not save this plugin character. Your edits are still here.';
         } finally {
