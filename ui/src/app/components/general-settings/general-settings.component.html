@@ -574,10 +574,19 @@
                             @case ('covas') {
                                 <mat-form-field class="covas-character-select">
                                     <mat-label>Active Character</mat-label>
-                                    <mat-select [ngModel]="activeCharacterIndex"
-                                                (ngModelChange)="onCharacterSelect($event)">
+                                    <mat-select [value]="activeCharacterIndex"
+                                                (selectionChange)="onCharacterSelect($event)">
                                         @for (character of characterList; track $index) {
                                             <mat-option [value]="$index">{{ character.name || ('Character ' + ($index + 1)) }}{{ getCharacterVoiceDisplay(character) ? ' [' + getCharacterVoiceDisplay(character) + ']' : '' }}</mat-option>
+                                        }
+                                        @if (pluginCharacters$ | async; as profiles) {
+                                            @if (profiles.length) {
+                                                <mat-optgroup label="Plugin speakers">
+                                                    @for (profile of profiles; track profile.plugin_guid) {
+                                                        <mat-option [value]="profile">Edit {{ profile.character.name || "speaker" }}</mat-option>
+                                                    }
+                                                </mat-optgroup>
+                                            }
                                         }
                                     </mat-select>
                                 </mat-form-field>

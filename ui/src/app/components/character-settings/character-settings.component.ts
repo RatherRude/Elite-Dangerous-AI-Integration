@@ -7,7 +7,7 @@ import {
     MatLabel,
 } from "@angular/material/form-field";
 import { MatIcon } from "@angular/material/icon";
-import { MatOption, MatSelect } from "@angular/material/select";
+import { MatOptgroup, MatOption, MatSelect, MatSelectChange } from "@angular/material/select";
 import { combineLatest, Subscription } from "rxjs";
 import {
     Config,
@@ -42,7 +42,7 @@ import {MatSlideToggle} from "@angular/material/slide-toggle";
 import { MatExpansionModule } from "@angular/material/expansion";
 import { ChatService } from "../../services/chat.service";
 import { SettingsGridComponent } from "../settings-grid/settings-grid.component";
-import { PluginCharacterLinkComponent } from './plugin-character-link.component';
+import { openPluginCharacterEditor, PluginCharacterLinkComponent } from './plugin-character-link.component';
 
 import { ModelProviderDefinition, providerVoiceDisplayValue, SettingsGrid, voiceSettingsContext } from "../../services/plugin-settings";
 
@@ -109,6 +109,7 @@ interface LowHighPassPresetOption {
         MatSlideToggle,
         MatExpansionModule,
         SettingsGridComponent,
+        MatOptgroup,
         PluginCharacterLinkComponent,
     ],
     templateUrl: "./character-settings.component.html",
@@ -984,7 +985,13 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     // Character Management Methods
-    onCharacterSelect(index: number) {
+    onCharacterSelect({ source, value }: MatSelectChange) {
+        if (typeof value !== "number") {
+            source.value = this.selectedCharacterIndex;
+            void openPluginCharacterEditor(this.configService, this.dialog, value);
+            return;
+        }
+        const index = value;
         if (!this.config) return;
 
         // Check if we're in edit mode with unsaved changes

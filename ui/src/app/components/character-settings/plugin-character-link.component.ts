@@ -43,14 +43,18 @@ export class PluginCharacterLinkComponent implements OnChanges, OnDestroy {
         if (url && this.avatars.isObjectUrl(url)) URL.revokeObjectURL(url);
     }
 
-    async edit() {
-        const config = this.config.getCurrentConfig();
-        const provider = selectedSpeechProvider(config?.tts_provider, await firstValueFrom(this.config.plugin_model_providers$));
-        this.dialog.open(PluginCharacterEditorComponent, {
-            width: '38rem', maxWidth: '95vw',
-            data: { profile: this.profile, provider: provider ?? null,
-                hostSpeech: hostPresentsSpeech(config?.tts_provider, provider),
-                providerDefaults: provider && config?.plugin_settings?.[provider.plugin_guid] },
-        });
+    edit() {
+        return openPluginCharacterEditor(this.config, this.dialog, this.profile);
     }
+}
+
+export async function openPluginCharacterEditor(service: ConfigService, dialog: MatDialog, profile: PluginCharacter) {
+    const config = service.getCurrentConfig();
+    const provider = selectedSpeechProvider(config?.tts_provider, await firstValueFrom(service.plugin_model_providers$));
+    dialog.open(PluginCharacterEditorComponent, {
+        width: '38rem', maxWidth: '95vw',
+        data: { profile, provider: provider ?? null,
+            hostSpeech: hostPresentsSpeech(config?.tts_provider, provider),
+            providerDefaults: provider && config?.plugin_settings?.[provider.plugin_guid] },
+    });
 }

@@ -20,7 +20,7 @@
                 <div class="character-selector">
                     <mat-form-field appearance="fill">
                         <mat-label>Select Character</mat-label>
-                        <mat-select [(value)]="selectedCharacterIndex" (selectionChange)="onCharacterSelect($event.value)" [disabled]="editMode">
+                        <mat-select [value]="selectedCharacterIndex" (selectionChange)="onCharacterSelect($event)" [disabled]="editMode">
                             <mat-divider *ngIf="config.characters && config.characters.length > 0"></mat-divider>
                             <mat-option *ngFor="let character of config.characters; let i = index" [value]="i">
                                 {{ character.name }}
@@ -32,6 +32,15 @@
                                     {{ countActiveEvents(character) }} active events
                                 </span>
                             </mat-option>
+                            @if (pluginCharacters$ | async; as profiles) {
+                                @if (profiles.length) {
+                                    <mat-optgroup label="Plugin speakers">
+                                        @for (profile of profiles; track profile.plugin_guid) {
+                                            <mat-option [value]="profile">Edit {{ profile.character.name || "speaker" }}</mat-option>
+                                        }
+                                    </mat-optgroup>
+                                }
+                            }
                         </mat-select>
                     </mat-form-field>
                     @if (!editMode) {
