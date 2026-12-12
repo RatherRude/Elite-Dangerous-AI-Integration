@@ -22,6 +22,7 @@ class ResolvedCharacter:
     name: str | None
     profile: dict[str, Any]
     plugin_guid: str | None = None
+    plugin_character_id: str | None = None
 
     @property
     def prompt(self) -> str:
@@ -103,13 +104,18 @@ class CharacterManager:
             return next((member for member in crew if member.name and member.name.casefold() == key.casefold()), None)
         return crew[0]
 
-    def resolve_plugin(self, plugin: 'PluginBase', overrides: dict[str, Any] | None = None) -> ResolvedCharacter:
-        profile = plugin.character or {}
-        settings = {**profile, **(overrides or {})}
-        if not settings.get('avatar'):
-            settings['avatar'] = plugin.character_default_avatar
+    def resolve_plugin(self, plugin: 'PluginBase', character_id: str | None = None) -> ResolvedCharacter | None:
+        if character_id is None:
+            if isinstance(plugin.character_config, dict):
+                return None
+            profile = plugin.character or {}
+        else:
+            if character_id not in plugin.characters:
+                return None
+            profile = plugin.characters[character_id]
         name = self._name(profile.get('name')) or self._name(plugin.plugin_manifest.name)
-        return ResolvedCharacter(name, settings, plugin_guid=plugin.plugin_manifest.guid)
+        return ResolvedCharacter(name, profile, plugin_guid=plugin.plugin_manifest.guid,
+                                 plugin_character_id=profile.get('plugin_character_id'))
 
     def playback(self, character: ResolvedCharacter, states: ProjectedStates | None = None, *,
                  use_profile_voice: bool = True) -> PlaybackSettings:

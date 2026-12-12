@@ -396,6 +396,7 @@ class Chat:
                     key: value for key, value in {
                         "display_name": event.character_name, "display_color": event.character_color,
                         "avatar_url": event.avatar_url, "plugin_guid": event.plugin_guid,
+                        "plugin_character_id": event.plugin_character_id,
                         "plugin_event_name": event.plugin_event_name,
                     }.items() if isinstance(value, str) and value.strip()
                 }
@@ -1012,10 +1013,17 @@ class Chat:
             )
 
 
-def change_plugin_character(manager: PluginManager, data: dict) -> None:
-    saved = manager.update_plugin_character(data.get('plugin_guid'), data.get('character'))
+def change_character(config: Config, manager: PluginManager, data: dict) -> Config:
+    if 'plugin_guid' not in data:
+        return update_character(config, data)
+    # Other settings commands can replace the config object between edits.
+    manager.config = config
+    saved = data.get('operation') == 'update' and manager.update_plugin_character(
+        data.get('plugin_guid'), data.get('plugin_character_id'), data.get('character'),
+    )
     if isinstance(data.get('request_id'), str):
-        emit_message('plugin_character_saved', request_id=data['request_id'], saved=saved)
+        emit_message('character_saved', request_id=data['request_id'], saved=saved)
+    return config
 
 
 def read_stdin(chat: Chat):
@@ -1040,8 +1048,8 @@ def read_stdin(chat: Chat):
                         )
             if data.get("type") == "submit_input":
                 chat.submit_input(data["input"])
-            if data.get("type") == "change_plugin_character":
-                change_plugin_character(chat.plugin_manager, data)
+            if data.get("type") == "change_character" and "plugin_guid" in data:
+                change_character(chat.config, chat.plugin_manager, data)
             if data.get("type") == "run_action":
                 chat.run_action(data["action"], data.get("arguments"))
             if data.get("type") == "plugin_settings_button":
@@ -1218,9 +1226,7 @@ if __name__ == "__main__":
                         config, data["section"], data["event"], data["value"]
                     )
                 if data.get("type") == "change_character":
-                    config = update_character(config, data)
-                if data.get("type") == "change_plugin_character":
-                    change_plugin_character(plugin_manager, data)
+                    config = change_character(config, plugin_manager, data)
                 if data.get("type") == "reset_game_events":
                     config = reset_game_events(config, data["character_index"])
                 if data.get("type") == "clear_history":

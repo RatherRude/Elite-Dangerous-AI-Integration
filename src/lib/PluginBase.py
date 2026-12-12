@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 import json
+from dataclasses import dataclass, field
 from typing import Any, ClassVar, cast
 
 
@@ -26,6 +27,17 @@ class PluginManifest(object):
         self.__dict__.update(cast(dict[str, str], json.loads(j)))
 
 
+@dataclass(kw_only=True)
+class PluginCharacter:
+    """Defaults and controls for one plugin-owned character."""
+    name: str
+    avatar: str = ''
+    color: str = ''
+    description: str = ''
+    settings_config: list[SettingsGrid] = field(default_factory=list)
+    voice_condition: SettingCondition | None = None
+
+
 class PluginBase(ABC):
     """
     Base class for all plugins.
@@ -49,38 +61,29 @@ class PluginBase(ABC):
     The current settings for this plugin.
     """
 
+    character_config: PluginCharacter | dict[str, PluginCharacter] | None = None
+    """Declare one character, or a mapping of stable IDs to declarations."""
+
+    characters: dict[str, dict[str, Any]]
     character: dict[str, Any] | None = None
-    """Optional JSON-compatible presentation and voice profile.
+    """Resolved single character. For multiple characters use characters[id]."""
 
-    Set a dictionary to opt in. Its keys declare the available fields; the
-    manager persists their values in plugin_data/<guid>/character.json.
-    """
+    def get_character_settings(self, character_id: str) -> dict[str, Any]:
+        return self.characters[character_id]['plugin_settings'][self.plugin_manifest.guid]
 
-    character_settings_config: list[SettingsGrid] | None = None
-    """Optional control definitions for plugin-specific character fields."""
+    @property
+    def character_settings(self) -> dict[str, Any]:
+        if self.character is None:
+            raise ValueError('Use get_character_settings(character_id) for a character mapping')
+        return self.get_character_settings('default')
 
-    character_description: str = ''
-    character_voice_condition: SettingCondition | None = None
-    """Optional condition on profile fields for showing the standard voice controls."""
-
-    character_default_avatar: str | None = None
-    """Fallback avatar reference for this character."""
-
-    def initialize_character(self, config: 'Config') -> None:
-        """Seed fields or migrate settings before reading saved character values.
-
-        Called on plugin load and settings refresh; migrations should be idempotent.
-        """
-        pass
-
-    def is_character_active(self) -> bool:
-        """Report whether the plugin's character is currently available."""
+    def is_character_active(self, character_id: str) -> bool:
+        """Hide an unavailable character without losing its settings."""
         return True
 
-    def on_character_changed(self) -> None:
-        """Handle a client update after it has been saved successfully."""
-        pass
-    
+    def on_character_changed(self, character_id: str) -> None:
+        """Called after the host saves edits to this character."""
+
     model_providers: list[ModelProviderDefinition] | None = None
     """
     Define model providers this plugin contributes. These appear in Advanced Settings
@@ -98,6 +101,7 @@ class PluginBase(ABC):
         """
 
         self.plugin_manifest = plugin_manifest
+        self.characters = {}
         
     def on_chat_start(self, helper: 'PluginHelper'):
         """

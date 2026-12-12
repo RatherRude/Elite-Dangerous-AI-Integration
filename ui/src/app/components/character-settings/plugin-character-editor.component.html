@@ -1,13 +1,13 @@
 <ng-content />
 @for (grid of data.profile.settings_config; track grid.key) {
-    <app-settings-grid [grid]="grid" [getValue]="getField" [setValue]="setField" />
+    <app-settings-grid [grid]="grid" [getValue]="getSetting" [setValue]="setSetting" />
 }
 @if (showVoice && hasField('tts_voice_settings')) {
     @for (grid of data.provider?.voice_settings_config; track grid.key) {
         <app-settings-grid [grid]="grid" [getValue]="getVoice" [setValue]="setVoice" />
     }
 }
-@if (showVoice && (hasField('tts_voice_settings') || hasField('tts_voice')) && data.provider && data.provider.voice_settings_config === undefined) {
+@if (showVoice && hasField('tts_voice_settings') && data.provider && data.provider.voice_settings_config === undefined) {
     <mat-form-field><mat-label>Voice</mat-label>
         <input matInput [ngModel]="getVoice('voice', '')" (ngModelChange)="setVoice('voice', $event)">
     </mat-form-field>

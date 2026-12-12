@@ -42,16 +42,25 @@ export class PluginCharacterEditorComponent {
             && (!this.showVoice || !this.hasField('tts_speed') || !!this.draft['tts_speed']);
     }
 
-    readonly getField = (key: string, fallback: any) => this.draft[key] ?? fallback;
+    readonly getSetting = (key: string, fallback: any) =>
+        this.draft.plugin_settings?.[this.data.profile.plugin_guid]?.[key] ?? fallback;
+
+    readonly setSetting = (key: string, value: any) => {
+        const guid = this.data.profile.plugin_guid;
+        const settings = this.draft.plugin_settings ?? {};
+        this.draft.plugin_settings = { ...settings, [guid]: { ...settings[guid], [key]: value } };
+        this.changes.plugin_settings = { [guid]: { ...this.changes.plugin_settings?.[guid], [key]: value } };
+    };
+
     get showVoice(): boolean {
         const condition = this.data.profile.voice_condition;
-        return this.data.hostSpeech && (!condition || matchesSettingCondition(condition, this.draft[condition.key]));
+        return this.data.hostSpeech && (!condition || matchesSettingCondition(condition, this.getSetting(condition.key, undefined)));
     }
     hasField(key: string): boolean {
         return Object.prototype.hasOwnProperty.call(this.data.profile.character, key);
     }
 
-    readonly setField = (key: string, value: any) => {
+    readonly setField = (key: keyof PluginCharacterProfile, value: any) => {
         if (!this.hasField(key)) return;
         this.draft[key] = value;
         this.changes[key] = value;
@@ -63,18 +72,12 @@ export class PluginCharacterEditorComponent {
     }
 
     readonly getVoice = (key: string, fallback: any) => {
-        const legacy = this.draft['tts_voice'];
         return this.draft.tts_voice_settings?.[this.providerRef]?.[key]
-            ?? (key === 'voice' && typeof legacy === 'string' ? legacy.trim() || undefined : undefined)
             ?? this.data.providerDefaults?.[key] ?? fallback;
     };
 
     readonly setVoice = (key: string, value: any) => {
         if (!this.providerRef) return;
-        if (!this.hasField('tts_voice_settings')) {
-            if (key === 'voice') this.setField('tts_voice', value);
-            return;
-        }
         const settings = this.draft.tts_voice_settings ?? {};
         this.setField('tts_voice_settings', { ...settings, [this.providerRef]: { ...settings[this.providerRef], [key]: value } });
     };
@@ -100,7 +103,8 @@ export class PluginCharacterEditorComponent {
         this.error = '';
         try {
             if (Object.keys(this.changes).length) {
-                await this.config.updatePluginCharacter(this.data.profile.plugin_guid, this.changes);
+                const { plugin_guid, plugin_character_id } = this.data.profile;
+                await this.config.updatePluginCharacter(plugin_guid, plugin_character_id, this.changes);
             }
             this.saved.emit();
         } catch {

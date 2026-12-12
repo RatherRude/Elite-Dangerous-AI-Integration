@@ -112,11 +112,11 @@ class PluginHelper():
 
     def queue_utterance(self, plugin: 'PluginBase', response: LLMResponse, *, reaction_event: PluginEvent | None = None,
                         speak: bool = True, interrupt: bool = False, use_profile_voice: bool = True,
-                        profile_overrides: dict[str, Any] | None = None, retain_on_interrupt: bool = False) -> TTSLine | None:
+                        character_id: str | None = None, retain_on_interrupt: bool = False) -> TTSLine | None:
         """Submit one line from a plugin without waiting for playback or another line."""
         return self._assistant.queue_plugin_line(
             plugin, response, reaction_event=reaction_event, speak=speak, interrupt=interrupt,
-            use_profile_voice=use_profile_voice, profile_overrides=profile_overrides, retain_on_interrupt=retain_on_interrupt,
+            use_profile_voice=use_profile_voice, character_id=character_id, retain_on_interrupt=retain_on_interrupt,
         )
 
     def send_key(self, key_name: str, *args, **kwargs):

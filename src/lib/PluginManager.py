@@ -3,19 +3,19 @@ import importlib
 import json
 import os
 from copy import deepcopy
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import sys
-from typing import Self
+from typing import Self, cast
 
-from lib.Config import Config, save_config
+from lib.Config import Character, Config, save_config
 
-from .PluginSettingDefinitions import PluginSettings, ModelProviderDefinition, ParagraphSetting, SettingsGrid, ErrorSetting
+from .PluginSettingDefinitions import (
+    PluginSettings, ModelProviderDefinition, ParagraphSetting, SettingsGrid, ErrorSetting, settings_fields,
+)
 from .Logger import log
 from .UI import emit_message
 
-from .PluginBase import PluginBase, PluginManifest
+from .PluginBase import PluginBase, PluginManifest, PluginCharacter
 from .Models import LLMModel, STTModel, TTSModel, EmbeddingModel
 
 from typing import TYPE_CHECKING
@@ -38,8 +38,6 @@ class PluginManager:
         self.builtin_plugin_guids: set[str] = set()
         self.failed_plugins: list[dict] = []
         self.settings_migrated = False
-        self._loaded_characters: dict[str, PluginBase] = {}
-        self._has_broadcast_characters = False
         self.PLUGIN_FOLDER: str = "plugins"
         self.PLUGIN_DEPENDENCIES_FOLDER: str = "deps"
         self.config = config
@@ -65,115 +63,120 @@ class PluginManager:
             plugin.migrate_settings(plugin.settings, settings_version)
             settings_version += 1
             plugin.settings['settings_version'] = settings_version
-        if plugin.character is not None:
-            self._initialize_plugin_character(plugin)
+        if plugin.character_config is not None:
+            self._initialize_plugin_characters(plugin)
         if plugin.settings != previous_settings:
             self.config.setdefault('plugin_settings', {})[guid] = plugin.settings
             self.settings_migrated = True
         return plugin
 
-    def _initialize_plugin_character(self, plugin: PluginBase) -> None:
+    @staticmethod
+    def _declarations(plugin: PluginBase) -> dict[str, PluginCharacter]:
+        declared = plugin.character_config
+        if isinstance(declared, PluginCharacter):
+            return {'default': declared}
+        return declared or {}
+
+    def _initialize_plugin_characters(self, plugin: PluginBase) -> None:
         guid = plugin.plugin_manifest.guid
-        self._loaded_characters.pop(guid, None)
-        previous_character = plugin.character
-        previous_settings = plugin.settings
-        try:
-            path = self._character_path(guid)
-            stored = self._read_character(path)
-            plugin.character = deepcopy(previous_character)
-            plugin.settings = deepcopy(previous_settings)
-            plugin.initialize_character(self.config)
-            if not isinstance(plugin.character, dict):
-                raise ValueError('Plugin character must be an object')
-
+        declarations = self._declarations(plugin)
+        if not guid.strip() or any(
+            not isinstance(key, str) or not key.strip() or not isinstance(value, PluginCharacter)
+            for key, value in declarations.items()
+        ):
+            raise ValueError('Plugin characters require a plugin GUID and non-empty character IDs')
+        rows = self.config.setdefault('characters', [])
+        resolved = {}
+        for key, definition in declarations.items():
+            stored = next((row for row in rows if row.get('plugin_guid') == guid
+                           and row.get('plugin_character_id') == key), None)
+            defaults = {
+                field['key']: deepcopy(field['default_value'])
+                for grid in definition.settings_config for field in settings_fields(grid['fields'])
+                if 'default_value' in field
+            }
+            profile = {
+                'plugin_guid': guid, 'plugin_character_id': key,
+                'name': definition.name, 'avatar': definition.avatar, 'color': definition.color,
+                'tts_voice_settings': {}, 'tts_postprocessing': {}, 'tts_speed': '1.0',
+                **(stored or {}),
+            }
+            settings = profile.get('plugin_settings', {})
+            profile['plugin_settings'] = {**settings, guid: {**defaults, **settings.get(guid, {})}}
             if stored is None:
-                self._save_character(path, plugin.character)
-            else:
-                if plugin.character.keys() - stored.keys():
-                    plugin.settings = previous_settings
-                plugin.character.update({key: stored[key] for key in plugin.character if key in stored})
-        except Exception as error:
-            plugin.character = previous_character
-            plugin.settings = previous_settings
-            log('error', f'Failed to load character for {plugin.plugin_manifest.name}: {error}')
-        else:
-            self._loaded_characters[guid] = plugin
+                rows.append(cast(Character, profile))
+                self.settings_migrated = True
+            elif stored != profile:
+                stored.update(cast(Character, profile))
+                self.settings_migrated = True
+            resolved[key] = deepcopy(profile)
+        plugin.characters = resolved
+        plugin.character = resolved.get('default') if isinstance(plugin.character_config, PluginCharacter) else None
 
-    def _character_path(self, guid: str) -> Path:
-        if not isinstance(guid, str) or not guid or guid in {'.', '..'} or any(char in guid for char in '/\\:'):
-            raise ValueError('Invalid plugin GUID')
-        return Path('plugin_data') / guid / 'character.json'
-
-    def _read_character(self, path: Path) -> dict | None:
-        try:
-            stored = json.loads(path.read_text(encoding='utf-8'))
-        except FileNotFoundError:
-            return None
-        if not isinstance(stored, dict):
-            raise ValueError('Saved plugin character must be an object')
-        return stored
-
-    def _save_character(self, path: Path, character: dict) -> None:
-        contents = json.dumps(character, indent=4, allow_nan=False)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = None
-        try:
-            with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as file:
-                temporary = Path(file.name)
-                file.write(contents)
-            temporary.replace(path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-
-    def broadcast_characters(self) -> None:
-        characters = []
+    def _character_configs(self) -> list[dict]:
+        result = []
         for plugin in self.plugin_list.values():
-            if plugin.character is None or self._loaded_characters.get(plugin.plugin_manifest.guid) is not plugin:
-                continue
-            try:
-                active = plugin.is_character_active()
-            except Exception as error:
-                log('error', f'Failed to check character availability for {plugin.plugin_manifest.name}: {error}')
-                active = False
-            characters.append({
-                'plugin_guid': plugin.plugin_manifest.guid,
-                'character': plugin.character,
-                'active': active,
-                'settings_config': plugin.character_settings_config or [],
-                'default_avatar': plugin.character_default_avatar,
-                'description': plugin.character_description,
-                'voice_condition': plugin.character_voice_condition,
-            })
-        if characters or self._has_broadcast_characters:
-            emit_message('plugin_characters', characters=characters)
-            self._has_broadcast_characters = bool(characters)
+            for key, definition in self._declarations(plugin).items():
+                if key not in plugin.characters:
+                    continue
+                try:
+                    active = plugin.is_character_active(key)
+                except Exception as error:
+                    log('error', f'Failed to check character availability for {key}: {error}')
+                    active = False
+                result.append({
+                    'plugin_guid': plugin.plugin_manifest.guid, 'plugin_character_id': key,
+                    'active': active, 'settings_config': definition.settings_config,
+                    'default_avatar': definition.avatar, 'description': definition.description,
+                    'voice_condition': definition.voice_condition,
+                })
+        return result
 
-    def update_plugin_character(self, plugin_guid: object, character: object) -> bool:
-        if not isinstance(plugin_guid, str) or not isinstance(character, dict):
+    def update_plugin_character(self, guid: str, character_id: str, patch: dict) -> bool:
+        if not isinstance(guid, str) or not isinstance(character_id, str) or not isinstance(patch, dict):
             return False
-        plugin = next((plugin for plugin in self.plugin_list.values() if plugin.plugin_manifest.guid == plugin_guid), None)
-        if plugin is None or plugin.character is None or self._loaded_characters.get(plugin_guid) is not plugin:
+        plugin = next((p for p in self.plugin_list.values() if p.plugin_manifest.guid == guid), None)
+        if plugin is None or character_id not in plugin.characters:
             return False
-        previous = plugin.character
-        updated = {key: character.get(key, value) for key, value in previous.items()}
+        rows = self.config['characters']
+        index = next((i for i, row in enumerate(rows) if row.get('plugin_guid') == guid
+                      and row.get('plugin_character_id') == character_id), None)
+        if index is None:
+            return False
+        previous = rows[index]
+        shared = ('name', 'avatar', 'color', 'tts_voice_settings', 'tts_postprocessing', 'tts_speed')
+        updated = {**previous, **{k: patch[k] for k in shared if k in patch}}
+        if 'plugin_settings' in patch:
+            settings = patch['plugin_settings']
+            if not isinstance(settings, dict) or not isinstance(settings.get(guid), dict):
+                return False
+            definition = self._declarations(plugin)[character_id]
+            keys = {field['key'] for grid in definition.settings_config for field in settings_fields(grid['fields'])}
+            values = {k: v for k, v in settings[guid].items() if k in keys}
+            old = previous['plugin_settings']
+            updated['plugin_settings'] = {**old, guid: {**old[guid], **values}}
         if updated == previous:
             return True
+        new_rows = rows.copy()
+        new_rows[index] = cast(Character, updated)
+        candidate = self.config.copy()
+        candidate['characters'] = new_rows
         try:
-            path = self._character_path(plugin_guid)
-            stored = self._read_character(path) or {}
-            updated = deepcopy(updated)
-            self._save_character(path, {**stored, **updated})
+            save_config(candidate)
         except Exception as error:
-            log('error', f'Failed to save character for {plugin.plugin_manifest.name}: {error}')
-            self.broadcast_characters()
+            log('error', f'Failed to save character {character_id}: {error}')
             return False
-        plugin.character = updated
+        self.config['characters'] = new_rows
+        plugin.characters[character_id] = deepcopy(updated)
+        if isinstance(plugin.character_config, PluginCharacter):
+            plugin.character = plugin.characters['default']
+        emit_message('config', config=self.config)
         try:
-            plugin.on_character_changed()
+            plugin.on_character_changed(character_id)
         except Exception as error:
-            log('error', f'Character changed hook failed for {plugin.plugin_manifest.name}: {error}')
-        self.broadcast_characters()
+            log('error', f'Failed to notify plugin of character update: {error}')
+        # A character setting can also control another speaker's availability.
+        self._broadcast_settings()
         return True
 
     def load_plugin_module(self, manifest: 'PluginManifest', file_path: str) -> 'PluginBase':
@@ -376,17 +379,17 @@ class PluginManager:
 
         self._persist_migrated_settings()
 
-        # Broadcast settings configs to UI
+        self._broadcast_settings()
+        self.broadcast_model_providers()
+
+    def _broadcast_settings(self) -> None:
         emit_message(
             "plugin_settings_configs",
             plugin_settings_configs=self.plugin_settings_configs,
+            character_configs=self._character_configs(),
             has_plugin_settings=(len(self.plugin_settings_configs) > 0),
         )
         
-        # Broadcast model providers to UI
-        self.broadcast_model_providers()
-        self.broadcast_characters()
-
     def broadcast_model_providers(self) -> None:
         emit_message("plugin_model_providers", providers=self.plugin_model_providers)
 
@@ -411,7 +414,8 @@ class PluginManager:
             except Exception as e:
                 log('error', f"Failed to execute on_settings_changed hook for {module.plugin_manifest.name}: {e}")
         self._persist_migrated_settings()
-        self.broadcast_characters()
+        if any(plugin.character_config for plugin in self.plugin_list.values()):
+            self._broadcast_settings()
 
     def on_settings_button(self, plugin_guid: str, key: str):
         """Route a plugin settings button click to its owning plugin."""

@@ -1,22 +1,16 @@
 import { Injectable } from "@angular/core";
-import { BehaviorSubject, filter, firstValueFrom, map, Observable, timeout } from "rxjs";
+import { BehaviorSubject, combineLatest, filter, firstValueFrom, map, Observable, timeout } from "rxjs";
 import { BaseCommand, type BaseMessage, TauriService } from "./tauri.service";
 import { ModelProviderDefinition, PluginModelProvidersMessage, PluginSettings, PluginSettingsMessage } from "./plugin-settings";
 import { ScreenInfo } from "../models/screen-info";
 import type { SettingCondition, SettingsGrid } from "./plugin-settings";
-import type { CharacterTTSPostprocessingConfig } from "./character.service";
+import type { Character } from "./character.service";
 
-export interface PluginCharacterProfile extends Record<string, any> {
-    name?: string;
-    avatar?: string;
-    color?: string;
-    tts_voice_settings?: Record<string, Record<string, any>>;
-    tts_postprocessing?: CharacterTTSPostprocessingConfig;
-}
+export type PluginCharacterProfile = Partial<Character>;
 
-export interface PluginCharacter {
+export interface PluginCharacterConfig {
     plugin_guid: string;
-    character: PluginCharacterProfile;
+    plugin_character_id: string;
     default_avatar?: string | null;
     description?: string;
     voice_condition?: SettingCondition | null;
@@ -24,9 +18,8 @@ export interface PluginCharacter {
     settings_config: SettingsGrid[];
 }
 
-export interface PluginCharactersMessage extends BaseMessage {
-    type: "plugin_characters";
-    characters: PluginCharacter[];
+export interface PluginCharacter extends PluginCharacterConfig {
+    character: PluginCharacterProfile;
 }
 
 export interface ConfigMessage extends BaseMessage {
@@ -216,13 +209,21 @@ export class ConfigService {
     >([]);
     public plugin_model_providers$ = this.plugin_model_providers_subject
         .asObservable();
-    private pluginCharactersSubject = new BehaviorSubject<PluginCharacter[]>([]);
-    public pluginCharacters$ = this.pluginCharactersSubject.asObservable();
-    public activePluginCharacters$ = this.pluginCharacters$.pipe(map(profiles => profiles.filter(profile => profile.active)));
+    public activePluginCharacters$ = combineLatest([this.config$, this.plugin_settings_message$]).pipe(
+        map(([config, message]) => {
+            const rows = (config?.characters ?? []) as PluginCharacterProfile[];
+            return (message?.character_configs ?? []).flatMap(definition => {
+                if (!definition.active) return [];
+                const character = rows.find(row => row.plugin_guid === definition.plugin_guid
+                    && row.plugin_character_id === definition.plugin_character_id);
+                return character ? [{ ...definition, character }] : [];
+            });
+        }),
+    );
 
     constructor(private tauriService: TauriService) {
         this.tauriService.output$.pipe(filter(message => message.type === 'ready')).subscribe(() => {
-            this.pluginCharactersSubject.next([]);
+            this.plugin_settings_message_subject.next(null);
         });
         // Subscribe to config messages from the TauriService
         this.tauriService.output$.pipe(
@@ -234,17 +235,15 @@ export class ConfigService {
                 | SystemInfoMessage
                 | PluginSettingsMessage
                 | PluginModelProvidersMessage
-                | PluginCharactersMessage
                 | KeybindsMessages =>
                 message.type === "config" ||
                 message.type === "running_config" ||
                 message.type === "system" ||
                 message.type === "plugin_settings_configs" ||
                 message.type === "plugin_model_providers" ||
-                message.type === "plugin_characters" ||
                 message.type === "keybinds"
             ),
-        ).subscribe((message: ConfigMessage | RunningConfigMessage | SystemInfoMessage | PluginSettingsMessage | PluginModelProvidersMessage | PluginCharactersMessage | KeybindsMessages) => {
+        ).subscribe((message: ConfigMessage | RunningConfigMessage | SystemInfoMessage | PluginSettingsMessage | PluginModelProvidersMessage | KeybindsMessages) => {
             if (message.type === "config") {
                 this.configSubject.next(message.config);
             } else if (message.type === "running_config") {
@@ -272,8 +271,6 @@ export class ConfigService {
                 this.plugin_model_providers_subject.next(message.providers);
             } else if (message.type === "keybinds") {
                 this.keybinds_subject.next(message);
-            } else if (message.type === "plugin_characters") {
-                this.pluginCharactersSubject.next(message.characters);
             }
         });
     }
@@ -355,14 +352,14 @@ export class ConfigService {
         await this.tauriService.send_command(message);
     }
 
-    public async updatePluginCharacter(pluginGuid: string, character: PluginCharacter['character']): Promise<void> {
+    public async updatePluginCharacter(pluginGuid: string, characterId: string, character: PluginCharacter['character']): Promise<void> {
         const requestId = crypto.randomUUID();
         const acknowledgement = firstValueFrom(this.tauriService.output$.pipe(
-            filter(message => message.type === 'plugin_character_saved' && message['request_id'] === requestId),
+            filter(message => message.type === 'character_saved' && message['request_id'] === requestId),
             timeout(10000),
         ));
         const [result] = await Promise.all([acknowledgement, this.tauriService.send_command({
-            type: 'change_plugin_character',
+            type: 'change_character', operation: 'update', plugin_character_id: characterId,
             timestamp: new Date().toISOString(),
             request_id: requestId,
             plugin_guid: pluginGuid,

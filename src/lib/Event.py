@@ -93,6 +93,7 @@ class PluginEvent(Event[Literal['plugin']]):
     plugin_event_name: str
     kind: Literal['plugin'] = 'plugin'
     plugin_guid: str | None = None
+    plugin_character_id: str | None = None
     has_conversation_line: bool = False
 
 
@@ -105,6 +106,7 @@ class ConversationEvent(Event[ConversationEventKind]):
     character_color: str | None = None
     avatar_url: str | None = None
     plugin_guid: str | None = None
+    plugin_character_id: str | None = None
     plugin_event_name: str | None = None
 
 

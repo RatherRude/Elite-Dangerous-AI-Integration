@@ -12,8 +12,8 @@ describe('Plugin character editing', () => {
     const providerRef = 'plugin:synth:tts';
     function setup() {
         const profile: PluginCharacter = {
-            plugin_guid: 'copilot', active: true, default_avatar: 'copilot.svg', settings_config: [],
-            character: { name: 'CoPilot', avatar: '', read_commentary: false, tts_voice_settings: {
+            plugin_guid: 'copilot', plugin_character_id: 'tower', active: true, default_avatar: 'copilot.svg', settings_config: [],
+            character: { name: 'CoPilot', avatar: '', plugin_settings: { copilot: { read_commentary: false } }, tts_voice_settings: {
                 [providerRef]: { voice: 'Pilot' }, other: { voice: 'Other' },
             } },
         };
@@ -33,12 +33,13 @@ describe('Plugin character editing', () => {
         const { editor, profile, config, saved } = setup();
         expect(editor.getVoice('speed', 1)).toBe(1.2);
         editor.setVoice('voice', 'Tower');
-        editor.setField('read_commentary', true);
-        editor.setField('active_character_index', 4);
+        editor.setSetting('read_commentary', true);
+        editor.setSetting('name', 'Radio');
+        expect(editor.draft.name).toBe('CoPilot');
         expect(profile.character.tts_voice_settings?.[providerRef]['voice']).toBe('Pilot');
         await editor.save();
-        expect(config.updatePluginCharacter).toHaveBeenCalledOnceWith('copilot', {
-            read_commentary: true, tts_voice_settings: { [providerRef]: { voice: 'Tower' }, other: { voice: 'Other' } },
+        expect(config.updatePluginCharacter).toHaveBeenCalledOnceWith('copilot', 'tower', {
+            plugin_settings: { copilot: { read_commentary: true, name: 'Radio' } }, tts_voice_settings: { [providerRef]: { voice: 'Tower' }, other: { voice: 'Other' } },
         });
         expect(saved).toHaveBeenCalled();
     });
@@ -56,17 +57,15 @@ describe('Plugin character editing', () => {
         expect(editor.error).toBeTruthy();
     });
 
-    it('displays the voice used by playback, including a migrated raw voice', () => {
+    it('displays the voice used by playback, including the provider default', () => {
         const {editor} = setup();
         editor.data.providerDefaults = {voice: 'Global'};
-        editor.draft['tts_voice'] = ' Legacy ';
         expect(editor.getVoice('voice', 'Default')).toBe('Pilot');
         editor.draft.tts_voice_settings = {};
-        expect(editor.getVoice('voice', 'Default')).toBe('Legacy');
+        expect(editor.getVoice('voice', 'Default')).toBe('Global');
         editor.setVoice('voice', '');
         expect(editor.getVoice('voice', 'Default')).toBe('');
         editor.draft.tts_voice_settings = {};
-        editor.draft['tts_voice'] = '';
         expect(editor.getVoice('voice', 'Default')).toBe('Global');
     });
 
@@ -86,7 +85,7 @@ describe('Plugin character editing', () => {
         input.value = 'New voice';
         input.dispatchEvent(new Event('input'));
         await fixture.componentInstance.save();
-        expect(config.updatePluginCharacter).toHaveBeenCalledWith('copilot', {
+        expect(config.updatePluginCharacter).toHaveBeenCalledWith('copilot', 'tower', {
             tts_voice_settings: {[providerRef]: {voice: 'New voice'}, other: {voice: 'Other'}},
         });
     });
@@ -95,24 +94,24 @@ describe('Plugin character editing', () => {
         const output$ = new Subject<BaseMessage>();
         const tauri = jasmine.createSpyObj<TauriService>('tauri', ['send_command'], { output$ });
         const config = new ConfigService(tauri);
-        const snapshots: PluginCharacter[][] = [];
-        const visible: PluginCharacter[][] = [];
-        config.activePluginCharacters$.subscribe(profiles => visible.push(profiles));
-        config.pluginCharacters$.subscribe(profiles => snapshots.push(profiles));
-        const { profile } = setup();
-        const broadcast = { type: 'plugin_characters', index: 0, timestamp: new Date().toISOString(), characters: [profile] };
+        let visible: PluginCharacter[] = [];
+        config.activePluginCharacters$.subscribe(profiles => visible = profiles);
+        const { character, ...definition } = setup().profile;
+        const row = { ...character, plugin_guid: 'copilot', plugin_character_id: 'tower' };
+        const broadcast = { type: 'plugin_settings_configs', index: 0, timestamp: new Date().toISOString(),
+            character_configs: [definition] };
         output$.next(broadcast);
-        output$.next({ ...broadcast, characters: [{...profile, active: false}] } as typeof broadcast);
-        output$.next(broadcast);
+        expect(visible).toEqual([]);
+        output$.next({ ...broadcast, type: 'config', config: { characters: [row] } });
+        expect(visible[0].character).toEqual(row);
         output$.next({ type: 'ready' } as BaseMessage);
-        expect(visible).toEqual([[], [profile], [], [profile], []]);
-        expect(snapshots[2][0].character).toEqual(profile.character);
-        const result = config.updatePluginCharacter('copilot', { name: 'Tower' });
+        expect(visible).toEqual([]);
+        const result = config.updatePluginCharacter('copilot', 'tower', { name: 'Tower' });
         const request = tauri.send_command.calls.mostRecent().args[0];
-        output$.next({ ...broadcast, type: 'plugin_character_saved', request_id: request['request_id'], saved: true });
+        output$.next({ ...broadcast, type: 'character_saved', request_id: request['request_id'], saved: true });
         await result;
         expect(tauri.send_command).toHaveBeenCalledWith(jasmine.objectContaining({
-            type: 'change_plugin_character', plugin_guid: 'copilot', character: { name: 'Tower' },
+            type: 'change_character', operation: 'update', plugin_character_id: 'tower', plugin_guid: 'copilot', character: { name: 'Tower' },
         }));
     });
 
@@ -129,7 +128,7 @@ describe('Plugin character editing', () => {
         editor.setVoice('voice', 'Tower');
         profile.voice_condition = { key: 'name', operator: 'eq', value: 'Tower' };
         expect(editor.showVoice).toBeFalse();
-        editor.setField('name', 'Tower');
+        editor.setSetting('name', 'Tower');
         expect(editor.showVoice).toBeTrue();
         expect(editor.getVoice('voice', '')).toBe('Tower');
         editor.data.hostSpeech = false;

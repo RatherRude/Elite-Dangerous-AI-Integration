@@ -18,6 +18,7 @@ export interface ChatMessage extends BaseMessage {
     display_color?: string;
     plugin_event_name?: string;
     plugin_guid?: string;
+    plugin_character_id?: string;
 }
 
 export function chatSpeakerName(msg: ChatMessage): string {

@@ -2,7 +2,6 @@ import queue
 import threading
 import time
 import traceback
-from copy import deepcopy
 from typing import Any, override, Optional, Iterable, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -17,7 +16,7 @@ from lib.PluginSettingDefinitions import (
     ModelProviderDefinition,
 )
 from lib.Logger import log, show_chat_message
-from lib.PluginBase import PluginBase, PluginManifest
+from lib.PluginBase import PluginBase, PluginManifest, PluginCharacter
 from lib.Config import Config, load_config
 
 from EDMesg.CovasNext import (
@@ -300,22 +299,19 @@ class EDCoPilotPlugin(PluginBase):
         self.provider = None
         self.listener_thread = None
         self.event_publication_queue: queue.Queue[ExternalChatNotification|ExternalBackgroundChatNotification] = queue.Queue()
-        self.character_default_avatar = EDCOPILOT_AVATAR_URL
-        self.character_description = 'Commentary from EDCoPilot'
-        self.character_voice_condition = {'key': 'read_commentary', 'operator': 'eq', 'value': True}
-        self.character = {
-            'name': 'EDCoPilot', 'avatar': EDCOPILOT_AVATAR_URL, 'color': '#9c27b0',
-            'tts_voice_settings': {}, 'tts_postprocessing': {}, 'tts_voice': '', 'tts_speed': '1.0',
-            'read_commentary': False, 'react_to_commentary': False,
-        }
-        self.character_settings_config = [SettingsGrid(
-            key='commentary', label='Commentary', fields=[
-                ToggleSetting(key='read_commentary', label='Read EDCoPilot messages aloud', type='toggle',
-                              readonly=False, placeholder=None, default_value=False),
-                ToggleSetting(key='react_to_commentary', label='Let my assistant reply to EDCoPilot', type='toggle',
-                              readonly=False, placeholder=None, default_value=False),
-            ],
-        )]
+        self.character_config = PluginCharacter(
+            name='EDCoPilot', avatar=EDCOPILOT_AVATAR_URL, color='#9c27b0',
+            description='Commentary from EDCoPilot',
+            voice_condition={'key': 'read_commentary', 'operator': 'eq', 'value': True},
+            settings_config=[SettingsGrid(
+                key='commentary', label='Commentary', fields=[
+                    ToggleSetting(key='read_commentary', label='Read EDCoPilot messages aloud', type='toggle',
+                                  readonly=False, placeholder=None, default_value=False),
+                    ToggleSetting(key='react_to_commentary', label='Let my assistant reply to EDCoPilot', type='toggle',
+                                  readonly=False, placeholder=None, default_value=False),
+                ],
+            )],
+        )
 
         # Define the plugin settings and model providers - conditional on installation
         if self.is_installed():
@@ -412,43 +408,16 @@ class EDCoPilotPlugin(PluginBase):
                 ),
             ]
 
-    def initialize_character(self, config: Config) -> None:
-        if self.character is None:
-            return
-        for key in ('read_commentary', 'react_to_commentary'):
-            if key in self.settings:
-                self.character[key] = self.settings.pop(key)
-        if 'voice' not in self.settings:
-            return
-        legacy_voice = self.settings.pop('voice') or ''
-        self.character.update(self._legacy_voice_fields(config, legacy_voice))
-
-    def _legacy_voice_fields(self, config: Config, legacy_voice: str) -> dict[str, Any]:
-        source = next((candidate for candidate in config.get('characters', [])
-                       if candidate.get('name') == legacy_voice), None) if legacy_voice else None
-        if source is None:
-            return {'tts_voice': legacy_voice}
-        fields = {key: deepcopy(source[key]) for key in ('avatar', 'color', 'tts_voice_settings', 'tts_postprocessing', 'tts_speed')
-                  if key in source and source[key] is not None}
-        fields['tts_voice'] = ''
-        provider = config.get('tts_provider')
-        if provider:
-            fields.setdefault('tts_voice_settings', {}).setdefault(provider, {})
-        return fields
-
-    def is_character_active(self) -> bool:
+    def is_character_active(self, character_id: str) -> bool:
         return self.is_installed() and bool(self.settings.get('enabled', False))
 
-    def on_character_changed(self) -> None:
+    def on_character_changed(self, character_id: str) -> None:
         if getattr(self, '_helper', None):
             self.share_config()
 
-    def _commentary_setting(self, key: str) -> bool:
-        return bool(self.settings.get(key, (self.character or {}).get(key, False)))
-
     def _register_commentary_event(self, helper: PluginHelper) -> None:
         helper.register_event(
-            'EdCoPilotEvent', lambda event: self._commentary_setting('react_to_commentary'),
+            'EdCoPilotEvent', lambda event: self.character_settings['react_to_commentary'],
             lambda event: 'Received EdCoPilot Message: ' + event.plugin_event_content.get('text', '-'),
         )
 
@@ -518,7 +487,7 @@ class EDCoPilotPlugin(PluginBase):
                         enabled_game_events.append(event)
                     if state == "hidden":
                         disabled_events.append(event)
-            read_commentary = self._commentary_setting('read_commentary')
+            read_commentary = self.character_settings['read_commentary']
             
             return self.provider.publish(
                 ConfigurationUpdated(is_dominant=not is_edcopilot_dominant, enabled_game_events=enabled_game_events, is_voicing_edcopilot=read_commentary)
@@ -563,10 +532,8 @@ class EDCoPilotPlugin(PluginBase):
                     self._helper.queue_utterance(
                         self, LLMResponse(text=text),
                         reaction_event=PluginEvent(plugin_event_name='EdCoPilotEvent', plugin_event_content={'text': text}),
-                        speak=self._commentary_setting('read_commentary') and event.duration == 0,
+                        speak=self.character_settings['read_commentary'] and event.duration == 0,
                         interrupt=event.interrupt, use_profile_voice=not self.is_edcopilot_dominant(),
-                        profile_overrides=self._legacy_voice_fields(self._helper._config, self.settings['voice'] or '')
-                        if 'voice' in self.settings else None,
                     )
                 if isinstance(event, PanelContentsEvent):
                     status_message = _build_edcopilot_panel_contents_status(event.contents)

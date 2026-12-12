@@ -66,6 +66,7 @@ export interface ConversationEvent {
     character_color?: string | null;
     avatar_url?: string | null;
     plugin_guid?: string | null;
+    plugin_character_id?: string | null;
     plugin_event_name?: string | null;
     timestamp: string;
     kind:

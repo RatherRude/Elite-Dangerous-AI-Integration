@@ -103,7 +103,7 @@ def test_attributed_plugin_line_displays_once_with_its_origin(chat, monkeypatch)
     monkeypatch.setattr(ChatModule, "send_message", MagicMock())
     ChatModule.Chat.on_event(chat, ConversationEvent(
         kind='assistant', content='Hello', character_name='Navigator', character_color='#123456',
-        avatar_url='navigator.png', plugin_guid='navigation', plugin_event_name='NavNotice',
+        avatar_url='navigator.png', plugin_guid='navigation', plugin_character_id='nav', plugin_event_name='NavNotice',
     ), {})
     ChatModule.Chat.on_event(chat, PluginEvent(
         plugin_event_name='NavNotice', plugin_event_content={'text': 'Hello'},
@@ -111,7 +111,7 @@ def test_attributed_plugin_line_displays_once_with_its_origin(chat, monkeypatch)
     ), {})
     ChatModule.show_chat_message.assert_called_once_with(
         'plugin', 'Hello', display_name='Navigator', display_color='#123456',
-        avatar_url='navigator.png', plugin_guid='navigation', plugin_event_name='NavNotice',
+        avatar_url='navigator.png', plugin_guid='navigation', plugin_character_id='nav', plugin_event_name='NavNotice',
     )
 
 

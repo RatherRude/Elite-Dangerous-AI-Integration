@@ -18,7 +18,10 @@ describe('Plugin speaker selection', () => {
         it(`keeps EDCoPilot out of the assistant selector in ${page.name}`, async () => {
             const output$ = new Subject<unknown>();
             const primary = { name: 'COVAS', personality_preset: 'custom', character: 'Pilot', event_reactions: {} };
-            const characters = [primary, { ...primary, name: 'Orion' }];
+            const edcp = { plugin_guid: 'edcp', plugin_character_id: 'default', name: 'EDCoPilot',
+                avatar: 'assets/EDCoPilot.png', plugin_settings: { edcp: { read_commentary: false } } };
+            const characters = [primary, edcp, { ...primary, name: 'Orion' },
+                { ...edcp, plugin_character_id: 'tower', name: 'Tower' }];
             const setActiveCharacter = jasmine.createSpy().and.resolveTo();
             const open = jasmine.createSpy();
             await TestBed.configureTestingModule({
@@ -37,7 +40,7 @@ describe('Plugin speaker selection', () => {
                 ],
             }).compileComponents();
             // The recurring avatar preview timer would keep the Material harness waiting.
-            spyOn(window, 'setInterval').and.returnValue(0);
+            spyOn(window, 'setInterval').and.stub();
             const fixture = TestBed.createComponent<CharacterSettingsComponent | GeneralSettingsComponent>(page);
             if (fixture.componentInstance instanceof GeneralSettingsComponent) {
                 fixture.componentInstance.setActivePreflightItem('covas');
@@ -45,12 +48,12 @@ describe('Plugin speaker selection', () => {
             output$.next({ type: 'config', config: { characters, active_character_index: 0, tts_provider: 'none' } });
             fixture.detectChanges();
             const profile = {
-                plugin_guid: 'edcp', active: true, character: { name: 'EDCoPilot', avatar: 'assets/EDCoPilot.png', read_commentary: false },
+                plugin_guid: 'edcp', plugin_character_id: 'default', active: true,
                 settings_config: [{ key: 'commentary', label: 'Commentary', fields: [
                     { key: 'read_commentary', type: 'toggle', label: 'Read EDCoPilot messages aloud', default_value: false },
                 ] }],
             };
-            output$.next({ type: 'plugin_characters', characters: [profile] });
+            output$.next({ type: 'plugin_settings_configs', character_configs: [profile, { ...profile, plugin_character_id: 'tower' }] });
             const loader = TestbedHarnessEnvironment.loader(fixture);
             const select = await loader.getHarness(MatSelectHarness);
             await select.open();
@@ -61,7 +64,8 @@ describe('Plugin speaker selection', () => {
                 const edit = () => root.querySelector<HTMLButtonElement>('[aria-label="Edit EDCoPilot"]')!;
                 const row = edit().closest('section')!;
                 expect(row.previousElementSibling?.textContent).toContain('COVAS');
-                expect(row.nextElementSibling?.textContent).toContain('Clear Conversation');
+                expect(row.nextElementSibling?.textContent).toContain('Tower');
+                expect(row.nextElementSibling?.nextElementSibling?.textContent).toContain('Clear Conversation');
                 const update = spyOn(TestBed.inject(ConfigService), 'updatePluginCharacter').and.resolveTo();
                 const startEditing = async () => {
                     edit().click();
@@ -83,13 +87,13 @@ describe('Plugin speaker selection', () => {
                 (await startEditing())[0].click();
                 await fixture.whenStable();
                 fixture.detectChanges();
-                expect(update).toHaveBeenCalledOnceWith('edcp', { name: 'Tower' });
+                expect(update).toHaveBeenCalledOnceWith('edcp', 'default', { name: 'Tower' });
                 expect(setActiveCharacter).not.toHaveBeenCalled();
                 expect(edit()).toBeTruthy();
-                output$.next({ type: 'plugin_characters', characters: [{ ...profile, active: false }] });
+                output$.next({ type: 'plugin_settings_configs', character_configs: [{ ...profile, active: false }] });
                 fixture.detectChanges();
                 expect(edit()).toBeNull();
-                output$.next({ type: 'config', config: { characters, active_character_index: 1, tts_provider: 'none' } });
+                output$.next({ type: 'config', config: { characters, active_character_index: 2, tts_provider: 'none' } });
                 fixture.detectChanges();
                 root.querySelector<HTMLButtonElement>('.character-buttons button')!.click();
                 fixture.detectChanges();
@@ -103,7 +107,7 @@ describe('Plugin speaker selection', () => {
             expect(await current.getValueText()).toContain('COVAS');
             await current.open();
             await current.clickOptions({ text: /Orion/ });
-            expect(setActiveCharacter).toHaveBeenCalledOnceWith(1);
+            expect(setActiveCharacter).toHaveBeenCalledOnceWith(2);
         });
     }
 });

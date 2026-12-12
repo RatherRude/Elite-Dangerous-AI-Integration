@@ -13,7 +13,7 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from lib.PluginBase import PluginBase, PluginManifest
+from lib.PluginBase import PluginBase, PluginManifest, PluginCharacter
 from lib.PluginManager import PluginManager
 from lib.Logger import ModelUsageStats
 from lib.Models import EmbeddingModel, LLMModel, OpenAILLMModel, OpenAIResponsesLLMModel, STTModel, TTSModel
@@ -33,169 +33,102 @@ class MigratingPlugin(PluginBase):
 
 
 class CharacterPlugin(MigratingPlugin):
-    character = {"name": "Default", "custom": {"enabled": False}}
-    character_default_avatar = "default.svg"
-    character_description = 'Reports from the tower'
-    character_voice_condition = {'key': 'custom', 'operator': 'is_set'}
+    character_config = {
+        key: PluginCharacter(
+            name=name, avatar=f'{key}.png', description='Traffic control',
+            settings_config=[{'key': 'radio', 'label': 'Radio', 'fields': [
+                {'key': 'name', 'type': 'text', 'default_value': 'Callsign'},
+                {'key': 'announce', 'type': 'toggle', 'default_value': False},
+            ]}],
+        ) for key, name in [('tower', 'Tower'), ('ground', 'Ground')]
+    }
 
-    def initialize_character(self, config):
-        if "legacy_name" in self.settings:
-            self.character["name"] = self.settings.pop("legacy_name")
-
-    def is_character_active(self):
-        return self.settings.get("enabled", False)
+    def is_character_active(self, character_id):
+        return character_id != 'ground' or self.settings.get('enabled', False)
 
 
 @pytest.fixture
 def character_manager(tmp_path, monkeypatch):
+    from lib import Config as ConfigModule
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(ConfigModule, 'get_audio_device_labels', lambda direction: {'default': 'System default'})
     emitted = MagicMock()
     monkeypatch.setattr("lib.PluginManager.emit_message", emitted)
-    monkeypatch.setattr("lib.PluginManager.save_config", MagicMock())
-    manager = PluginManager({"plugin_settings": {"character": {"legacy_name": "Migrated"}}})
-    path = tmp_path / "plugin_data" / "character" / "character.json"
-    return manager, emitted, path
-
-
-def test_character_opt_in_migrates_persists_and_reloads(character_manager):
-    manager, emitted, path = character_manager
-    manifest = PluginManifest('{"guid": "character", "name": "Character plugin"}')
-    plugin = manager._initialize_plugin_settings(CharacterPlugin(manifest))
-    manager.plugin_list[manifest.guid] = plugin
-
-    assert json.loads(path.read_text()) == {"name": "Migrated", "custom": {"enabled": False}}
-    assert "legacy_name" not in manager.config["plugin_settings"][manifest.guid]
-    assert plugin.character["custom"] is not CharacterPlugin.character["custom"]
+    manager = PluginManager(ConfigModule.load_config())
+    plugin = CharacterPlugin(PluginManifest('{"guid": "radio", "name": "Radio"}'))
+    manager.plugin_list['radio.entrypoint'] = manager._initialize_plugin_settings(plugin)
     manager.register_settings()
-    emitted.assert_called_with("plugin_characters", characters=[{
-        "plugin_guid": manifest.guid, "character": plugin.character, "active": False,
-        "settings_config": [], "default_avatar": "default.svg",
-        "description": "Reports from the tower", "voice_condition": plugin.character_voice_condition,
-    }])
-
-    manager.on_settings_changed({"plugin_settings": {manifest.guid: {"enabled": True}}})
-    assert emitted.call_args.kwargs["characters"][0]["active"] is True
-    assert plugin.character["name"] == "Migrated"
-
-    saved_at_notification = []
-    plugin.on_character_changed = MagicMock(
-        side_effect=lambda: saved_at_notification.append(json.loads(path.read_text()))
-    )
-    manager.update_plugin_character(manifest.guid, {"name": "Updated", "unknown": True})
-    plugin.on_character_changed.assert_called_once_with()
-    expected = {"name": "Updated", "custom": {"enabled": False}}
-    assert saved_at_notification == [expected]
-    assert json.loads(path.read_text()) == expected
-    assert emitted.call_args.kwargs["characters"][0]["character"] == plugin.character
-
-    reloaded = PluginManager(manager.config)._initialize_plugin_settings(CharacterPlugin(manifest))
-    assert reloaded.character == plugin.character
+    return manager, plugin, emitted
 
 
-def test_character_save_failure_keeps_previous_state(character_manager, monkeypatch):
-    manager, emitted, path = character_manager
-    manifest = PluginManifest('{"guid": "character"}')
-    plugin = manager._initialize_plugin_settings(CharacterPlugin(manifest))
-    manager.plugin_list[manifest.guid] = plugin
-    plugin.on_character_changed = MagicMock()
-    before = path.read_bytes()
-    monkeypatch.setattr(Path, "replace", MagicMock(side_effect=OSError("write failed")))
-    assert manager.update_plugin_character(manifest.guid, {"name": "Not saved"}) is False
-
-    assert plugin.character["name"] == "Migrated"
-    assert path.read_bytes() == before
-    assert list(path.parent.iterdir()) == [path]
-    plugin.on_character_changed.assert_not_called()
-    assert emitted.call_args.kwargs["characters"][0]["character"] == plugin.character
-
-
-def test_character_downgrade_preserves_newer_fields_without_exposing_them(character_manager):
-    manager, emitted, path = character_manager
-    manifest = PluginManifest('{"guid": "character"}')
-    path.parent.mkdir(parents=True)
-    original = b'{ "name": "Saved", "new_field": {"items": [1, 2]} }\n'
-    path.write_bytes(original)
-    plugin = manager._initialize_plugin_settings(CharacterPlugin(manifest))
-    manager.plugin_list[manifest.guid] = plugin
-    manager.register_settings()
-
-    assert path.read_bytes() == original
-    assert emitted.call_args.kwargs["characters"][0]["character"] == {
-        "name": "Saved", "custom": {"enabled": False},
-    }
-    manager.update_plugin_character(manifest.guid, {"name": "Edited", "new_field": "Ignored"})
-    assert "new_field" not in emitted.call_args.kwargs["characters"][0]["character"]
-    assert json.loads(path.read_text())["new_field"] == {"items": [1, 2]}
-
-    class NewerCharacterPlugin(CharacterPlugin):
-        character = {**CharacterPlugin.character, "new_field": {}}
-
-    reloaded = PluginManager(manager.config)._initialize_plugin_settings(NewerCharacterPlugin(manifest))
-    assert reloaded.character == {"name": "Edited", "custom": {"enabled": False}, "new_field": {"items": [1, 2]}}
-
-
-def test_character_load_failure_blocks_updates_until_successful_retry(character_manager):
-    manager, emitted, path = character_manager
-    manifest = PluginManifest('{"guid": "character"}')
-    path.parent.mkdir(parents=True)
-    unreadable = b'{bad JSON\n'
-    path.write_bytes(unreadable)
-    plugin = manager._initialize_plugin_settings(CharacterPlugin(manifest))
-    manager.plugin_list[manifest.guid] = plugin
-    plugin.on_character_changed = MagicMock()
-    manager.register_settings()
-    manager.update_plugin_character(manifest.guid, {"name": "Ignored"})
-
-    assert plugin.character["name"] == "Default"
-    assert plugin.settings["legacy_name"] == "Migrated"
-    assert path.read_bytes() == unreadable
-    assert all(call.args[0] != "plugin_characters" for call in emitted.call_args_list)
-    plugin.on_character_changed.assert_not_called()
-
-    repaired = b'{ "name": "Recovered", "custom": {"enabled": true} }\n'
-    path.write_bytes(repaired)
-    manager.on_settings_changed(manager.config)
-    assert path.read_bytes() == repaired
-    assert emitted.call_args.kwargs["characters"][0]["character"]["name"] == "Recovered"
-    manager.update_plugin_character(manifest.guid, {"name": "Edited"})
-    assert json.loads(path.read_bytes()) == {"name": "Edited", "custom": {"enabled": True}}
-    plugin.on_character_changed.assert_called_once_with()
-
-
-@pytest.mark.parametrize("patch", [{}, {"unknown": True}, {"name": "Migrated", "custom": {"enabled": False}}])
-def test_character_noop_updates_do_not_save_or_call_hook(character_manager, monkeypatch, patch):
-    manager, emitted, path = character_manager
-    manifest = PluginManifest('{"guid": "character"}')
-    plugin = manager._initialize_plugin_settings(CharacterPlugin(manifest))
-    manager.plugin_list[manifest.guid] = plugin
-    plugin.on_character_changed = MagicMock()
-    save = MagicMock(wraps=manager._save_character)
-    monkeypatch.setattr(manager, "_save_character", save)
-    original = path.read_bytes()
-
-    assert manager.update_plugin_character(manifest.guid, patch) is True
-
-    assert path.read_bytes() == original
-    save.assert_not_called()
-    plugin.on_character_changed.assert_not_called()
-    emitted.assert_not_called()
-
-
-def test_non_character_plugins_and_invalid_updates_are_unchanged(character_manager):
-    manager, emitted, path = character_manager
-    plugin = manager._initialize_plugin_settings(MigratingPlugin(PluginManifest('{"guid": "character"}')))
-    manager.plugin_list["character"] = plugin
-    manager.register_settings()
-    assert all(call.args[0] != "plugin_characters" for call in emitted.call_args_list)
-    emitted.reset_mock()
-    manager.update_plugin_character("character", {"name": "Ignored"})
-    manager.update_plugin_character("missing", {"name": "Ignored"})
-    manager.update_plugin_character(None, [])
-
+def test_characters_persist_by_owner_and_id_across_rename_and_reorder(character_manager):
+    from lib.Config import load_config
+    manager, plugin, emitted = character_manager
     assert plugin.character is None
-    assert not path.parent.exists()
-    emitted.assert_not_called()
+    assert [row['active'] for row in manager._character_configs()] == [True, False]
+    assert plugin.get_character_settings('tower') == {'name': 'Callsign', 'announce': False}
+    assert plugin.characters['tower']['tts_voice_settings'] is not plugin.characters['ground']['tts_voice_settings']
+    assert not Path('plugin_data').exists()
+    assert not any(call.args[0] == 'plugin_characters' for call in emitted.call_args_list)
+    plugin.on_character_changed = MagicMock()
+    assert manager.update_plugin_character('radio', 'tower', {
+        'name': 'Ground', 'plugin_guid': 'other', 'plugin_character_id': 'ground',
+        'tts_voice_settings': {'synth': {'voice': 'A'}}, 'tts_postprocessing': {'volume': 0.3},
+        'plugin_settings': {'radio': {'name': 'ATC', 'announce': True, 'unknown': 1}, 'other': {'x': 1}},
+    })
+    plugin.on_character_changed.assert_called_once_with('tower')
+    assert emitted.call_args.args == ('plugin_settings_configs',)
+    assert [entry['plugin_character_id'] for entry in emitted.call_args.kwargs['character_configs']] == ['tower', 'ground']
+    config = load_config()
+    assert config['characters'][1] == plugin.characters['tower']
+    assert config['characters'][1]['plugin_settings'] == {'radio': {'name': 'ATC', 'announce': True}}
+    config['characters'][1:] = reversed(config['characters'][1:])
+    config['plugin_settings']['radio']['enabled'] = True
+    manager.on_settings_changed(config)
+    assert [row['active'] for row in manager._character_configs()] == [True, True]
+    assert len(config['characters']) == 3
+    assert plugin.characters['tower']['name'] == plugin.characters['ground']['name'] == 'Ground'
+    assert plugin.get_character_settings('tower')['announce'] is True
+    assert plugin.get_character_settings('ground')['announce'] is False
+    assert plugin.characters['ground']['tts_voice_settings'] == {}
+    assert plugin.character_config['tower'].name == 'Tower'
+
+
+def test_character_save_failure_and_unknown_ids_leave_config_unchanged(character_manager, monkeypatch):
+    manager, plugin, emitted = character_manager
+    before = deepcopy(manager.config)
+    plugin.on_character_changed = MagicMock()
+    save = MagicMock(side_effect=OSError('full'))
+    monkeypatch.setattr('lib.PluginManager.save_config', save)
+    assert not manager.update_plugin_character('radio', 'missing', {'name': 'X'})
+    assert not manager.update_plugin_character('missing', 'tower', {'name': 'X'})
+    assert manager.update_plugin_character('radio', 'tower', {'name': 'Tower', 'unknown': 'X'})
+    save.assert_not_called()
+    assert not manager.update_plugin_character('radio', 'tower', {'name': 'X'})
+    assert manager.config == before
+    assert plugin.characters['tower']['name'] == 'Tower'
+    plugin.on_character_changed.assert_not_called()
+
+
+def test_character_schema_changes_preserve_unknown_values(character_manager):
+    manager, plugin, _ = character_manager
+    row = manager.config['characters'][1]
+    row['plugin_settings'] = {'radio': {'future': 5}, 'other': {'a': 1}}
+    manager.on_settings_changed(manager.config)
+    assert manager.update_plugin_character('radio', 'tower', {'plugin_settings': {'radio': {'announce': True}}})
+    assert plugin.characters['tower']['plugin_settings'] == {
+        'radio': {'future': 5, 'announce': True, 'name': 'Callsign'}, 'other': {'a': 1},
+    }
+
+
+def test_plugin_profiles_cannot_be_selected_overwritten_or_deleted_as_assistants(character_manager):
+    from lib.Config import update_character
+    manager, plugin, _ = character_manager
+    before = deepcopy(manager.config)
+    for operation in ['set_active', 'delete', 'update']:
+        update_character(manager.config, {'operation': operation, 'index': 1, 'character': {'name': 'X'}})
+    assert manager.config == before
 
 
 class CompatibleLLM(LLMModel):
@@ -570,3 +503,46 @@ def test_unchanged_elevenlabs_plugin_loads_creates_and_executes_tts() -> None:
             "use_speaker_boost": True,
         },
     )
+
+
+def test_multi_character_speech_routes_by_id_even_with_identical_names(character_manager):
+    import queue
+    from threading import RLock
+    from lib.Assistant import Assistant
+    from lib.CharacterManager import CharacterManager
+    from lib.Event import PluginEvent
+    from lib.EventManager import EventManager
+    from lib.Models import LLMResponse
+    from lib.PluginHelper import PluginHelper
+
+    manager, plugin, _ = character_manager
+    manager.config['tts_provider'] = 'synth'
+    for key in ('ground', 'tower'):
+        manager.update_plugin_character('radio', key, {
+            'name': 'Control', 'tts_voice_settings': {'synth': {'voice': key}},
+        })
+    events = EventManager.__new__(EventManager)
+    events.incoming = queue.Queue()
+    events.processed, events.projections = [], []
+    assistant = Assistant.__new__(Assistant)
+    assistant.characters = CharacterManager(manager.config, manager)
+    assistant.event_manager = events
+    assistant.tts = MagicMock()
+    assistant._turn_lock = RLock()
+    assistant._generation = assistant._last_reset = 0
+    helper = PluginHelper.__new__(PluginHelper)
+    helper._assistant = assistant
+    for key in (None, 'missing'):
+        helper.queue_utterance(plugin, LLMResponse(text='Unroutable'), character_id=key, interrupt=True)
+    assistant.tts.say.assert_not_called()
+    for key in ('ground', 'tower'):
+        helper.queue_utterance(plugin, LLMResponse(text='Report'), character_id=key,
+                               reaction_event=PluginEvent(plugin_event_name='Report', plugin_event_content={}))
+        call = assistant.tts.say.call_args.kwargs
+        assert call['voice'] == key
+        call['on_start']()
+        speaking, line, reaction = [events.incoming.get_nowait() for _ in range(3)]
+        assert line.character_name == 'Control'
+        assert line.avatar_url == key + '.png'
+        assert line.plugin_character_id == reaction.plugin_character_id == key
+        assert line.plugin_guid == reaction.plugin_guid == 'radio'

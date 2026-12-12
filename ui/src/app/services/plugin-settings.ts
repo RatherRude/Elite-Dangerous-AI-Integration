@@ -150,6 +150,7 @@ export interface PluginSettingsMap {
 
 export interface PluginSettingsMessage extends BaseMessage {
     type: "plugin_settings_configs";
+    character_configs?: import('./config.service').PluginCharacterConfig[];
     plugin_settings_configs: PluginSettingsMap;
     has_plugin_settings: boolean;
 }

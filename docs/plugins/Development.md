@@ -350,21 +350,65 @@ The `PluginHelper` class provides several methods for interacting with the COVAS
 
 ### Plugin characters and speech
 
-Set `self.character` to a dictionary on your `PluginBase` instance to opt in. Declare the fields you use, such as `name`, `avatar`, `color`, `tts_voice_settings` (keyed by `plugin:<guid>:<provider>`), `tts_speed`, and `tts_postprocessing`. `character_settings_config` can describe additional fields. The manager stores the profile separately in `plugin_data/<guid>/character.json`. Plugin profiles default to normal speed and neutral effects, not the active model character's settings. They can explicitly opt into each environment effect using `tts_environment_damage_effects_var`, `tts_environment_helmet_effects_var`, and `tts_environment_srv_effects_var`.
+Declare a speaker in your plugin constructor after calling `super().__init__(plugin_manifest)`. The host supplies the character editor and stores the user's choices in `config.json`.
 
 ```python
+from lib.PluginBase import PluginCharacter
 from lib.PluginHelper import LLMResponse
 
-helper.queue_utterance(self, LLMResponse(text="Ready to depart"))
+self.character_config = PluginCharacter(
+    name="Tower", avatar="assets/tower.png", color="#46bfd1",
+    description="Station traffic announcements",
+)
 ```
 
-Submit each complete line as it arrives; playback does not block the caller. The line is recorded with its speaker and plugin GUID when playback starts, or immediately without a speaking avatar with `speak=False` if the plugin already plays it. To let the assistant react, pass a `reaction_event` registered with `register_event`. Do not also dispatch it yourself: the helper emits it once, separately from chat display.
+Once the host has initialized the plugin, read the current profile through `self.character` and your character-specific values through `self.character_settings`. Submit a complete line with `helper.queue_utterance(self, LLMResponse(text="Pad clear."))`. The single-character form uses the ID `default`.
 
-The model sees that line once, with the same speaker label as any other character: `[Speaker: Tower] Pad clear.` The name is the one recorded when the line was spoken. A paired reaction event controls whether to reply; it does not add a second description to the prompt. Standalone plugin events still use their registered prompt formatter.
+#### Multiple characters
 
-Active profiles appear below the main character on the **Characters** tab. Each profile has an **Edit** button that opens its settings in place without switching the active assistant. Return `False` from `is_character_active()` to hide a profile without deleting it. Supply `character_description` for a short caption explaining who supplies the lines. The host renders the avatar, standard fields and any `character_settings_config` grids; no plugin-specific frontend is needed.
+Use a mapping with stable IDs. The following example gives each speaker its own commentary toggle.
 
-For example, a tower plugin can declare a boolean `announce` in its profile, expose a toggle for it in `character_settings_config`, and set `character_voice_condition = {"key": "announce", "operator": "eq", "value": True}`. The editor evaluates the condition on the current draft. Turning the toggle off hides the voice, speed and volume controls without erasing their values. The plugin still decides whether to speak when submitting a line (`speak=self.character["announce"]`). Omit the condition to show the standard controls whenever the host presents speech.
+```python
+from lib.PluginSettingDefinitions import SettingsGrid, ToggleSetting
+
+def radio_character(name):
+    return PluginCharacter(
+        name=name,
+        settings_config=[SettingsGrid(
+            key="radio", label="Radio", fields=[
+                ToggleSetting(
+                    key="announce", label="Read announcements aloud",
+                    type="toggle", default_value=True, readonly=False, placeholder=None,
+                ),
+            ],
+        )],
+        voice_condition={"key": "announce", "operator": "eq", "value": True},
+    )
+
+self.character_config = {
+    "tower": radio_character("Tower"),
+    "ground": radio_character("Ground Control"),
+}
+```
+
+Read each resolved profile with `self.characters[character_id]`. Pass the same ID when speaking, even when only one entry in the mapping is active. The host drops lines with missing or unknown IDs for mapped characters.
+
+```python
+settings = self.get_character_settings("tower")
+helper.queue_utterance(
+    self, LLMResponse(text="Pad clear."), character_id="tower",
+    speak=settings["announce"],
+)
+```
+
+Each profile lives in `characters[]` under the pair `plugin_guid` and `plugin_character_id`. Keep IDs stable across releases. Display names can change or match another character. To retain a single speaker when adding more, use `default` as its mapping key.
+
+- The host stores name, avatar, color, speed, voice settings and effects on the character. Each TTS provider has its own entry in `tts_voice_settings`.
+- The plugin's grid values live in `character["plugin_settings"][guid]`. Global plugin options remain in `self.settings`. Read the current values when handling an event because the host replaces profiles after edits.
+- Override `is_character_active(self, character_id)` to control which profiles appear below the assistant in **Characters**. Hiding a profile preserves its settings. The host calls `on_character_changed(self, character_id)` after saving an edit.
+- The editor evaluates `voice_condition` against the plugin's draft settings. Hidden voice settings retain their values. The plugin decides when to speak.
+
+Playback is asynchronous. The host records the line when playback starts, or immediately for `speak=False`. To let the assistant react, pass a `reaction_event` registered with `register_event`. The helper dispatches it once with `plugin_guid` and `plugin_character_id`. A reply handler can use `self.get_character_settings(event.plugin_character_id)` to check the originating speaker's reply preference. The model sees the recorded speaker label and line once.
 
 A TTS provider that owns presentation outside COVAS:NEXT can declare `handles_speech_presentation=True` in its provider definition. While selected, the host hides its chat/avatar overlay and the plugin-character editor’s speech controls; main-window chat is unaffected. Other providers need not declare anything.
 

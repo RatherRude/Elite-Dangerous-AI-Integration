@@ -192,14 +192,17 @@ class Assistant:
 
     def queue_plugin_line(self, plugin: 'PluginBase', response: LLMResponse, *, reaction_event: PluginEvent | None = None,
                           speak: bool = True, interrupt: bool = False, use_profile_voice: bool = True,
-                          profile_overrides: dict[str, Any] | None = None, retain_on_interrupt: bool = False) -> TTSLine | None:
+                          character_id: str | None = None, retain_on_interrupt: bool = False) -> TTSLine | None:
         if not response.text or not response.text.strip():
             return None
         if not plugin.plugin_manifest.guid.strip():
             log('warn', 'Skipping plugin utterance without a plugin GUID')
             return None
         with self._turn_lock:
-            character = self.characters.resolve_plugin(plugin, profile_overrides)
+            character = self.characters.resolve_plugin(plugin, character_id)
+            if character is None:
+                log('warn', f'Unknown or missing character ID {character_id!r} for {plugin.plugin_manifest.guid}')
+                return None
             if speak and interrupt:
                 self.interrupt_response()
             _, states = self.event_manager.get_current_state() if speak else (None, None)
@@ -231,11 +234,14 @@ class Assistant:
                 self.event_manager.add_conversation_event(
                     'assistant', text, processed_at=processed_at, reasons=reasons, character_name=character.name,
                     character_color=character.profile.get('color'), avatar_url=character.profile.get('avatar') if speak else None,
-                    plugin_guid=character.plugin_guid,
+                    plugin_guid=character.plugin_guid, plugin_character_id=character.plugin_character_id,
                     plugin_event_name=reaction_event.plugin_event_name if reaction_event else None,
                 )
                 if reaction_event is not None:
-                    self.event_manager.incoming.put(replace(reaction_event, plugin_guid=character.plugin_guid, has_conversation_line=True))
+                    self.event_manager.incoming.put(replace(
+                        reaction_event, plugin_guid=character.plugin_guid,
+                        plugin_character_id=character.plugin_character_id, has_conversation_line=True,
+                    ))
 
         if not speak:
             record()

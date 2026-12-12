@@ -849,6 +849,10 @@ class WeaponType(TypedDict):
 
 
 class Character(TypedDict, total=False):
+    plugin_guid: str
+    plugin_character_id: str
+    plugin_settings: dict[str, dict[str, Any]]
+    color: str
     name: str
     character: str
     personality_preset: str
@@ -1629,7 +1633,6 @@ def merge_config_data(defaults: dict, user: dict):
                 print(f"Warning: Config type mismatch for '{key}', using default")
                 continue
 
-            # Plugin settings
             if key in {"plugin_settings", "tts_voice_settings"}:
                 # Copy plugin settings directly, since we don't know what settings are supposed to be there.
                 merge[key] = user.get(key) or {}
@@ -1648,7 +1651,11 @@ def merge_config_data(defaults: dict, user: dict):
                 merge[key] = []
                 for i,user_elem in enumerate(user.get(key)):
                     if isinstance(default_elem, dict) and isinstance(user_elem, dict):
-                        merge[key].append(merge_config_data(default_elem, user_elem))
+                        # The assistant template would discard plugin ownership and settings.
+                        if key == 'characters' and user_elem.get('plugin_guid'):
+                            merge[key].append(user_elem)
+                        else:
+                            merge[key].append(merge_config_data(default_elem, user_elem))
                     else:
                         # the elements in the list are not dictionaries, so we cannot merge, just copy the user config over
                         # TODO we can be smarter here and still type check the elements
@@ -1982,6 +1989,14 @@ class UpdateCharacterRequest(TypedDict):
 
 def update_character(config: Config, data: UpdateCharacterRequest) -> Config:
     old_config = config.copy()
+    index = data.get('index')
+    if index is not None:
+        if type(index) is not int:
+            return config
+        if 0 <= index < len(config['characters']) and config['characters'][index].get('plugin_guid'):
+            return config
+    if (data.get('character') or {}).get('plugin_guid'):
+        return config
     if data.get('operation') == "add":
         # Add a new character
         if "character" in data and data["character"]:

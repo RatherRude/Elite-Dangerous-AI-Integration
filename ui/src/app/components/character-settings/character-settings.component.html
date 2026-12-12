@@ -57,16 +57,20 @@
                         <mat-label>Select Character</mat-label>
                         <mat-select [(value)]="selectedCharacterIndex" (selectionChange)="onCharacterSelect($event.value)" [disabled]="editMode">
                             <mat-divider *ngIf="config.characters && config.characters.length > 0"></mat-divider>
-                            <mat-option *ngFor="let character of config.characters; let i = index" [value]="i">
-                                {{ character.name }}
-                                @if (getCharacterVoiceDisplay(character); as voiceDisplay) {
-                                    ({{ voiceDisplay }})
+                            @for (character of config.characters; track $index) {
+                                @if (!character.plugin_guid) {
+                                    <mat-option [value]="$index">
+                                        {{ character.name }}
+                                        @if (getCharacterVoiceDisplay(character); as voiceDisplay) {
+                                            ({{ voiceDisplay }})
+                                        }
+                                        <span class="char-details">
+                                            {{ character.personality_preset | slice:0:1 | uppercase }}{{ character.personality_preset | slice:1 }} -
+                                            {{ countActiveEvents(character) }} active events
+                                        </span>
+                                    </mat-option>
                                 }
-                                <span class="char-details">
-                                    {{ character.personality_preset | slice:0:1 | uppercase }}{{ character.personality_preset | slice:1 }} -
-                                    {{ countActiveEvents(character) }} active events
-                                </span>
-                            </mat-option>
+                            }
                         </mat-select>
                     </mat-form-field>
                     @if (!editMode) {
@@ -604,7 +608,7 @@
                 </app-plugin-character-editor>
             </div>
         } @else if (!editMode) {
-            @for (profile of pluginCharacters; track profile.plugin_guid) {
+            @for (profile of pluginCharacters; track profile.plugin_guid + ':' + profile.plugin_character_id) {
                 <section class="character-management-section character-selector" [attr.aria-label]="profile.character.name">
                     <div class="character-display">
                         <div class="character-avatar-preview">

@@ -26,7 +26,6 @@ from plugins.EDCoPilotPlugin import EDCoPilotPlugin, SpeakingPhraseEvent
 def commentary_plugin(monkeypatch):
     monkeypatch.setattr(EDCoPilotPlugin, "is_installed", lambda self: False)
     plugin = EDCoPilotPlugin(PluginManifest('{"guid":"edcopilot-plugin"}'))
-    plugin.settings = {"read_commentary": True, "voice": "Commentator"}
     plugin._helper = PluginHelper.__new__(PluginHelper)
     assistant = Assistant.__new__(Assistant)
     event_manager = EventManager.__new__(EventManager)
@@ -56,6 +55,10 @@ def commentary_plugin(monkeypatch):
             "fields": [{"key": "stability", "type": "number", "default_value": 0.5}],
         }],
     }
+    PluginManager(plugin._helper._config)._initialize_plugin_settings(plugin)
+    plugin.character_settings['read_commentary'] = True
+    plugin.character['tts_postprocessing'] = {'volume': 0.5}
+    plugin.character['avatar'] = 'commentator.png'
     assistant.config = plugin._helper._config
     assistant.characters = CharacterManager(assistant.config, plugin._helper._plugin_manager)
     assistant._turn_lock = RLock()
@@ -83,12 +86,11 @@ def commentary_plugin(monkeypatch):
     {},
 ])
 def test_commentary_uses_full_character_voice_settings(commentary_plugin, stored_settings):
-    character = commentary_plugin._helper._config["characters"][0]
+    character = commentary_plugin.character
     character["tts_voice_settings"] = {
         "plugin:tts-plugin:tts": stored_settings,
         "plugin:other-plugin:tts": {"voice": "wrong-voice"},
     }
-    commentary_plugin.initialize_character(commentary_plugin._helper._config)
     assert "voice" not in commentary_plugin.settings
 
     with pytest.raises(RuntimeError, match="stop event loop"):
@@ -116,8 +118,8 @@ def test_commentary_uses_full_character_voice_settings(commentary_plugin, stored
 
 @pytest.mark.parametrize("voice", ["raw-voice", ""])
 def test_commentary_preserves_raw_voice_and_default_settings(commentary_plugin, voice):
-    commentary_plugin.settings["voice"] = voice
-    commentary_plugin.initialize_character(commentary_plugin._helper._config)
+    commentary_plugin.character["tts_voice_settings"] = {"plugin:tts-plugin:tts": {"voice": voice}}
+    commentary_plugin.character["tts_postprocessing"] = {}
 
     with pytest.raises(RuntimeError, match="stop event loop"):
         commentary_plugin.process_edcopilot_events()
@@ -134,7 +136,6 @@ def test_commentary_does_not_apply_character_voice_settings_in_dominant_mode(com
     commentary_plugin._helper._config["tts_provider"] = (
         f"plugin:{commentary_plugin.plugin_manifest.guid}:edcopilot-dominant"
     )
-    commentary_plugin.initialize_character(commentary_plugin._helper._config)
 
     with pytest.raises(RuntimeError, match="stop event loop"):
         commentary_plugin.process_edcopilot_events()
@@ -145,35 +146,23 @@ def test_commentary_does_not_apply_character_voice_settings_in_dominant_mode(com
     assert kwargs["postprocessing_layers"][0]['volume'] == 0.5
 
 
-def test_commentary_uses_legacy_voice_if_profile_migration_has_not_succeeded(commentary_plugin):
-    plugin = commentary_plugin
-    with pytest.raises(RuntimeError, match="stop event loop"):
-        plugin.process_edcopilot_events()
-    kwargs = plugin._helper._assistant.tts.say.call_args.kwargs
-    assert kwargs['voice_settings']['model'] == 'tts-model'
-    assert kwargs['postprocessing_layers'][0]['volume'] == 0.5
-
-
-def test_edcopilot_migration_persists_legacy_controls_and_retains_saved_edits(commentary_plugin, monkeypatch, tmp_path):
+def test_edcopilot_uses_only_owned_character_settings(commentary_plugin, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    plugin = commentary_plugin
-    guid = plugin.plugin_manifest.guid
-    config = plugin._helper._config
-    config["plugin_settings"][guid] = {"enabled": True, "read_commentary": True, "react_to_commentary": True, "voice": "Commentator"}
+    guid = commentary_plugin.plugin_manifest.guid
+    legacy = {"enabled": True, "read_commentary": True, "react_to_commentary": True, "voice": "Commentator"}
+    config = {"plugin_settings": {guid: legacy.copy()}, "characters": []}
     manager = PluginManager(config)
-    manager.plugin_list[guid] = manager._initialize_plugin_settings(plugin)
-    assert config["plugin_settings"][guid] == {"enabled": True}
-    assert plugin.character["react_to_commentary"] is True
-    assert plugin.character["avatar"] == "commentator.png"
-    manager.update_plugin_character(guid, {"read_commentary": False})
-    reloaded = manager._initialize_plugin_settings(EDCoPilotPlugin(plugin.plugin_manifest))
-    assert reloaded.character["read_commentary"] is False
-    assert reloaded.character["react_to_commentary"] is True
+    plugin = manager._initialize_plugin_settings(EDCoPilotPlugin(commentary_plugin.plugin_manifest))
+    assert config["plugin_settings"][guid] == legacy
+    assert plugin.character_settings == {"read_commentary": False, "react_to_commentary": False}
+    assert plugin.character["name"] == "EDCoPilot"
+    assert plugin.character["tts_voice_settings"] == {}
+    assert "read_commentary" not in plugin.character
+    assert config["characters"][0]["plugin_settings"][guid] == plugin.character_settings
 
 
 def test_external_commentary_is_recorded_without_replaying_or_echoing(commentary_plugin):
     plugin = commentary_plugin
-    plugin.initialize_character(plugin._helper._config)
     plugin.client.pending_events.queue[0].duration = 1
 
     with pytest.raises(RuntimeError, match="stop event loop"):
@@ -201,7 +190,6 @@ def test_only_registered_commentary_event_can_trigger_live_reactions(commentary_
     assistant.config['active_character_index'] = 0
     assistant.registered_should_reply_handlers = []
     helper._prompt_generator = MagicMock()
-    plugin.initialize_character(helper._config)
     plugin._register_commentary_event(helper)
     plugin.client.pending_events.queue[0].duration = 1
     with pytest.raises(RuntimeError, match="stop event loop"):
@@ -210,7 +198,7 @@ def test_only_registered_commentary_event_can_trigger_live_reactions(commentary_
 
     assistant.pending = [line, reaction]
     assert not assistant.should_reply({})
-    plugin.character['react_to_commentary'] = True
+    plugin.character_settings['react_to_commentary'] = True
     assert assistant.should_reply({})
     assistant.pending = [line]
     assert not assistant.should_reply({})

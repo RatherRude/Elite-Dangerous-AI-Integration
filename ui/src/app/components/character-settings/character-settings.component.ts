@@ -225,7 +225,8 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     ) {
         this.pluginCharactersSubscription = this.configService.activePluginCharacters$.subscribe(profiles => {
             this.pluginCharacters = profiles;
-            if (!profiles.some(profile => profile.plugin_guid === this.editingPlugin?.profile.plugin_guid)) {
+            if (!profiles.some(profile => profile.plugin_guid === this.editingPlugin?.profile.plugin_guid
+                && profile.plugin_character_id === this.editingPlugin?.profile.plugin_character_id)) {
                 this.editingPlugin = null;
             }
         });
