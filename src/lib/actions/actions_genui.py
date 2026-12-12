@@ -2,7 +2,9 @@
 GenUI Actions - LLM-generated UI components for Elite Dangerous overlay
 """
 import json
-from typing import Optional, Dict, cast, Any
+import threading
+from datetime import datetime, timezone
+from typing import Optional, Dict, cast, Any, Callable
 
 from pydantic import BaseModel
 from ..ActionManager import ActionManager
@@ -11,7 +13,7 @@ from ..PromptGenerator import PromptGenerator
 from ..Models import LLMModel
 from ..UI import send_message
 from ..Logger import log
-from ..GenUI import generate_ui_code, build_default_component_code
+from ..GenUI import generate_ui_code, build_default_component_code, get_validator
 from ..Database import CodeStore
 
 # Type alias for projected states dictionary
@@ -19,6 +21,9 @@ ProjectedStates = dict[str, BaseModel]
 
 # Default empty skeleton UI code stored in serialized component-collection format
 DEFAULT_UI_CODE = build_default_component_code()
+GENUI_FILE_FORMAT = "covas-next-genui"
+GENUI_FILE_VERSION = 1
+MAX_GENUI_CODE_BYTES = 1024 * 1024
 
 
 class GenUIManager:
@@ -33,7 +38,8 @@ class GenUIManager:
     def __init__(
         self,
         llm_model: LLMModel | None = None,
-        max_retries: int = 3
+        max_retries: int = 3,
+        can_edit: Callable[[], bool] | None = None,
     ):
         """
         Initialize the GenUI manager.
@@ -46,6 +52,8 @@ class GenUIManager:
         self.max_retries = max_retries
         self.current_code: str = ""
         self._store = CodeStore(self.STORE_NAME)
+        self._edit_lock = threading.Lock()
+        self.can_edit = can_edit or (lambda: True)
     
     def init(self) -> None:
         """
@@ -74,7 +82,56 @@ class GenUIManager:
             "code": code,
         })
     
+    def export_ui(self) -> dict[str, Any]:
+        entry = self._store.get_latest(self.STORE_KEY)
+        return {
+            "format": GENUI_FILE_FORMAT,
+            "version": GENUI_FILE_VERSION,
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "code": entry.code if entry else DEFAULT_UI_CODE,
+        }
+
+    def import_ui(self, data: Any, projected_states: ProjectedStates) -> None:
+        if not isinstance(data, dict) or data.get("format") != GENUI_FILE_FORMAT:
+            raise ValueError("Invalid GenUI file format.")
+        if type(data.get("version")) is not int or data["version"] != GENUI_FILE_VERSION:
+            raise ValueError("Unsupported GenUI file version.")
+        code = data.get("code")
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError("The GenUI file must contain component code.")
+        if len(code.encode("utf-8")) > MAX_GENUI_CODE_BYTES:
+            raise ValueError("GenUI code exceeds the 1 MiB size limit.")
+        if not self._edit_lock.acquire(blocking=False):
+            raise ValueError("Wait for the current overlay change to finish before importing.")
+        try:
+            _, state_values = self._build_state_for_llm(projected_states)
+            valid, error = get_validator().validate(code, state_values)
+            if not valid:
+                raise ValueError(f"The imported UI failed rendering validation: {error}")
+
+            # Preserve the default layout too, so the first import can be undone.
+            latest = self._store.init(self.STORE_KEY, DEFAULT_UI_CODE, "Initial default UI", "1.0")
+            try:
+                version = f"{float(latest.version) + 0.1:.1f}"
+            except ValueError:
+                version = "1.0"
+            self._store.commit(self.STORE_KEY, code, "Imported shared GenUI", version)
+            self.current_code = code
+            self._send_to_frontend(code)
+        finally:
+            self._edit_lock.release()
+
     def generate(self, instruction: str | None, projected_states: ProjectedStates, undo: bool = False):
+        if not self.can_edit():
+            return "GenUI is disabled or locked. Enable and unlock it in Overlay settings to allow AI changes."
+        if not self._edit_lock.acquire(blocking=False):
+            return "Wait for the current overlay change to finish."
+        try:
+            return (yield from self._generate(instruction, projected_states, undo))
+        finally:
+            self._edit_lock.release()
+
+    def _generate(self, instruction: str | None, projected_states: ProjectedStates, undo: bool = False):
         """
         Generate or modify UI components, or undo the latest saved version.
         
@@ -134,7 +191,8 @@ class GenUIManager:
                 llm_model=self.llm_model,
                 max_retries=self.max_retries,
                 store_key=self.STORE_KEY,
-                state_schema=state_schemas
+                state_schema=state_schemas,
+                can_commit=self.can_edit,
             )
             
             # Success - update state and send to frontend
@@ -273,6 +331,37 @@ def get_genui_manager() -> GenUIManager | None:
     return _genui_manager
 
 
+def handle_genui_command(data: dict[str, Any], projected_states: ProjectedStates | None = None) -> bool:
+    """Handle layout transfer both before and after the assistant is started."""
+    command = data.get("type")
+    if command not in ("get_genui", "export_genui", "import_genui"):
+        return False
+    response_type = "genui_imported" if command == "import_genui" else "genui_exported"
+    try:
+        manager = _genui_manager or GenUIManager()
+        if command == "get_genui":
+            manager._send_to_frontend(manager.export_ui()["code"])
+            return True
+        if command == "export_genui":
+            send_message({
+                "type": response_type, "request_id": data.get("request_id"),
+                "success": True, "data": manager.export_ui(),
+            })
+        else:
+            manager.import_ui(data.get("data"), projected_states or {})
+            send_message({
+                "type": response_type, "request_id": data.get("request_id"),
+                "success": True, "message": "GenUI imported. The previous layout can be restored with undo.",
+            })
+    except Exception as e:
+        log("warn", f"GenUI: {command} failed: {e}")
+        send_message({
+            "type": response_type, "request_id": data.get("request_id"),
+            "success": False, "message": str(e),
+        })
+    return True
+
+
 def _generate_ui_action(obj: Dict, projected_states: ProjectedStates) -> str:
     """Action wrapper for UI generation."""
     if _genui_manager is None:
@@ -285,7 +374,8 @@ def register_genui_actions(
     eventManager: EventManager,
     promptGenerator: PromptGenerator,
     llmModel: LLMModel | None,
-    maxRetries: int = 3
+    maxRetries: int = 3,
+    is_enabled: Callable[[], bool] | None = None,
 ):
     """
     Register GenUI actions with the ActionManager.
@@ -298,7 +388,8 @@ def register_genui_actions(
     # Create and initialize the manager
     _genui_manager = GenUIManager(
         llm_model=llmModel,
-        max_retries=maxRetries
+        max_retries=maxRetries,
+        can_edit=is_enabled,
     )
     _genui_manager.init()
     
@@ -323,5 +414,6 @@ def register_genui_actions(
         },
         _generate_ui_action,
         'ui',
+        is_enabled=_genui_manager.can_edit,
         input_template=lambda i, s: "Undoing latest overlay UI version" if i.get('undo', False) else f"Generating UI: {i.get('instruction', '')}",
     )

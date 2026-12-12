@@ -154,16 +154,7 @@
                 Don't read out search parameters
             </mat-slide-toggle>
         </label><br />
-        <label>
-            <mat-slide-toggle [(ngModel)]="config.overlay_show_hud"
-                              (ngModelChange)="onConfigChange({overlay_show_hud: $event})">
-                Allow Generative UI (HUD)
-            </mat-slide-toggle>
-            <span class="generative-ui-warning">
-                <mat-icon>warning</mat-icon>
-                Warning: Performing UI changes creates noticeable cost!
-            </span>
-        </label>
+        <app-gen-ui-settings [showTransfer]="false"></app-gen-ui-settings>
         </mat-expansion-panel>
 
         <mat-expansion-panel
@@ -550,15 +541,6 @@
                                 Show Chat
                             </mat-slide-toggle>
 
-                            <mat-slide-toggle
-                                [(ngModel)]="config.overlay_show_hud"
-                                (ngModelChange)="onConfigChange({overlay_show_hud: $event})">
-                                Allow Generative UI (HUD)
-                            </mat-slide-toggle>
-                            <span class="generative-ui-warning">
-                                <mat-icon>warning</mat-icon>
-                                Warning: Performing UI changes creates noticeable cost!
-                            </span>
                         </div>
 
                         <mat-form-field>
@@ -710,6 +692,7 @@
                     }
                 </div>
             </div>
+            <app-gen-ui-settings></app-gen-ui-settings>
             @if (overlayRuntimeInfo?.platform === 'linux') {
                 <div class="overlay-backend-info">
                     <mat-icon>info</mat-icon>

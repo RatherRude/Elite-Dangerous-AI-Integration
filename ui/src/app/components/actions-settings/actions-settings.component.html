@@ -284,15 +284,15 @@
                                             </div>
                                         </div>
                                     }
-<!--                                    @if (perm === 'plotToTarget') {-->
-<!--                                        <div style="display:flex; flex-direction: column; gap: 4px; margin-left:12px; margin-top: 8px;">-->
-<!--                                            <mat-slide-toggle [ngModel]="config.in_system_navigation"-->
-<!--                                                              (ngModelChange)="onConfigChange({in_system_navigation: $event})">-->
-<!--                                                Enable In-System Navigation-->
-<!--                                            </mat-slide-toggle>-->
-<!--                                            <p style="margin: 0; opacity: .8;">Allows plotToTarget to use the system map to select stations and bodies.</p>-->
-<!--                                        </div>-->
-<!--                                    }-->
+                                    @if (perm === 'plotToTarget') {
+                                        <div style="display:flex; flex-direction: column; gap: 4px; margin-left:12px; margin-top: 8px;">
+                                            <mat-slide-toggle [ngModel]="config.in_system_navigation"
+                                                              (ngModelChange)="onConfigChange({in_system_navigation: $event})">
+                                                Enable In-System Navigation
+                                            </mat-slide-toggle>
+                                            <p style="margin: 0; opacity: .8;">Allows plotToTarget to use the system map to select stations and bodies.</p>
+                                        </div>
+                                    }
                                     @if (perm === 'textMessage') {
                                         <div style="display:flex; gap: 8px; align-items:center; margin-left:12px; flex-wrap: wrap;">
                                             <span style="font-weight: 500; opacity: .8;">Tabbed:</span>
@@ -340,16 +340,6 @@
             </mat-slide-toggle>
         </div>
         <p>UI actions let the AI switch tabs and control the app interface when needed.</p>
-        <label>
-            <mat-slide-toggle [(ngModel)]="config.overlay_show_hud"
-                              (ngModelChange)="onConfigChange({overlay_show_hud: $event})">
-                Allow Generative UI (HUD)
-            </mat-slide-toggle>
-            <span class="generative-ui-warning">
-                <mat-icon>warning</mat-icon>
-                Warning: Performing UI changes creates noticeable cost!
-            </span>
-        </label>
         <mat-slide-toggle [ngModel]="config.use_action_cache_var"
                             (ngModelChange)="onConfigChange({use_action_cache_var: $event})">
             Enable Action Cache

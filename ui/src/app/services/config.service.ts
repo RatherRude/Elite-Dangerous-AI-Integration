@@ -139,6 +139,7 @@ export interface Config {
     // Overlay settings
     overlay_show_avatar: boolean;
     overlay_show_hud: boolean;
+    genui_locked: boolean;
     overlay_show_chat: boolean;
     overlay_mode: "disabled" | "desktop" | "standalone" | "vr" | "both";
     overlay_position: "left" | "right" | "left-medium" | "left-small" | "right-medium" | "right-small";

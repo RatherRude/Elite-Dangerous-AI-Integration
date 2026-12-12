@@ -335,7 +335,7 @@ export class GeneralSettingsComponent implements OnDestroy {
         if (this.config.ui_actions_var) {
             enabledTypes.push("UI actions");
         }
-        if (this.config.overlay_show_hud) {
+        if (this.config.overlay_show_hud && !this.config.genui_locked) {
             enabledTypes.push("Allow Gen UI");
         }
         return enabledTypes;
