@@ -2538,11 +2538,9 @@ class PromptGenerator:
 
     @staticmethod
     def conversation_message(event: ConversationEvent) -> dict[str, str]:
-        if event.kind == 'assistant':
-            name = (event.character_name or '').strip()
-            if name or event.plugin_guid:
-                return {'role': 'user' if event.plugin_guid else 'assistant',
-                        'content': f"[Speaker: {name or 'Unknown'}] {event.content}"}
+        if event.kind == 'assistant' and event.plugin_guid:
+            name = (event.character_name or '').strip() or 'Unknown'
+            return {"role": "user", "content": f"[Character dialogue] {name} said: {event.content}"}
         return {"role": event.kind, "content": event.content}
 
     def quest_conversation_message(self, event: QuestEvent):
@@ -3824,7 +3822,6 @@ class PromptGenerator:
                     + "Your purpose is to provide information, status updates, and execute tools as required. Only use tools you are given from me. " \
                     + "Be specific about amounts and percentages for inquiries as the commander can not see the game events' text description but lives in the universe. " \
                     + "You do not ask questions or initiate conversations. You respond only when addressed and in a single sentence. " \
-                    + "Speaker labels in the history identify who spoke. Reply in your own voice without a speaker label. " \
                     + "Don't repeat the same words and sentences, mix it up. " \
                     + "Your character prompt is: " + primary_prompt.format(commander_name=self.commander_name)
             

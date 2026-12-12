@@ -14,7 +14,7 @@ from src.lib.PromptGenerator import PromptGenerator
 from src.lib.Event import ConversationEvent, PluginEvent
 
 
-def test_history_uses_recorded_speakers_and_renders_external_dialogue_once(monkeypatch):
+def test_history_keeps_assistant_replies_plain_and_renders_plugin_dialogue_once(monkeypatch):
     generator = PromptGenerator.__new__(PromptGenerator)
     generator.commander_name = 'Commander'
     generator.character_prompt = 'Pilot the ship.'
@@ -38,12 +38,12 @@ def test_history_uses_recorded_speakers_and_renders_external_dialogue_once(monke
     assert prompt[2:] == [
         {'role': 'user', 'content': 'Report.'},
         {'role': 'assistant', 'content': 'Legacy reply.'},
-        {'role': 'assistant', 'content': '[Speaker: Pilot] Standing by.'},
-        {'role': 'assistant', 'content': '[Speaker: Navigator] Course set.'},
-        {'role': 'user', 'content': '[Speaker: Tower Seven] Pad clear.'},
+        {'role': 'assistant', 'content': 'Standing by.'},
+        {'role': 'assistant', 'content': 'Course set.'},
+        {'role': 'user', 'content': '[Character dialogue] Tower Seven said: Pad clear.'},
         {'role': 'user', 'content': '[External Event, less than a minute ago] Beacon offline.'},
-        {'role': 'user', 'content': '[Speaker: Tower Seven] Good flight.'},
-        {'role': 'user', 'content': '[Speaker: Unknown] Channel closed.'},
+        {'role': 'user', 'content': '[Character dialogue] Tower Seven said: Good flight.'},
+        {'role': 'user', 'content': '[Character dialogue] Unknown said: Channel closed.'},
     ]
 
 

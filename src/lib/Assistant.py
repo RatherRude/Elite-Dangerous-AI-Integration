@@ -732,7 +732,8 @@ class Assistant:
                     if event.kind not in ['user', 'assistant']:
                         continue
                     message = PromptGenerator.conversation_message(event)
-                    prefix = '' if event.kind == 'assistant' and (event.character_name or event.plugin_guid) else f'{event.kind}: '
+                    speaker = (event.character_name or '').strip() if event.kind == 'assistant' else ''
+                    prefix = '' if event.kind == 'assistant' and event.plugin_guid else f'{speaker or event.kind}: '
                     chat.append(f"{event.timestamp} {prefix}{message['content']}")
             for mem in self.short_term_memories:
                 chat.append(mem.timestamp +' [Previous Memory]: '+ mem.content)

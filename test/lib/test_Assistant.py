@@ -95,8 +95,8 @@ def test_memory_summary_receives_recorded_speaker_names():
         ConversationEvent(kind='assistant', character_name='Tower', plugin_guid='tower', content='Pad clear.'),
     ])
     transcript = assistant.llmModel.generate.call_args.kwargs['messages'][1]['content']
-    assert '[Speaker: Pilot] Standing by.' in transcript
-    assert '[Speaker: Tower] Pad clear.' in transcript
+    assert 'Pilot: Standing by.' in transcript
+    assert '[Character dialogue] Tower said: Pad clear.' in transcript
 
 
 def test_screenshot_uses_selected_primary_reaction(monkeypatch):
