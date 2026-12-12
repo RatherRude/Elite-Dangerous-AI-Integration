@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any, ClassVar, cast
 
 
-from .PluginSettingDefinitions import PluginSettings, ModelProviderDefinition, SettingCondition, SettingsGrid
+from .PluginSettingDefinitions import PluginSettings, ModelProviderDefinition, SettingsGrid
 
 
 from typing import TYPE_CHECKING
@@ -35,7 +35,6 @@ class PluginCharacter:
     color: str = ''
     description: str = ''
     settings_config: list[SettingsGrid] = field(default_factory=list)
-    voice_condition: SettingCondition | None = None
 
 
 class PluginBase(ABC):

@@ -3,7 +3,7 @@ import { BehaviorSubject, combineLatest, filter, firstValueFrom, map, Observable
 import { BaseCommand, type BaseMessage, TauriService } from "./tauri.service";
 import { ModelProviderDefinition, PluginModelProvidersMessage, PluginSettings, PluginSettingsMessage } from "./plugin-settings";
 import { ScreenInfo } from "../models/screen-info";
-import type { SettingCondition, SettingsGrid } from "./plugin-settings";
+import type { SettingsGrid } from "./plugin-settings";
 import type { Character } from "./character.service";
 
 export type PluginCharacterProfile = Partial<Character>;
@@ -13,7 +13,6 @@ export interface PluginCharacterConfig {
     plugin_character_id: string;
     default_avatar?: string | null;
     description?: string;
-    voice_condition?: SettingCondition | null;
     active: boolean;
     settings_config: SettingsGrid[];
 }

@@ -382,7 +382,6 @@ def radio_character(name):
                 ),
             ],
         )],
-        voice_condition={"key": "announce", "operator": "eq", "value": True},
     )
 
 self.character_config = {
@@ -406,11 +405,11 @@ Each profile lives in `characters[]` under the pair `plugin_guid` and `plugin_ch
 - The host stores name, avatar, color, speed, voice settings and effects on the character. Each TTS provider has its own entry in `tts_voice_settings`.
 - The plugin's grid values live in `character["plugin_settings"][guid]`. Global plugin options remain in `self.settings`. Read the current values when handling an event because the host replaces profiles after edits.
 - Override `is_character_active(self, character_id)` to control which profiles appear below the assistant in **Characters**. Hiding a profile preserves its settings. The host calls `on_character_changed(self, character_id)` after saving an edit.
-- The editor evaluates `voice_condition` against the plugin's draft settings. Hidden voice settings retain their values. The plugin decides when to speak.
+- The host always displays the standard character controls. Plugin grids can conditionally show their own fields. The plugin decides when to speak.
 
 Playback is asynchronous. The host records the line when playback starts, or immediately for `speak=False`. To let the assistant react, pass a `reaction_event` registered with `register_event`. The helper dispatches it once with `plugin_guid` and `plugin_character_id`. A reply handler can use `self.get_character_settings(event.plugin_character_id)` to check the originating speaker's reply preference. The model sees the recorded speaker label and line once.
 
-A TTS provider that owns presentation outside COVAS:NEXT can declare `handles_speech_presentation=True` in its provider definition. While selected, the host hides its chat/avatar overlay and the plugin-character editor’s speech controls; main-window chat is unaffected. Other providers need not declare anything.
+A TTS provider that owns presentation outside COVAS:NEXT can declare `handles_speech_presentation=True` in its provider definition. While selected, the host hides its chat/avatar overlay; main-window chat is unaffected. Other providers need not declare anything.
 
 Spoken lines do not interrupt an active reply unless `interrupt=True`. Interrupting discards the obsolete reply; generation waits for a fresh reply-triggering event. Pass `retain_on_interrupt=True` only for plugin lines that should stay queued across later interruptions. This does not replay audio that has already started, and clearing or resetting history discards retained lines. These options do not change text-only playback (`speak=False`).
 

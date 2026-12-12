@@ -43,9 +43,9 @@ When COVAS:NEXT first creates the EDCoPilot character, it checks the old **EDCoP
 
 ## Read EDCoPilot Commentary Through COVAS:NEXT
 
-With the integration enabled, open **Characters** and select **Edit** below EDCoPilot. Turn on **Read EDCoPilot messages aloud** and select **Save**. You can also change EDCoPilot's name, avatar and chat color here.
+With the integration enabled, open **Characters** and select **Edit** below EDCoPilot. Turn on **Read EDCoPilot messages aloud** and select **Save**. You can also change EDCoPilot's name and avatar here.
 
-When COVAS:NEXT handles speech, the editor shows the voice settings for your current provider. EDCoPilot can use its own voice without changing the main character. An interrupting phrase from EDCoPilot stops the current speech before the commentary begins.
+Open **Voice & processing** to configure the current provider, speed and effects. You can set these up even when reading commentary aloud is off. EDCoPilot can use its own voice without changing the main character. An interrupting phrase from EDCoPilot stops the current speech before the commentary begins.
 
 ## React to EDCoPilot Commentary
 

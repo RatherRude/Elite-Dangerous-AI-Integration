@@ -303,7 +303,6 @@ class EDCoPilotPlugin(PluginBase):
         self.character_config = PluginCharacter(
             name='EDCoPilot', avatar=EDCOPILOT_AVATAR_URL, color='#9c27b0',
             description='Commentary from EDCoPilot',
-            voice_condition={'key': 'read_commentary', 'operator': 'eq', 'value': True},
             settings_config=[SettingsGrid(
                 key='commentary', label='Commentary', fields=[
                     ToggleSetting(key='read_commentary', label='Read EDCoPilot messages aloud', type='toggle',

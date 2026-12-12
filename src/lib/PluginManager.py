@@ -128,7 +128,6 @@ class PluginManager:
                     'plugin_guid': plugin.plugin_manifest.guid, 'plugin_character_id': key,
                     'active': active, 'settings_config': definition.settings_config,
                     'default_avatar': definition.avatar, 'description': definition.description,
-                    'voice_condition': definition.voice_condition,
                 })
         return result
 
@@ -144,7 +143,11 @@ class PluginManager:
         if index is None:
             return False
         previous = rows[index]
-        shared = ('name', 'avatar', 'color', 'tts_voice_settings', 'tts_postprocessing', 'tts_speed')
+        shared = (
+            'name', 'avatar', 'tts_voice_settings', 'tts_postprocessing', 'tts_speed',
+            'tts_environment_damage_effects_var', 'tts_environment_helmet_effects_var',
+            'tts_environment_srv_effects_var',
+        )
         updated = {**previous, **{k: patch[k] for k in shared if k in patch}}
         if 'plugin_settings' in patch:
             settings = patch['plugin_settings']

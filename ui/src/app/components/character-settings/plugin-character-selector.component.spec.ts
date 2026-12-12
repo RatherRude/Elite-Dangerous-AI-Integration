@@ -19,6 +19,8 @@ describe('Plugin speaker selection', () => {
             const output$ = new Subject<unknown>();
             const primary = { name: 'COVAS', personality_preset: 'custom', character: 'Pilot', event_reactions: {} };
             const edcp = { plugin_guid: 'edcp', plugin_character_id: 'default', name: 'EDCoPilot',
+                color: '#123456', tts_speed: '1.0', tts_postprocessing: { volume: 0.8 },
+                tts_voice_settings: { 'plugin:synth:tts': { voice: 'Pilot' }, other: { voice: 'Other' } },
                 avatar: 'assets/EDCoPilot.png', plugin_settings: { edcp: { read_commentary: false } } };
             const characters = [primary, edcp, { ...primary, name: 'Orion' },
                 { ...edcp, plugin_character_id: 'tower', name: 'Tower' }];
@@ -66,6 +68,10 @@ describe('Plugin speaker selection', () => {
                 expect(row.previousElementSibling?.textContent).toContain('COVAS');
                 expect(row.nextElementSibling?.textContent).toContain('Tower');
                 expect(row.nextElementSibling?.nextElementSibling?.textContent).toContain('Clear Conversation');
+                const component = fixture.componentInstance;
+                const provider = { plugin_guid: 'synth', id: 'tts', kind: 'tts', handles_speech_presentation: true };
+                output$.next({ type: 'plugin_model_providers', providers: [provider] });
+                output$.next({ type: 'config', config: { characters, active_character_index: 0, tts_provider: 'plugin:synth:tts' } });
                 const update = spyOn(TestBed.inject(ConfigService), 'updatePluginCharacter').and.resolveTo();
                 const startEditing = async () => {
                     edit().click();
@@ -74,7 +80,17 @@ describe('Plugin speaker selection', () => {
                     expect(open).not.toHaveBeenCalled();
                     expect(root.textContent).toContain('Read EDCoPilot messages aloud');
                     expect(root.querySelector('#character-creation')).toBeNull();
-                    const input = root.querySelector<HTMLInputElement>('app-plugin-character-editor input:not(:disabled)')!;
+                    const input = root.querySelector<HTMLInputElement>('#plugin-character-edit .character-edit-header input')!;
+                    expect(root.querySelector('input[type=color]')).toBeNull();
+                    expect(root.textContent).toContain('Voice & processing');
+                    expect(root.textContent).toContain('Voice FX');
+                    expect(root.textContent).toContain('Helmet effects on foot');
+                    const voice = root.querySelector<HTMLInputElement>('.provider-voice-settings input')!;
+                    expect(voice.value).toBe('Pilot');
+                    voice.value = 'New voice';
+                    voice.dispatchEvent(new Event('input'));
+                    await component.applyVoiceEffectPreset('reverb', 'small-room');
+                    await component.setCharacterProperty('tts_environment_srv_effects_var', true);
                     expect(input.value).toBe('EDCoPilot');
                     input.value = 'Tower';
                     input.dispatchEvent(new Event('input'));
@@ -84,10 +100,20 @@ describe('Plugin speaker selection', () => {
                 (await startEditing())[1].click();
                 fixture.detectChanges();
                 expect(update).not.toHaveBeenCalled();
+                output$.next({ type: 'plugin_model_providers', providers: [{
+                    ...provider, voice_settings_config: [{ key: 'voice', label: 'Provider voice', fields: [
+                        { key: 'voice', label: 'Voice', type: 'text', default_value: '' },
+                    ] }],
+                }] });
                 (await startEditing())[0].click();
                 await fixture.whenStable();
                 fixture.detectChanges();
-                expect(update).toHaveBeenCalledOnceWith('edcp', 'default', { name: 'Tower' });
+                expect(update).toHaveBeenCalledOnceWith('edcp', 'default', {
+                    name: 'Tower', tts_environment_srv_effects_var: true,
+                    tts_voice_settings: { 'plugin:synth:tts': { voice: 'New voice' }, other: { voice: 'Other' } },
+                    tts_postprocessing: { volume: 0.8, effects: { reverb: jasmine.objectContaining({ enabled: true }) } },
+                });
+                expect(edcp.tts_voice_settings['plugin:synth:tts'].voice).toBe('Pilot');
                 expect(setActiveCharacter).not.toHaveBeenCalled();
                 expect(edit()).toBeTruthy();
                 output$.next({ type: 'plugin_settings_configs', character_configs: [{ ...profile, active: false }] });

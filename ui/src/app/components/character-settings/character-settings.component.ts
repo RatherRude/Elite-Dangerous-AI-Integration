@@ -44,8 +44,8 @@ import { MatExpansionModule } from "@angular/material/expansion";
 import { ChatService } from "../../services/chat.service";
 import { SettingsGridComponent } from "../settings-grid/settings-grid.component";
 import { CharacterAvatarDirective } from './character-avatar.directive';
-import { PluginCharacterEditorComponent, EditorData } from './plugin-character-editor.component';
-import { hostPresentsSpeech, ModelProviderDefinition, providerVoiceDisplayValue, SettingsGrid, voiceSettingsContext } from "../../services/plugin-settings";
+import { PluginCharacterDraft } from './plugin-character-draft';
+import { ModelProviderDefinition, providerVoiceDisplayValue, SettingsGrid, voiceSettingsContext } from "../../services/plugin-settings";
 
 interface PromptSettings {
     // Existing settings
@@ -111,14 +111,13 @@ interface LowHighPassPresetOption {
         MatExpansionModule,
         SettingsGridComponent,
         CharacterAvatarDirective,
-        PluginCharacterEditorComponent,
     ],
     templateUrl: "./character-settings.component.html",
     styleUrl: "./character-settings.component.scss",
 })
 export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     pluginCharacters: PluginCharacter[] = [];
-    editingPlugin: EditorData | null = null;
+    editingPlugin: PluginCharacterDraft | null = null;
     private pluginCharactersSubscription: Subscription;
 
     @ViewChild("characterOverview") private characterOverview?: ElementRef<HTMLElement>;
@@ -302,10 +301,10 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
 
     getVoiceSettingValue(fieldKey: string, defaultValue: any): any {
         const providerRef = this.selectedTtsProviderRef;
-        if (!providerRef || !this.activeCharacter) return defaultValue;
+        if (!providerRef || !this.editedCharacter) return defaultValue;
         const values = voiceSettingsContext(
             this.config?.plugin_settings?.[this.selectedTtsProvider!.plugin_guid],
-            this.activeCharacter.tts_voice_settings?.[providerRef],
+            this.editedCharacter.tts_voice_settings?.[providerRef],
         );
         if (Object.prototype.hasOwnProperty.call(values, fieldKey)) {
             return values[fieldKey];
@@ -326,14 +325,14 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
 
     async setVoiceSettingValue(fieldKey: string, value: any): Promise<void> {
         const providerRef = this.selectedTtsProviderRef;
-        if (!providerRef || !this.activeCharacter) return;
+        if (!providerRef || !this.editedCharacter) return;
 
-        const voiceSettings = { ...(this.activeCharacter.tts_voice_settings ?? {}) };
+        const voiceSettings = { ...(this.editedCharacter.tts_voice_settings ?? {}) };
         voiceSettings[providerRef] = {
             ...(voiceSettings[providerRef] ?? {}),
             [fieldKey]: value,
         };
-        await this.characterService.setCharacterProperty("tts_voice_settings", voiceSettings);
+        await this.setCharacterProperty("tts_voice_settings", voiceSettings);
     }
 
     createVoiceGetValueFn(): (fieldKey: string, defaultValue: any) => any {
@@ -467,6 +466,10 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         propName: T,
         value: Character[T],
     ): Promise<void> {
+        if (this.editingPlugin) {
+            this.editingPlugin.setField(propName, value);
+            return;
+        }
         return this.characterService.setCharacterProperty(propName, value);
     }
 
@@ -516,7 +519,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     getSelectedLowHighPassPreset(): string {
-        const effects = this.activeCharacter?.tts_postprocessing?.effects;
+        const effects = this.editedCharacter?.tts_postprocessing?.effects;
         for (const preset of this.lowHighPassPresets) {
             if (
                 this.effectConfigsMatch(effects?.lowpass, preset.lowpass)
@@ -531,7 +534,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     getSelectedVoiceEffectPreset(effectKey: VoiceEffectPresetKey): string {
-        const actualConfig = this.activeCharacter?.tts_postprocessing?.effects?.[effectKey];
+        const actualConfig = this.editedCharacter?.tts_postprocessing?.effects?.[effectKey];
         const presets = this.getVoiceEffectPresets(effectKey);
         for (const preset of presets) {
             if (this.effectConfigsMatch(actualConfig, this.getNormalizedPresetConfig(effectKey, preset.config))) {
@@ -690,10 +693,10 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     private async updateVoiceEffects(
         mutateEffects: (effects: CharacterTTSEffectsConfig) => void,
     ): Promise<void> {
-        if (!this.activeCharacter) return;
+        if (!this.editedCharacter) return;
 
         const nextPostprocessing: CharacterTTSPostprocessingConfig = structuredClone(
-            this.activeCharacter.tts_postprocessing ?? {},
+            this.editedCharacter.tts_postprocessing ?? {},
         );
         const nextEffects: CharacterTTSEffectsConfig = structuredClone(
             nextPostprocessing.effects ?? {},
@@ -707,7 +710,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
             delete nextPostprocessing.effects;
         }
 
-        if (nextPostprocessing.volume === undefined && !nextPostprocessing.effects) {
+        if (!this.editingPlugin && nextPostprocessing.volume === undefined && !nextPostprocessing.effects) {
             await this.setCharacterProperty("tts_postprocessing", undefined);
             return;
         }
@@ -998,12 +1001,26 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
 
     // Character Management Methods
     editPluginCharacter(profile: PluginCharacter): void {
-        const provider = this.selectedTtsProvider;
-        this.editingPlugin = {
-            profile, provider,
-            hostSpeech: hostPresentsSpeech(this.config?.tts_provider, provider ?? undefined),
-            providerDefaults: provider ? this.config?.plugin_settings?.[provider.plugin_guid] : undefined,
-        };
+        this.editingPlugin = new PluginCharacterDraft(profile);
+        this.showVoiceSettings = false;
+    }
+
+    async savePluginCharacter(editor: PluginCharacterDraft) {
+        if (await editor.save(this.configService) && this.editingPlugin === editor) {
+            this.editingPlugin = null;
+        }
+    }
+
+    get editedCharacter(): Partial<Character> | null {
+        return this.editingPlugin?.draft ?? this.activeCharacter;
+    }
+
+    setVolume(percent: number | null) {
+        if (percent === null || !Number.isFinite(percent)) return;
+        return this.setCharacterProperty("tts_postprocessing", {
+            ...this.editedCharacter?.tts_postprocessing,
+            volume: Math.min(200, Math.max(0, percent)) / 100,
+        });
     }
 
     onCharacterSelect(index: number) {
@@ -1257,14 +1274,15 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     openAvatarCatalog() {
+        const editor = this.editingPlugin;
         const dialogRef = this.dialog.open(AvatarCatalogDialogComponent, {
             width: '53.125rem',
             maxWidth: 'calc(100vw - 2rem)',
-            data: { currentAvatarPath: this.activeCharacter?.avatar }
+            data: { currentAvatarPath: this.editedCharacter?.avatar, defaultAvatarPath: editor?.profile.default_avatar }
         });
 
         dialogRef.afterClosed().subscribe((result: AvatarCatalogResult) => {
-            if (result !== undefined && this.activeCharacter) {
+            if (result && this.activeCharacter && editor === this.editingPlugin) {
                 this.setCharacterProperty('avatar', result.avatarPath);
                 // The character service will automatically reload the avatar
             }

@@ -75,6 +75,7 @@ def test_characters_persist_by_owner_and_id_across_rename_and_reorder(character_
     assert manager.update_plugin_character('radio', 'tower', {
         'name': 'Ground', 'plugin_guid': 'other', 'plugin_character_id': 'ground',
         'tts_voice_settings': {'synth': {'voice': 'A'}}, 'tts_postprocessing': {'volume': 0.3},
+        'tts_environment_srv_effects_var': True, 'color': '#abcdef',
         'plugin_settings': {'radio': {'name': 'ATC', 'announce': True, 'unknown': 1}, 'other': {'x': 1}},
     })
     plugin.on_character_changed.assert_called_once_with('tower')
@@ -82,6 +83,8 @@ def test_characters_persist_by_owner_and_id_across_rename_and_reorder(character_
     assert [entry['plugin_character_id'] for entry in emitted.call_args.kwargs['character_configs']] == ['tower', 'ground']
     config = load_config()
     assert config['characters'][1] == plugin.characters['tower']
+    assert plugin.characters['tower']['tts_environment_srv_effects_var'] is True
+    assert plugin.characters['tower']['color'] == ''
     assert config['characters'][1]['plugin_settings'] == {'radio': {'name': 'ATC', 'announce': True}}
     config['characters'][1:] = reversed(config['characters'][1:])
     config['plugin_settings']['radio']['enabled'] = True
