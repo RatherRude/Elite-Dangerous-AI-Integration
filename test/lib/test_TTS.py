@@ -186,7 +186,7 @@ def test_tts_queued_voice_settings_override_preserves_defaults_and_postprocessin
     def stop_loop(_delay):
         raise RuntimeError("stop playback loop")
 
-    monkeypatch.setattr(tts._shutdown, "wait", stop_loop)
+    monkeypatch.setattr(tts._queue_changed, "wait", stop_loop)
     with pytest.raises(RuntimeError, match="stop playback loop"):
         tts._playback_loop()
 
@@ -413,6 +413,63 @@ def test_quit_stops_worker(mock_audio_output):
     tts = TTS(None)
     tts.quit()
     assert not tts._thread.is_alive()
+
+
+def test_quit_cancels_playback_and_notifies_queue_and_playing_changes(mock_audio_output, monkeypatch):
+    writing = threading.Event()
+    release = threading.Event()
+    provider_closed = threading.Event()
+    idle = threading.Event()
+    output = mock_audio_output["stream"]
+
+    def write(_pcm):
+        writing.set()
+        assert release.wait(2)
+
+    output.write.side_effect = write
+
+    def synthesize(_text, _voice):
+        try:
+            yield b"\x00\x00"
+            pytest.fail("A cancelled line requested another provider chunk")
+        finally:
+            provider_closed.set()
+
+    model = MagicMock(spec=OpenAITTSModel)
+    model.synthesize.side_effect = synthesize
+    tts = TTS(model)
+    monkeypatch.setattr(tts, "_get_effective_postprocessing_config", lambda *args: None)
+    monkeypatch.setattr("src.lib.TTS.log_tts_usage", MagicMock())
+    states = []
+
+    def record_state():
+        state = (tts.get_is_playing(), tts.has_queued_items())
+        states.append(state)
+        if state == (False, False):
+            idle.set()
+
+    tts.set_state_callback(record_state)
+    active = tts.say("Active")
+    shutdown = threading.Thread(target=tts.quit)
+    try:
+        assert writing.wait(2)
+        pending = tts.say("Pending")
+        assert (True, True) in states
+        shutdown.start()
+        assert tts._shutdown.wait(2)
+    finally:
+        release.set()
+        if shutdown.ident is not None:
+            shutdown.join(2)
+
+    assert not shutdown.is_alive()
+    assert not tts._thread.is_alive()
+    assert active.is_completed()
+    assert pending.is_completed()
+    assert provider_closed.is_set()
+    assert idle.is_set()
+    assert states[-1] == (False, False)
+    output.close.assert_called_once()
 
 
 def test_submissions_after_quit_are_not_queued(mock_audio_output):

@@ -722,6 +722,16 @@ class Chat:
             return {"error": str(e)}
 
     def run(self):
+        try:
+            self._run_session()
+        finally:
+            try:
+                self.stt.quit()
+            finally:
+                self.tts.quit()
+        self.plugin_manager.on_chat_stop(self.plugin_helper)
+
+    def _run_session(self):
         show_chat_message(
             "info",
             f"Initializing CMDR {self.config['commander_name']}'s personal AI...\n",
@@ -899,12 +909,6 @@ class Chat:
             except Exception as e:
                 log("error", e, traceback.format_exc())
                 break
-
-        # Teardown TTS
-        self.tts.quit()
-
-        # Execute plugin chat stop hooks
-        self.plugin_manager.on_chat_stop(self.plugin_helper)
 
     def web_search(self, query: str):
         """Perform a web search using the assistant's action manager"""

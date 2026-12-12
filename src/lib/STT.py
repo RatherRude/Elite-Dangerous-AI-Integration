@@ -2,8 +2,8 @@ import queue
 import threading
 import traceback
 from concurrent.futures import Future
-from time import perf_counter, sleep, time
-from typing import Literal, final
+from time import perf_counter, time
+from typing import Callable, final
 
 import speech_recognition as sr
 from pysilero_vad import SileroVoiceActivityDetector
@@ -27,7 +27,9 @@ class _StreamingUtterance:
     def __init__(self):
         self.chunks: queue.Queue[bytes | None] = queue.Queue()
         self.cancelled = threading.Event()
+        self.ready = threading.Event()
         self.result: Future[tuple[str, float]] = Future()
+        self.result.add_done_callback(lambda _: self.ready.set())
 
     def decode(self, model: StreamingSTTModel) -> None:
         if not self.result.set_running_or_notify_cancel():
@@ -63,12 +65,16 @@ class _StreamingUtterance:
 
     def finish(self) -> tuple[str, float]:
         self.chunks.put(None)
+        self.ready.wait()
+        if self.cancelled.is_set():
+            return "", 0.0
         return self.result.result()
 
     def cancel(self) -> None:
         self.cancelled.set()
         self.result.cancel()
         self.chunks.put(None)
+        self.ready.set()
 
 
 def _decode_streaming_utterances(
@@ -91,13 +97,29 @@ class STTResult:
     def __repr__(self):
         return self.text
 
+
+class _ResultQueue(queue.Queue[STTResult]):
+    def __init__(self, notify: Callable[[], None]):
+        super().__init__()
+        self._notify = notify
+
+    def put(self, item: STTResult, block: bool = True, timeout: float | None = None) -> None:
+        super().put(item, block, timeout)
+        self._notify()
+
+
 @final
 class STT:
-    listening = False
-    recording = False
-    resultQueue = queue.Queue()
-
     def __init__(self, stt_model: STTModel | None, input_device_name, required_word=None):
+        self._shutdown = threading.Event()
+        self._worker_lock = threading.Lock()
+        self._worker: threading.Thread | None = None
+        self._source: PCMInput | None = None
+        self._utterance: _StreamingUtterance | None = None
+        self._state_callback: Callable[[], None] | None = None
+        self.listening = False
+        self._recording = False
+        self.resultQueue: queue.Queue[STTResult] = _ResultQueue(self._notify_state)
         self.stt_model = stt_model
         self.vad = SileroVoiceActivityDetector()
         self.input_device_name = input_device_name
@@ -112,14 +134,42 @@ class STT:
         self.vad_threshold = 0.2
         self.phrase_end_pause = 1.0
 
+    def set_state_callback(self, callback: Callable[[], None] | None) -> None:
+        """Set a wakeup callback that may run on the microphone worker."""
+        self._state_callback = callback
+
+    def _notify_state(self) -> None:
+        callback = getattr(self, "_state_callback", None)
+        if callback is not None:
+            try:
+                callback()
+            except Exception as error:
+                log("warn", "STT state callback failed", error)
+
+    @property
+    def recording(self) -> bool:
+        return getattr(self, "_recording", False)
+
+    @recording.setter
+    def recording(self, recording: bool) -> None:
+        changed = self.recording != recording
+        self._recording = recording
+        if changed:
+            self._notify_state()
+
+    def _start_worker(self, target: Callable[[], None]) -> None:
+        with self._worker_lock:
+            if self.stt_model is None or self._shutdown.is_set() or self.listening:
+                return
+            if self._worker is not None and self._worker.is_alive():
+                return
+            self.listening = True
+            self._worker = threading.Thread(target=target, name="stt", daemon=True)
+            self._worker.start()
+
     def listen_once_start(self):
         log('debug', 'listen_once_start')
-        if self.stt_model is None:
-            return
-        if self.listening:
-            return
-        self.listening = True
-        threading.Thread(target=self._listen_once_thread, daemon=True).start()
+        self._start_worker(self._listen_once_thread)
 
     def listen_once_end(self):
         log('debug', 'listen_once_end')
@@ -135,16 +185,20 @@ class STT:
         self.recording = True
         text = None
         try:
-            source = self._get_microphone()
+            if self._shutdown.is_set():
+                return
+            source = self._open_capture()
             timestamp = time()
             frames = []
             while self.listening:
                 buffer = self._read_stream_buffer(source)
                 if len(buffer) == 0: break  # reached end of the stream
                 frames.append(buffer)
-            source.close()
-            source = None
+            capture, source = source, None
+            self._close_capture(capture)
 
+            if self._shutdown.is_set():
+                return
             audio_raw = b''.join(frames)
             audio_data = sr.AudioData(audio_raw, self.rate, self.sample_width)
             text = self._transcribe(audio_data)
@@ -154,21 +208,18 @@ class STT:
         finally:
             try:
                 if source is not None:
-                    source.close()
+                    self._close_capture(source)
             finally:
                 self.listening = False
+                # Publish before releasing the recording gate for the next reply.
+                if text and not self._shutdown.is_set():
+                    self.resultQueue.put(STTResult(text, audio_data, timestamp))
                 self.recording = False
-        
-        if text:
-            self.resultQueue.put(STTResult(text, audio_data, timestamp))
         
         log('debug', 'listen_once_thread end')
 
     def listen_continuous(self):
-        if self.stt_model is None:
-            return
-        self.listening = True
-        threading.Thread(target=self._listen_continuous_thread, daemon=True).start()
+        self._start_worker(self._listen_continuous_thread)
                         
     def _listen_continuous_thread(self):
         backoff = 1
@@ -176,45 +227,52 @@ class STT:
             try: 
                 self._listen_continuous_loop()
             except Exception as e:
+                if self._shutdown.is_set():
+                    break
                 self.recording = False
                 log('error', 'An error occurred during speech recognition', e, traceback.format_exc())
                 show_chat_message('error', 'Speech recognition error:', e)
-                sleep(backoff)
+                if self._shutdown.wait(min(backoff, 30)):
+                    break
                 log('info', 'Attempting to restart speech recognition after failure')
                 backoff *= 2
 
     def _listen_continuous_loop(self):
-        source: PCMInput = self._get_microphone()
+        source = self._open_capture()
         model = self.stt_model
         pending_streams: queue.SimpleQueue[_StreamingUtterance | None] | None = None
         utterance: _StreamingUtterance | None = None
+        decoder: threading.Thread | None = None
         try:
             if isinstance(model, StreamingSTTModel):
                 pending_streams = queue.SimpleQueue()
                 # Match the microphone thread's lifetime, including during model initialization.
-                threading.Thread(
+                decoder = threading.Thread(
                     target=_decode_streaming_utterances,
                     args=(model, pending_streams),
                     name="streaming-stt",
                     daemon=True,
-                ).start()
+                )
+                decoder.start()
 
             timestamp = time()
             frames = []
             activity = []
             while self.listening:
                 buffer = self._read_stream_buffer(source)
+                if not buffer or self._shutdown.is_set():
+                    break
                 if self.continuous_listening_paused or self.continuous_listening_paused_for_response:
                     self.recording = False
                     if pending_streams is not None:
                         if utterance is not None:
                             utterance.cancel()
                             utterance = None
+                            self._set_active_utterance(None)
                         frames.clear()
                         activity.clear()
                         timestamp = time()
                     continue
-                if len(buffer) == 0: break  # reached end of the stream
                 frames.append(buffer)
                 frames_duration = len(frames) * self.frames_per_buffer / self.rate
                 activity.append(self.vad(buffer))
@@ -222,6 +280,7 @@ class STT:
                     utterance.accept_audio(buffer)
                 elif pending_streams is not None and activity[-1] >= self.vad_threshold:
                     utterance = _StreamingUtterance()
+                    self._set_active_utterance(utterance)
                     utterance.accept_audio(b"".join(frames))
                     pending_streams.put(utterance)
                 if frames_duration > 0.5:
@@ -248,20 +307,57 @@ class STT:
                             else:
                                 text = self._finish_streaming_transcription(utterance, frames_duration)
                                 utterance = None
+                                self._set_active_utterance(None)
                             frames = []
                             activity = []
-                            if text:
+                            if text and not self._shutdown.is_set():
                                 self.resultQueue.put(STTResult(text, audio_data, timestamp))
                             self.recording = False
         finally:
             if utterance is not None:
                 utterance.cancel()
+                self._set_active_utterance(None)
             if pending_streams is not None:
                 pending_streams.put(None)
             try:
-                source.close()
+                self._close_capture(source)
             finally:
                 self.recording = False
+                if decoder is not None:
+                    decoder.join()
+
+    def _open_capture(self) -> PCMInput:
+        source = self._get_microphone()
+        with self._worker_lock:
+            self._source = source
+            if self._shutdown.is_set():
+                source.interrupt()
+        return source
+
+    def _close_capture(self, source: PCMInput) -> None:
+        with self._worker_lock:
+            self._source = None
+        source.close()
+
+    def _set_active_utterance(self, utterance: _StreamingUtterance | None) -> None:
+        with self._worker_lock:
+            self._utterance = utterance
+            if utterance is not None and self._shutdown.is_set():
+                utterance.cancel()
+
+    def quit(self) -> None:
+        with self._worker_lock:
+            self._shutdown.set()
+            self.listening = False
+            if self._source is not None:
+                self._source.interrupt()
+            if self._utterance is not None:
+                self._utterance.cancel()
+            worker = self._worker
+        if worker is not None and threading.current_thread() is not worker:
+            worker.join(timeout=2)
+            if worker.is_alive():
+                log("warn", "Speech recognition worker is still waiting for a backend call to return")
 
     def _read_stream_buffer(self, source: PCMInput) -> bytes:
         return source.read(self.frames_per_buffer)

@@ -24,6 +24,7 @@ def chat(monkeypatch):
         monkeypatch.setattr(ChatModule, name, MagicMock())
 
     chat = MagicMock()
+    chat._run_session = ChatModule.Chat._run_session.__get__(chat)
     chat.config = {
         "commander_name": "Test Commander",
         "ptt_var": "toggle",
@@ -40,7 +41,16 @@ def chat(monkeypatch):
     chat.stt.listen_continuous = MagicMock()
     chat.stt.listen_once_start = MagicMock()
     chat.stt.listen_once_end = MagicMock()
+    chat.stt.quit = MagicMock()
     return chat
+
+
+def test_failed_session_start_stops_capture_and_playback(chat):
+    chat._run_session = MagicMock(side_effect=RuntimeError("startup failure"))
+    with pytest.raises(RuntimeError, match="startup failure"):
+        ChatModule.Chat.run(chat)
+    chat.stt.quit.assert_called_once()
+    chat.tts.quit.assert_called_once()
 
 
 @pytest.mark.parametrize("start_muted", [False, True])

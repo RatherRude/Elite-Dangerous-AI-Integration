@@ -283,6 +283,19 @@ def test_capture_returns_eof_on_stop_or_close(backend):
     source.close()
 
 
+def test_capture_interrupt_discards_buffer_without_closing_native_device(backend):
+    source = Audio.PCMInput('default')
+    device = backend.captured_devices[-1]
+    device.push(bytearray(b'\x01\x00'))
+
+    source.interrupt()
+
+    assert source.read(1) == b''
+    assert not device.closed
+    source.close()
+    assert device.closed
+
+
 def test_capture_start_failure_closes_device_and_uninitializes_context(backend):
     class FailingStartCapture(_FakeCaptureDevice):
         def start(self, callback):
