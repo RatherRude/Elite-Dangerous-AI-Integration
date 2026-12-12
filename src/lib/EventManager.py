@@ -1,5 +1,7 @@
 from pydantic import ValidationError
 import hashlib
+import pysqlite3 as sqlite3
+from time import monotonic, sleep
 import inspect
 import traceback
 from abc import ABC, abstractmethod
@@ -329,10 +331,19 @@ class EventManager:
                     self.short_term_memory.insert_event(event, event.processed_at)
                 self.save_projections()
 
-        if self.storage:
-            self.storage.call(write)
-        else:
-            write()
+        # Retry only the transaction. Re-running projections can repeat external work.
+        for attempt in range(3):
+            try:
+                if self.storage:
+                    self.storage.call(write)
+                else:
+                    write()
+                return
+            except sqlite3.OperationalError as error:
+                code = getattr(error, "sqlite_errorcode", 0) & 0xff
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or attempt == 2:
+                    raise
+                sleep(0.05 * (attempt + 1))
 
     def process(self):
         with self._processing_lock:
@@ -484,6 +495,11 @@ class EventManager:
             self.projection_store.set(projection.__class__.__name__, {"state": projection.state.model_dump(), "last_processed": projection.last_processed})
     
     def register_projection(self, projection: Projection, raise_error: bool = True):
+        with self._processing_lock:
+            self._register_projection(projection, raise_error)
+
+    def _register_projection(self, projection: Projection, raise_error: bool):
+        pending_start = len(self.pending)
         projection_class_name = projection.__class__.__name__
         projection_source = inspect.getsource(projection.__class__)
         projection_version = hashlib.sha256(projection_source.encode()).hexdigest()
@@ -508,15 +524,23 @@ class EventManager:
                     projection.state = state_model_type.model_construct()  # type: ignore[assignment]
                     projection.last_processed = 0.0
 
+            replayed = []
+            checkpoint = projection.last_processed
             for event in self.processed + self.pending:
-                if event.processed_at > 0.0 and event.processed_at <= projection.last_processed:
-                    # log('debug', 'skipping update due to timestamp')
+                if 0.0 < event.processed_at <= checkpoint:
                     continue
-                self.update_projection(projection, event, save_later=True)
-            
+                replayed.extend(self.update_projection(projection, event, save_later=True))
+
             self.projections.append(projection)
-            self.save_projections()
+            try:
+                self._checkpoint(replayed)
+            except Exception:
+                self.projections.pop()
+                raise
+            self.processed.extend(self.pending[pending_start:])
+            del self.pending[pending_start:]
         except Exception as e:
+            del self.pending[pending_start:]
             if raise_error:
                 raise
             log('error', 'Error registering projection', projection, e, traceback.format_exc())
@@ -538,20 +562,25 @@ class EventManager:
         # A single-element list is a convenient way to mutate from an inner function.
         satisfying_state = [None]
 
-        # First, check if the projection already satisfies the condition
-        with self._processing_lock, self._registry_lock:
-            # Check for early return
-            for projection in self.projections:
-                if projection.__class__.__name__ == projection_name:
-                    if condition_fn(projection.state):
+        # Lock acquisition and the condition wait share one timeout budget.
+        deadline = None if timeout is None else monotonic() + timeout
+
+        def remaining():
+            return None if deadline is None else max(0, deadline - monotonic())
+
+        budget = remaining()
+        if not self._processing_lock.acquire(timeout=-1 if budget is None else budget):
+            raise TimeoutError(f"Condition not met within {timeout} seconds.")
+        try:
+            with self._registry_lock:
+                for projection in self.projections:
+                    if projection.__class__.__name__ == projection_name and condition_fn(projection.state):
                         return projection.state
+                self._conditions_registry[projection_name].append((condition_fn, event, satisfying_state))
+        finally:
+            self._processing_lock.release()
 
-            # Otherwise, register our (condition, event, placeholder) so that
-            # future state updates can unblock us
-            self._conditions_registry[projection_name].append((condition_fn, event, satisfying_state))
-
-        # Block until event is set or we time out
-        is_met_in_time = event.wait(timeout=timeout)
+        is_met_in_time = event.wait(timeout=remaining())
         if not is_met_in_time:
             # Clean up the registry, so we don't leave a stale condition around
             with self._registry_lock:
@@ -576,7 +605,12 @@ class EventManager:
             still_waiting = []
 
             for (condition_fn, event, state_container) in self._conditions_registry[projection_name]:
-                if condition_fn(new_state):
+                try:
+                    matched = condition_fn(new_state)
+                except Exception as error:
+                    log("error", "Condition failed for projection", projection_name, error, traceback.format_exc())
+                    matched = False
+                if matched:
                     # Condition met, set state and trigger the event
                     state_container[0] = new_state
                     event.set()
