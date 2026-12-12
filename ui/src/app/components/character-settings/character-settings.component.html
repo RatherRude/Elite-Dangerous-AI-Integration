@@ -583,7 +583,8 @@
             </div>
         </div>
 
-        @if (!editMode) {
+        @if (!editMode && pluginCharacters.length) {
+            <h2>Plugin Characters</h2>
             @for (profile of pluginCharacters; track profile.plugin_guid + ':' + profile.plugin_character_id) {
                 <section class="character-management-section character-selector" [attr.aria-label]="profile.character.name">
                     <div class="character-display">
@@ -607,6 +608,7 @@
         }
 
         <div class="clear_history">
+            <h2>Conversation History</h2>
             <button
                 mat-raised-button
                 color="warn"

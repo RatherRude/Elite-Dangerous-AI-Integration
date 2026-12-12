@@ -65,7 +65,9 @@ describe('Plugin speaker selection', () => {
                 const root: HTMLElement = fixture.nativeElement;
                 const edit = () => root.querySelector<HTMLButtonElement>('[aria-label="Edit EDCoPilot"]')!;
                 const row = edit().closest('section')!;
-                expect(row.previousElementSibling?.textContent).toContain('COVAS');
+                expect(row.previousElementSibling?.previousElementSibling?.textContent).toContain('COVAS');
+                expect(row.previousElementSibling?.textContent).toBe('Plugin Characters');
+                expect(root.querySelector('.clear_history h2')?.textContent).toBe('Conversation History');
                 expect(row.nextElementSibling?.textContent).toContain('Tower');
                 expect(row.nextElementSibling?.nextElementSibling?.textContent).toContain('Clear Conversation');
                 const checkVoiceEffects = async () => {
@@ -131,6 +133,7 @@ describe('Plugin speaker selection', () => {
                 output$.next({ type: 'plugin_settings_configs', character_configs: [{ ...profile, active: false }] });
                 fixture.detectChanges();
                 expect(edit()).toBeNull();
+                expect(root.textContent).not.toContain('Plugin Characters');
                 output$.next({ type: 'config', config: { characters, active_character_index: 2, tts_provider: 'none' } });
                 fixture.detectChanges();
                 root.querySelector<HTMLButtonElement>('.character-buttons button')!.click();

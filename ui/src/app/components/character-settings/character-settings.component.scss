@@ -25,6 +25,12 @@
   padding-top: 16px;
 }
 
+h2 {
+  margin: 8px 0 16px;
+  color: var(--hud-orange);
+  font-size: 1.1rem;
+}
+
 :not(.avatar-option) mat-form-field {
   width: 100%;
 }
