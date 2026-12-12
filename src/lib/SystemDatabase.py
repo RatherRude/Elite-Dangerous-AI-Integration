@@ -24,7 +24,8 @@ class SystemDatabase:
         self._initialize_store()
         
         # Add a lock for concurrent fetches
-        self._fetch_locks = {}
+        self._fetching: set[str] = set()
+        self._merge_lock = threading.Lock()
         self._fetch_locks_lock = threading.Lock()
 
         # Register a background timer to periodically check and dump database contents
@@ -305,7 +306,7 @@ class SystemDatabase:
             if progress is not None:
                 totals["progress"] = progress
 
-        self._with_system_info(system_name, system_address, updater)
+        self._merge_system_info(system_name, system_address, updater)
 
     def record_fsd_target(self, event: Dict[str, Any]) -> None:
         system_name = event.get("Name")
@@ -319,7 +320,7 @@ class SystemDatabase:
         def updater(system_info: Dict[str, Any]) -> None:
             system_info["star_class"] = star_class
 
-        self._with_system_info(system_name, system_address, updater)
+        self._merge_system_info(system_name, system_address, updater)
 
     def record_scan(self, event: Dict[str, Any]) -> None:
         system_name = event.get("StarSystem")
@@ -367,7 +368,7 @@ class SystemDatabase:
             if parents is not None:
                 body_entry["parents"] = parents
 
-        self._with_system_info(system_name, system_address, updater)
+        self._merge_system_info(system_name, system_address, updater)
 
     def record_signal(self, event: Dict[str, Any]) -> None:
         system_name = event.get("SystemName")
@@ -403,7 +404,7 @@ class SystemDatabase:
                 "type": signal_type
             })
 
-        self._with_system_info(system_name, system_address, updater)
+        self._merge_system_info(system_name, system_address, updater)
 
     def record_saa_signals_found(self, event: Dict[str, Any]) -> None:
         system_name = None
@@ -471,7 +472,7 @@ class SystemDatabase:
                             existing_genus[genus_key] = entry
                 body_entry["genuses"] = list(existing_genus.values())
 
-        self._with_system_info(system_name, system_address, updater)
+        self._merge_system_info(system_name, system_address, updater)
 
     def record_fss_body_signals(self, event: Dict[str, Any]) -> None:
         system_name = None
@@ -505,7 +506,7 @@ class SystemDatabase:
                         existing_signals[sig_type] = dict(sig)
             body_entry["signals"] = list(existing_signals.values())
 
-        self._with_system_info(system_name, system_address, updater)
+        self._merge_system_info(system_name, system_address, updater)
 
     def record_scan_organic(self, event: Dict[str, Any]) -> None:
         if event.get("ScanType") != "Analyse":
@@ -552,7 +553,19 @@ class SystemDatabase:
 
             body_entry["genuses"] = genuses_list
 
-        self._with_system_info(system_name, system_address, updater)
+        self._merge_system_info(system_name, system_address, updater)
+
+    def _merge_system_info(self, name, address, update):
+        # Serialize just the cache read-modify-write, never a network request.
+        with self._merge_lock:
+            self._with_system_info(name, address, update)
+
+    def _merge_metadata(self, name, metadata):
+        def update(info):
+            info.pop("error", None)
+            info.update({k: v for k, v in metadata.items() if k not in ("stations", "bodies")})
+
+        self._merge_system_info(name, metadata.get("id64"), update)
 
     def _init_system_record(self, system_name: str) -> Dict[str, Any]:
         """Initialize a system record in the store"""
@@ -594,33 +607,14 @@ class SystemDatabase:
             response.raise_for_status()
             system_info = response.json()
 
-            # Update system info in store
             if system_info:
-                existing_data = self._get_system_record(system_name) or {}
-                existing_info = existing_data.get('system_info')
-                if isinstance(existing_info, dict):
-                    merged_info = dict(system_info)
-                    if 'stations' in existing_info:
-                        merged_info['stations'] = existing_info['stations']
-                    if 'bodies' in existing_info:
-                        merged_info['bodies'] = existing_info['bodies']
-                    system_info = merged_info
-
-                update_fields = {
-                    'system_info': system_info,
-                    'star_address': system_info.get('id64', 0)
-                }
-
-                self._upsert_system_fields(system_name, update_fields)
+                self._merge_metadata(system_name, system_info)
 
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error fetching system info for {system_name}: {error_msg}", traceback.format_exc())
 
-            # Store error in system info
-            self._upsert_system_fields(system_name, {
-                'system_info': {"error": error_msg}
-            })
+            self._merge_system_info(system_name, None, lambda info: info.update(error=error_msg))
 
         # Fetch station info from EDSM
         try:
@@ -660,31 +654,13 @@ class SystemDatabase:
                 if station.get("type") != "Fleet Carrier"
             ]
 
-            # Update stations inside system_info
-            existing_data = self._get_system_record(system_name) or {}
-            system_info = existing_data.get('system_info')
-            if not isinstance(system_info, dict):
-                system_info = {}
-            system_info = dict(system_info)
-            system_info['stations'] = stations
-
-            update_fields = {'system_info': system_info}
-            if star_address is not None:
-                update_fields['star_address'] = star_address
-            self._upsert_system_fields(system_name, update_fields)
+            self._merge_system_info(system_name, star_address, lambda info: info.update(stations=stations))
 
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error fetching station info for {system_name}: {error_msg}", traceback.format_exc())
 
-            # Store empty list for stations on error
-            existing_data = self._get_system_record(system_name) or {}
-            system_info = existing_data.get('system_info')
-            if not isinstance(system_info, dict):
-                system_info = {}
-            system_info = dict(system_info)
-            system_info['stations'] = []
-            self._upsert_system_fields(system_name, {'system_info': system_info})
+            self._merge_system_info(system_name, None, lambda info: info.setdefault("stations", []))
 
         try:
             self._update_stations_from_spansh(system_name)
@@ -708,32 +684,14 @@ class SystemDatabase:
             star_address = data.get("id64")
             bodies = data.get("bodies", [])
 
-            existing_data = self._get_system_record(system_name) or {}
-            system_info = existing_data.get('system_info')
-            if not isinstance(system_info, dict):
-                system_info = {}
-            system_info = dict(system_info)
-            system_info['bodies'] = bodies
-
-            update_fields = {'system_info': system_info}
-            if star_address is not None:
-                update_fields['star_address'] = star_address
-            self._upsert_system_fields(system_name, update_fields)
+            self._merge_system_info(system_name, star_address, lambda info: info.update(bodies=bodies))
 
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error fetching bodies for {system_name}: {error_msg}", traceback.format_exc())
 
-            # Store empty list for bodies on error
-            existing_data = self._get_system_record(system_name) or {}
-            system_info = existing_data.get('system_info')
-            if not isinstance(system_info, dict):
-                system_info = {}
-            system_info = dict(system_info)
-            system_info['bodies'] = []
-            self._upsert_system_fields(system_name, {'system_info': system_info})
+            self._merge_system_info(system_name, None, lambda info: info.setdefault("bodies", []))
 
-        # Update body signals/genuses/ring signals/landmarks from Spansh
         try:
             self._update_bodies_from_spansh(system_name)
         except Exception as e:
@@ -850,64 +808,14 @@ class SystemDatabase:
                 response.raise_for_status()
                 system_info = await response.json()
 
-                # Create a new system record with the fetched info
                 if system_info:
-                    # Get the current timestamp
-                    current_time = time.time()
-
-                    try:
-                        # We need to read first to get any existing data like stations
-                        # that we want to preserve
-                        existing_data = self._get_system_record(system_name) or {}
-
-                        # Create a new record with the updated system info,
-                        # but preserving existing data like stations
-                        system_data = existing_data.copy()
-                        existing_info = existing_data.get('system_info')
-                        if isinstance(existing_info, dict):
-                            merged_info = dict(system_info)
-                            if 'stations' in existing_info:
-                                merged_info['stations'] = existing_info['stations']
-                            if 'bodies' in existing_info:
-                                merged_info['bodies'] = existing_info['bodies']
-                            system_info = merged_info
-                        system_data['system_info'] = system_info
-                        system_data['star_address'] = system_info.get('id64', 0)
-                        system_data['fetch_attempted'] = 1
-                        system_data['last_updated'] = current_time
-
-                        # Write the updated data
-                        self._upsert_system_fields(system_name, system_data)
-                    except Exception as e:
-                        # If we can't get the existing data, create a new minimal record
-                        log('warn',
-                            f"Couldn't retrieve existing system data for {system_name} when updating system info: {e}")
-
-                        # Create minimal system data
-                        system_data = {
-                            'name': system_name,
-                            'fetch_attempted': 1,
-                            'last_updated': current_time,
-                            'system_info': system_info,
-                            'star_address': system_info.get('id64', 0)
-                        }
-
-                        self._upsert_system_fields(system_name, system_data)
+                    self._merge_metadata(system_name, system_info)
 
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error fetching system info async for {system_name}: {error_msg}", traceback.format_exc())
 
-            # Create a minimal error system record
-            try:
-                current_time = time.time()
-                self._upsert_system_fields(system_name, {
-                    'fetch_attempted': 1,
-                    'last_updated': current_time,
-                    'system_info': {"error": error_msg}
-                })
-            except Exception as update_err:
-                log('error', f"Error updating system {system_name} with error info: {update_err}")
+            self._merge_system_info(system_name, None, lambda info: info.update(error=error_msg))
 
     async def _fetch_stations_async(self, session: aiohttp.ClientSession, system_name: str) -> None:
         """Fetch station info from EDSM API asynchronously"""
@@ -956,57 +864,13 @@ class SystemDatabase:
                     if station.get("type") != "Fleet Carrier"
                 ]
 
-                # Create a new system data record with stations info
-                # Get the current timestamp to keep records consistent
-                current_time = time.time()
-
-                try:
-                    # We need to read first to get any existing system info
-                    # This is safe because we're not modifying any fields
-                    # other than 'stations'
-                    system_data = self._get_system_record(system_name) or {}
-
-                    # Only update stations within system_info, preserving other data
-                    system_info = system_data.get('system_info')
-                    if not isinstance(system_info, dict):
-                        system_info = {}
-                    system_info = dict(system_info)
-                    system_info['stations'] = stations
-                    system_data['system_info'] = system_info
-                    system_data['fetch_attempted'] = 1
-                    system_data['last_updated'] = current_time
-                    if star_address is not None:
-                        system_data['star_address'] = star_address
-
-                    # Write back to database
-                    self._upsert_system_fields(system_name, system_data)
-                except Exception as e:
-                    # If we can't get the existing data, create a new minimal record
-                    log('warn', f"Couldn't retrieve existing system data for {system_name} when updating stations: {e}")
-                    system_info = {}
-                    system_info['stations'] = stations
-                    self._upsert_system_fields(system_name, {
-                        'fetch_attempted': 1,
-                        'last_updated': current_time,
-                        'system_info': system_info
-                    })
+                self._merge_system_info(system_name, star_address, lambda info: info.update(stations=stations))
 
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error fetching station info async for {system_name}: {error_msg}", traceback.format_exc())
 
-            # Create a minimal error system record with empty stations
-            try:
-                current_time = time.time()
-                system_info = {}
-                system_info['stations'] = []
-                self._upsert_system_fields(system_name, {
-                    'fetch_attempted': 1,
-                    'last_updated': current_time,
-                    'system_info': system_info
-                })
-            except Exception as update_err:
-                log('error', f"Error updating system {system_name} with empty stations: {update_err}")
+            self._merge_system_info(system_name, None, lambda info: info.setdefault("stations", []))
 
         try:
             await self._update_stations_from_spansh_async(session, system_name)
@@ -1031,59 +895,14 @@ class SystemDatabase:
                 star_address = data.get("id64")
                 bodies = data.get("bodies", [])
 
-                # Create a new system data record with bodies info
-                # Get the current timestamp to keep records consistent
-                current_time = time.time()
-
-                try:
-                    # We need to read first to get any existing system info
-                    # This is safe because we're not modifying any fields
-                    # other than 'bodies'
-                    system_data = self._get_system_record(system_name) or {}
-
-                    # Only update bodies within system_info, preserving other data
-                    system_info = system_data.get('system_info')
-                    if not isinstance(system_info, dict):
-                        system_info = {}
-                    system_info = dict(system_info)
-                    system_info['bodies'] = bodies
-                    system_data['system_info'] = system_info
-                    system_data['fetch_attempted'] = 1
-                    system_data['last_updated'] = current_time
-                    if star_address is not None:
-                        system_data['star_address'] = star_address
-
-                    # Write back to database
-                    self._upsert_system_fields(system_name, system_data)
-                except Exception as e:
-                    # If we can't get the existing data, create a new minimal record
-                    log('warn', f"Couldn't retrieve existing system data for {system_name} when updating bodies: {e}")
-                    system_info = {}
-                    system_info['bodies'] = bodies
-                    self._upsert_system_fields(system_name, {
-                        'fetch_attempted': 1,
-                        'last_updated': current_time,
-                        'system_info': system_info
-                    })
+                self._merge_system_info(system_name, star_address, lambda info: info.update(bodies=bodies))
 
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error fetching bodies async for {system_name}: {error_msg}", traceback.format_exc())
 
-            # Create a minimal error system record with empty bodies
-            try:
-                current_time = time.time()
-                system_info = {}
-                system_info['bodies'] = []
-                self._upsert_system_fields(system_name, {
-                    'fetch_attempted': 1,
-                    'last_updated': current_time,
-                    'system_info': system_info
-                })
-            except Exception as update_err:
-                log('error', f"Error updating system {system_name} with empty bodies: {update_err}")
+            self._merge_system_info(system_name, None, lambda info: info.setdefault("bodies", []))
 
-        # Update body signals/genuses/ring signals/landmarks from Spansh
         try:
             await self._update_bodies_from_spansh_async(session, system_name)
         except Exception as e:
@@ -1169,6 +988,10 @@ class SystemDatabase:
         return mapped
 
     def _merge_spansh_stations(self, system_name: str, spansh_stations: Any) -> None:
+        with self._merge_lock:
+            self._apply_spansh_stations(system_name, spansh_stations)
+
+    def _apply_spansh_stations(self, system_name: str, spansh_stations: Any) -> None:
         if not isinstance(spansh_stations, list) or not spansh_stations:
             return
 
@@ -1343,6 +1166,10 @@ class SystemDatabase:
         return None
 
     def _merge_spansh_bodies(self, system_name: str, spansh_bodies: Any) -> None:
+        with self._merge_lock:
+            self._apply_spansh_bodies(system_name, spansh_bodies)
+
+    def _apply_spansh_bodies(self, system_name: str, spansh_bodies: Any) -> None:
         if not isinstance(spansh_bodies, list) or not spansh_bodies:
             return
 
@@ -1467,14 +1294,10 @@ class SystemDatabase:
         current_time = time.time()
         for system_name in system_names:
             try:
-                # Check if the system already exists
-                system_data = self._get_system_record(system_name)
-                if not system_data:
-                    # Create a fresh record
-                    self._upsert_system_fields(system_name, {
-                        'fetch_attempted': 1,
-                        'last_updated': current_time
-                    })
+                self._upsert_system_fields(system_name, {
+                    'fetch_attempted': 1,
+                    'last_updated': current_time
+                })
             except Exception as e:
                 log('error', f"Error initializing record for {system_name}: {e}")
 
@@ -1513,19 +1336,7 @@ class SystemDatabase:
                     system_name = system_data.get('name')
                     if system_name:
                         try:
-                            # Create a new record with this system info
-                            # Instead of reading from the database and then writing,
-                            # just create a new record with the data we have from the API
-                            stored_data = {
-                                'name': system_name,
-                                'fetch_attempted': 1,
-                                'last_updated': time.time(),
-                                'system_info': system_data,
-                                'star_address': system_data.get('id64', 0)
-                            }
-
-                            # Update the database with the new data
-                            self._upsert_system_fields(system_name, stored_data)
+                            self._merge_metadata(system_name, system_data)
 
                             # Queue station and bodies fetches for processing concurrently
                             station_tasks.append(self._fetch_stations_async(session, system_name))
@@ -1546,66 +1357,40 @@ class SystemDatabase:
             # Mark systems with error
             for system_name in chunk:
                 try:
-                    # Create a new error record instead of reading then updating
-                    system_data = {
-                        'name': system_name,
-                        'fetch_attempted': 1,
-                        'last_updated': time.time(),
-                        'system_info': {"error": error_msg}
-                    }
-                    self._upsert_system_fields(system_name, system_data)
+                    self._merge_system_info(system_name, None, lambda info: info.update(error=error_msg))
                 except Exception as update_err:
                     log('error', f"Error updating system {system_name} with error info: {update_err}")
 
-    # Methods to initiate async fetches but not block the caller
-    def fetch_system_data_nonblocking(self, system_name: str) -> None:
-        """
-        Non-blocking wrapper to fetch system data asynchronously
-        This spawns a thread that runs the async event loop
-        """
-        # Acquire a lock for this specific system
+    def _schedule_fetch(self, names: list[str], chunk_size: int | None) -> None:
         with self._fetch_locks_lock:
-            # Check if we're already fetching this system
-            if system_name in self._fetch_locks:
-                # Already fetching, don't start another thread
+            fresh = [n for n in dict.fromkeys(names) if n and n not in self._fetching]
+            if not fresh:
                 return
-            # Create a lock for this system
-            self._fetch_locks[system_name] = threading.Lock()
-        
-        def run_async_fetch():
-            try:
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                try:
-                    loop.run_until_complete(self._fetch_system_data_async(system_name))
-                finally:
-                    loop.close()
-            finally:
-                # Clean up the lock when done
-                with self._fetch_locks_lock:
-                    if system_name in self._fetch_locks:
-                        del self._fetch_locks[system_name]
+            self._fetching.update(fresh)
 
-        # Start the async operation in a separate thread
-        thread = threading.Thread(target=run_async_fetch)
-        thread.daemon = True
-        thread.start()
+        def release():
+            with self._fetch_locks_lock:
+                self._fetching.difference_update(fresh)
+
+        def run():
+            try:
+                if chunk_size is None:
+                    asyncio.run(self._fetch_system_data_async(fresh[0]))
+                else:
+                    asyncio.run(self._fetch_multiple_systems_async(fresh, chunk_size))
+            except Exception:
+                log("error", "System lookup failed", traceback.format_exc())
+            finally:
+                release()
+
+        try:
+            threading.Thread(target=run, daemon=True).start()
+        except BaseException:
+            release()
+            raise
+
+    def fetch_system_data_nonblocking(self, system_name: str) -> None:
+        self._schedule_fetch([system_name], None)
 
     def fetch_multiple_systems_nonblocking(self, system_names: List[str], chunk_size: int = 50) -> None:
-        """
-        Non-blocking wrapper to fetch multiple systems asynchronously
-        This spawns a thread that runs the async event loop
-        """
-
-        def run_async_fetch():
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            try:
-                loop.run_until_complete(self._fetch_multiple_systems_async(system_names, chunk_size))
-            finally:
-                loop.close()
-
-        # Start the async operation in a separate thread
-        thread = threading.Thread(target=run_async_fetch)
-        thread.daemon = True
-        thread.start()
+        self._schedule_fetch(system_names, chunk_size)
