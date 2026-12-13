@@ -274,9 +274,7 @@ def test_direct_chat_records_initialization_and_run_in_session_database(tmp_path
     try:
         monkeypatch.setattr(ChatModule.Chat, "_initialize", record)
         chat = ChatModule.Chat({}, MagicMock(), storage=worker)
-        chat.system_database = ChatModule.SystemDatabase(
-            connection_provider=worker.provider, run_database_operation=worker.call,
-        )
+        chat.system_lookups = ChatModule.SystemLookups()
         for name in ("assistant", "stt", "tts", "controller_manager", "jn", "status_parser", "ed_keys", "event_manager"):
             setattr(chat, name, MagicMock())
 

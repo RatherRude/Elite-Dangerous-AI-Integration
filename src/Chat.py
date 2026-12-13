@@ -79,6 +79,7 @@ from lib.EventManager import CheckpointBusy, EventManager
 from lib.UI import send_message, emit_message
 from lib.QuestCatalogManager import QuestCatalogManager
 from lib.SystemDatabase import SystemDatabase
+from lib.SystemLookups import SystemLookups
 from lib.DatabaseWorker import DatabaseWorker
 from lib.Database import KeyValueStore, ModelUsageStore, QuestDatabase, VectorStore
 from lib.Assistant import Assistant
@@ -319,9 +320,10 @@ class Chat:
         )
 
         log("debug", "Initializing SystemDatabase...")
+        self.system_lookups = SystemLookups()
         self.system_database = SystemDatabase(
-            connection_provider=storage.provider, run_database_operation=storage.call
-        ) if storage else SystemDatabase()
+            connection_provider=storage.provider, run_database_operation=storage.call, lookups=self.system_lookups,
+        ) if storage else SystemDatabase(lookups=self.system_lookups)
         log("debug", "Initializing QuestDatabase...")
         self.quest_database = storage.store(QuestDatabase) if storage else QuestDatabase()
         log("debug", "Initializing EDKeys...")
@@ -644,7 +646,7 @@ class Chat:
 
             self._plugins_started = False
             try:
-                async with self.system_database.background_lookups(submit):
+                async with self.system_lookups.session(submit):
                     await submit(self._start_session)
                     if not self._stopping.is_set():
                         await self._consume(submit)

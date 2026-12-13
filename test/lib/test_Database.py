@@ -177,8 +177,7 @@ def test_cached_system_data_and_updates_run_on_owning_connection(
     def unexpected_network(*args, **kwargs):
         pytest.fail("A local cache operation attempted a network request")
 
-    monkeypatch.setattr("src.lib.SystemDatabase.requests.get", unexpected_network)
-    monkeypatch.setattr("src.lib.SystemDatabase.requests.post", unexpected_network)
+    monkeypatch.setattr("aiohttp.ClientSession.request", unexpected_network)
     provider = ConnectionProvider(db_path)
     with ThreadPoolExecutor(max_workers=1) as storage:
         database = SystemDatabase(
@@ -533,7 +532,7 @@ def test_async_system_lookup_returns_partial_cache_without_waiting(connection_pr
     database = SystemDatabase(connection_provider=connection_provider)
     scheduled = []
     monkeypatch.setattr(database, "fetch_system_data_nonblocking", scheduled.append)
-    monkeypatch.setattr(database, "_fetch_system_data", lambda name: pytest.fail("blocking fetch"))
+    monkeypatch.setattr(database.lookups, "fetch_blocking", lambda *args: pytest.fail("blocking fetch"))
     assert database.get_system_info("Sol", async_fetch=True) == {}
     database._with_system_info("Sirius", 42, lambda info: info.update(name="Sirius"))
     assert database.get_system_info("Sirius", async_fetch=True) == {"name": "Sirius"}
