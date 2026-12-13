@@ -25,6 +25,12 @@
   padding-top: 16px;
 }
 
+h2 {
+  margin: 8px 0 16px;
+  color: var(--hud-orange);
+  font-size: 1.1rem;
+}
+
 :not(.avatar-option) mat-form-field {
   width: 100%;
 }
@@ -75,6 +81,10 @@ mat-slide-toggle {
 .character-buttons button {
   flex: 1;
   min-width: 100px;
+}
+
+.character-buttons button:only-child {
+  flex: 0 1 calc((100% - 30px) / 4);
 }
 
 .character-buttons .secondary-character-button:not(:disabled) {
@@ -453,6 +463,13 @@ ul {
 
       .avatar-full-image.acting {
         transform: translate(-50%, -50%);
+      }
+
+      .avatar-full-image.avatar-preview-image--single {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        transform: none;
       }
 
       .avatar-preview-svg {

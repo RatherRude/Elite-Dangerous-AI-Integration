@@ -81,3 +81,45 @@ def test_invalid_quest_audio_payload_is_rendered_without_playback(content):
     ElectronPresenter(Mock(), chat).on_event(event, {})
     assert event.audio_action is None
     chat.assert_called_once_with("quest", content)
+
+
+@pytest.mark.parametrize(("metadata", "expected"), [
+    ({}, {}),
+    ({"display_name": "Pilot", "display_color": "#123456"},
+     {"display_name": "Pilot", "display_color": "#123456"}),
+    ({"display_name": [], "display_color": " "}, {}),
+])
+def test_plugin_chat_presentation_is_optional(metadata, expected):
+    chat = Mock()
+    presenter = ElectronPresenter(Mock(), chat)
+    event = PluginEvent(plugin_event_name="PluginNotice", plugin_event_content={"text": "Hello", **metadata})
+    presenter.on_event(event, {})
+    chat.assert_called_once_with(
+        "plugin", "Hello", plugin_event_name="PluginNotice", avatar_url=None, **expected,
+    )
+
+
+def test_attributed_plugin_line_displays_once_with_its_origin():
+    chat = Mock()
+    presenter = ElectronPresenter(Mock(), chat)
+    presenter.on_event(ConversationEvent(
+        kind='assistant', content='Hello', character_name='Navigator', character_color='#123456',
+        avatar_url='navigator.png', plugin_guid='navigation', plugin_character_id='nav', plugin_event_name='NavNotice',
+    ), {})
+    presenter.on_event(PluginEvent(
+        plugin_event_name='NavNotice', plugin_event_content={'text': 'Hello'},
+        plugin_guid='navigation', has_conversation_line=True,
+    ), {})
+    chat.assert_called_once_with(
+        'plugin', 'Hello', display_name='Navigator', display_color='#123456',
+        avatar_url='navigator.png', plugin_guid='navigation', plugin_character_id='nav', plugin_event_name='NavNotice',
+    )
+
+
+def test_silent_plugin_line_omits_avatar_from_chat():
+    chat = Mock()
+    presenter = ElectronPresenter(Mock(), chat)
+    presenter.on_event(ConversationEvent(
+        kind='assistant', content='Telemetry only', character_name='Navigator', plugin_guid='navigation',
+    ), {})
+    assert 'avatar_url' not in chat.call_args.kwargs

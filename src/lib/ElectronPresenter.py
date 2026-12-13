@@ -42,7 +42,18 @@ class ElectronPresenter:
     def _show_event(self, event: Event) -> None:
         if event.kind == "assistant":
             event = cast(ConversationEvent, event)
-            self.chat("covas", event.content)
+            if event.plugin_guid or event.character_name:
+                presentation = {
+                    key: value for key, value in {
+                        "display_name": event.character_name, "display_color": event.character_color,
+                        "avatar_url": event.avatar_url, "plugin_guid": event.plugin_guid,
+                        "plugin_character_id": event.plugin_character_id,
+                        "plugin_event_name": event.plugin_event_name,
+                    }.items() if isinstance(value, str) and value.strip()
+                }
+                self.chat("plugin" if event.plugin_guid else "covas", event.content, **presentation)
+            else:
+                self.chat("covas", event.content)
         if event.kind == "user":
             event = cast(ConversationEvent, event)
             self.chat("cmdr", event.content)
@@ -75,16 +86,20 @@ class ElectronPresenter:
         if event.kind == "memory":
             event = cast(MemoryEvent, event)
             self.chat("memory", event.content)
-        if event.kind == "plugin":
-            event = cast(PluginEvent, event)
+        if isinstance(event, PluginEvent) and not event.has_conversation_line:
             plugin_content = event.plugin_event_content if isinstance(event.plugin_event_content, dict) else {}
             plugin_message = plugin_content.get("text")
             avatar_url = plugin_content.get("avatar_url")
+            presentation = {
+                key: value for key in ("display_name", "display_color")
+                if isinstance(value := plugin_content.get(key), str) and value.strip()
+            }
             self.chat(
                 "plugin",
                 plugin_message if isinstance(plugin_message, str) and plugin_message.strip() else event.plugin_event_name,
                 plugin_event_name=event.plugin_event_name,
                 avatar_url=avatar_url if isinstance(avatar_url, str) and avatar_url else None,
+                **presentation,
             )
         if event.kind == "quest":
             event = cast(QuestEvent, event)
