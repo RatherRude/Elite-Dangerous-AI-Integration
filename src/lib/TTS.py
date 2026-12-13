@@ -10,8 +10,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from time import sleep, time
-from typing import Any, Callable, Generator, Optional, cast, final
+from time import time
+from typing import Any, Callable, Generator, Iterable, Iterator, Optional, cast, final
 import wave
 
 from audiostretchy.stretch import AudioStretch
@@ -129,6 +129,8 @@ class TTS:
         
         self._shutdown = threading.Event()
         self._queue_lock = threading.Lock()
+        self._queue_changed = threading.Condition(self._queue_lock)
+        self._state_callback: Callable[[], None] | None = None
         self._playback_paused = False
         self.output_device = output_device
         self.output_volume_multiplier = max(0.0, min(1.5, float(output_volume_multiplier)))
@@ -202,6 +204,18 @@ class TTS:
     def set_output_volume_multiplier(self, value: float) -> None:
         self.output_volume_multiplier = max(0.0, min(1.5, float(value)))
 
+    def set_state_callback(self, callback: Callable[[], None] | None) -> None:
+        """Set a wakeup callback that may run on the playback worker."""
+        self._state_callback = callback
+
+    def _notify_state(self) -> None:
+        callback = self._state_callback
+        if callback is not None:
+            try:
+                callback()
+            except Exception as error:
+                log("warn", "TTS state callback failed", error)
+
     def _apply_output_gain_pcm16(self, chunk: bytes) -> bytes:
         g = self.output_volume_multiplier
         if math.isclose(g, 1.0, abs_tol=1e-6) or not chunk:
@@ -228,19 +242,16 @@ class TTS:
             interrupted=lambda: self.is_aborted or self._shutdown.is_set(),
         )
         while not self._shutdown.is_set():
-            with self._queue_lock:
+            with self._queue_changed:
+                self._queue_changed.wait_for(
+                    lambda: self._shutdown.is_set() or (not self._playback_paused and not self.read_queue.empty())
+                )
                 if self._shutdown.is_set():
                     break
-                try:
-                    queued_item = None if self._playback_paused else self.read_queue.get_nowait()
-                except queue.Empty:
-                    queued_item = None
-                if queued_item is not None:
-                    self.is_aborted = False
-                    self._is_playing = True
-            if queued_item is None:
-                self._shutdown.wait(0.02)
-                continue
+                queued_item = self.read_queue.get_nowait()
+                self.is_aborted = False
+                self._is_playing = True
+            self._notify_state()
             item = self._normalize_queue_item(queued_item)
             item_type = item.get("type")
             text = item.get("text")
@@ -254,13 +265,13 @@ class TTS:
             on_complete = item.get("on_complete")
             drop_if = item.get("drop_if")
             line = item.get("line")
-            if callable(drop_if) and drop_if():
-                if isinstance(line, TTSLine):
-                    line.mark_completed()
-                self._is_playing = False
-                continue
             requeued = False
+            started = False
             try:
+                dropped = callable(drop_if) and drop_if()
+                if dropped or self.is_aborted or self._shutdown.is_set():
+                    continue
+                started = True
                 if isinstance(line, TTSLine):
                     line.mark_speaking()
                 if callable(on_start):
@@ -286,20 +297,23 @@ class TTS:
                         speed=item.get('speed'),
                     )
                 stream.finish()
-            except Exception as e:
+            except Exception:
                 with self._queue_lock:
                     if not self.is_aborted and not self._shutdown.is_set():
                         self.read_queue.put(item)
                         requeued = True
-                raise e
+                raise
             finally:
                 try:
                     stream.close()
                 finally:
-                    self._is_playing = False
                     if isinstance(line, TTSLine) and not requeued:
                         line.mark_completed()
-                    if callable(on_complete):
+                    with self._queue_changed:
+                        self._is_playing = False
+                        self._queue_changed.notify_all()
+                    self._notify_state()
+                    if started and callable(on_complete):
                         try:
                             on_complete()
                         except Exception as callback_error:
@@ -333,16 +347,17 @@ class TTS:
             "response_ms": None,
             "time_to_first_byte_ms": None,
         }
-        with closing(self._stream_audio(text, voice_override, stream_metrics, voice_settings_override, speed)) as source:
-            audio_stream = self._postprocess_audio(source, postprocessing) if postprocessing else source
-            for chunk in audio_stream:
-                total_audio_bytes += len(chunk)
-                if first_byte_time is None:
-                    first_byte_time = time()
-                    log('debug', f'Response time TTS', first_byte_time - start_time)
-                if self.is_aborted:
-                    break
-                stream.write(self._apply_output_gain_pcm16(chunk))
+        with closing(self._stream_audio(text, voice_override, stream_metrics, voice_settings_override, speed)) as audio:
+            processed = self._postprocess_audio(audio, postprocessing) if postprocessing else audio
+            with closing(processed):
+                for chunk in self._until_interrupted(processed):
+                    total_audio_bytes += len(chunk)
+                    if first_byte_time is None:
+                        first_byte_time = time()
+                        log('debug', f'Response time TTS', first_byte_time - start_time)
+                    if self.is_aborted or self._shutdown.is_set():
+                        break
+                    stream.write(self._apply_output_gain_pcm16(chunk))
 
         output_audio_duration_ms = 0.0
         if total_audio_bytes > 0:
@@ -515,6 +530,14 @@ class TTS:
             if overlay_effect.get('mode') == 'hard' or not base_enabled:
                 base_effect['mode'] = overlay_effect['mode']
 
+    def _until_interrupted(self, audio: Iterable[bytes]) -> Iterator[bytes]:
+        iterator = iter(audio)
+        while not self.is_aborted and not self._shutdown.is_set():
+            chunk = next(iterator, None)
+            if chunk is None:
+                return
+            yield chunk
+
     @observe()
     def _stream_audio(
         self,
@@ -551,10 +574,16 @@ class TTS:
                     audio = model.synthesize_with_settings(text, settings)
                 else:
                     audio = model.synthesize(text, selected_voice)
-                for chunk in audio:
-                    if metrics is not None and metrics.get("time_to_first_byte_ms") is None:
-                        metrics["time_to_first_byte_ms"] = (time() - started_at) * 1000
-                    yield chunk
+                audio_iterator = iter(audio)
+                try:
+                    for chunk in self._until_interrupted(audio_iterator):
+                        if metrics is not None and metrics.get("time_to_first_byte_ms") is None:
+                            metrics["time_to_first_byte_ms"] = (time() - started_at) * 1000
+                        yield chunk
+                finally:
+                    close = getattr(audio_iterator, "close", None)
+                    if close is not None:
+                        close()
                 if metrics is not None:
                     metrics["response_ms"] = (time() - started_at) * 1000
             except Exception as e:
@@ -577,12 +606,17 @@ class TTS:
             sample_rate=24000,
             frames_to_read=frames_to_read,
         )
-        for frame in pcm_stream:
-            if self.is_aborted:
-                break
-            stream.write(
-                self._apply_output_gain_pcm16(frame.tobytes()),
-            )
+        try:
+            for frame in pcm_stream:
+                if self.is_aborted or self._shutdown.is_set():
+                    break
+                stream.write(
+                    self._apply_output_gain_pcm16(frame.tobytes()),
+                )
+        finally:
+            close = getattr(pcm_stream, "close", None)
+            if close is not None:
+                close()
 
     def _number_to_text(self, match: re.Match[str]):
         """Converts numbers like 100,203.12 to one hundred thousand two hundred three point one two"""
@@ -1361,7 +1395,7 @@ class TTS:
         retain_on_interrupt: bool = False,
     ) -> TTSLine:
         line = TTSLine()
-        with self._queue_lock:
+        with self._queue_changed:
             if self._shutdown.is_set():
                 line.mark_completed()
                 return line
@@ -1381,6 +1415,8 @@ class TTS:
                     "line": line,
                 },
             )
+            self._queue_changed.notify_all()
+        self._notify_state()
         return line
 
     def play_audio_file(
@@ -1391,7 +1427,7 @@ class TTS:
         on_complete: Callable[[], None] | None = None,
         drop_if: Callable[[], bool] | None = None,
     ):
-        with self._queue_lock:
+        with self._queue_changed:
             if self._shutdown.is_set():
                 return
             self.read_queue.put(
@@ -1405,6 +1441,8 @@ class TTS:
                     "drop_if": drop_if,
                 },
             )
+            self._queue_changed.notify_all()
+        self._notify_state()
 
     def set_postprocessing_config(
         self,
@@ -1415,11 +1453,12 @@ class TTS:
         )
 
     def set_playback_paused(self, paused: bool) -> None:
-        with self._queue_lock:
+        with self._queue_changed:
             self._playback_paused = paused
+            self._queue_changed.notify_all()
 
     def abort(self, *, preserve_retained: bool = False) -> None:
-        with self._queue_lock:
+        with self._queue_changed:
             self.is_aborted = True
             retained = []
             while True:
@@ -1435,23 +1474,27 @@ class TTS:
                     line.mark_completed()
             for item in retained:
                 self.read_queue.put(item)
+            self._queue_changed.notify_all()
+        self._notify_state()
 
     def get_is_playing(self):
-        return self._is_playing or not self.read_queue.empty()
+        with self._queue_lock:
+            return self._is_playing or not self.read_queue.empty()
 
     def has_queued_items(self) -> bool:
         return not self.read_queue.empty()
 
     @observe()
     def wait_for_completion(self):
-        while self.get_is_playing():
-            sleep(0.2)
+        with self._queue_changed:
+            self._queue_changed.wait_for(lambda: not self._is_playing and self.read_queue.empty())
 
     def quit(self):
         self._shutdown.set()
         self.abort()
-        if threading.current_thread() is not self._thread:
-            self._thread.join(timeout=2)
+        if threading.current_thread() is self._thread:
+            return
+        self._thread.join(timeout=2)
         if self._thread.is_alive():
             log('warn', 'Audio worker is still waiting for a backend or synthesis call to return')
 
