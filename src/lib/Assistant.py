@@ -9,7 +9,7 @@ from datetime import datetime
 from openai.types.chat import ChatCompletionMessageFunctionToolCall, ChatCompletionMessageToolCall
 from time import time
 
-from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage, LLMResponse
+from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage, LLMResponse, LLMTextDelta
 from .Logger import bind_usage_recorder
 from .Logger import (
     CacheUsageStats,
@@ -28,7 +28,7 @@ from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, 
 from .EventManager import EventManager
 from .ActionManager import ActionManager
 from .PluginHooks import PluginHooks
-from .Reply import ContextLLMModel, ReplyContext, StatusContext, ToolCall
+from .Reply import ContextLLMModel, ReplyContext, StatusContext, ToolCall, speech_outputs
 from .PromptGenerator import PromptGenerator
 from .TTS import TTS, TTSLine
 from typing import Any, Callable, TYPE_CHECKING, final
@@ -941,7 +941,7 @@ class Assistant:
 
     def _reply_outputs(
         self, events: list[Event], pending: list[Event], states: ProjectedStates, tools: list[dict], generation: int,
-    ) -> Generator[LLMResponse | ToolCall | ModelUsageStats | list[ChatCompletionMessageToolCall], None, None]:
+    ) -> Generator[LLMResponse | LLMTextDelta | ToolCall | ModelUsageStats | list[ChatCompletionMessageToolCall], None, None]:
         if isinstance(self.llmModel, ContextLLMModel):
             context = deepcopy(ReplyContext(
                 commander_name=self.config["commander_name"], characters=self.characters.active_prompts,
@@ -1006,7 +1006,7 @@ class Assistant:
             tool_list = self._reply_tools(projected_states) if use_tools else []
             last_line = None
             with closing(self._reply_outputs(events, new_events, projected_states, tool_list, generation)) as outputs:
-                for output in outputs:
+                for output in speech_outputs(outputs, lambda: self._is_current(generation)):
                     with self._turn_lock:
                         if not self._is_current(generation):
                             return

@@ -13,10 +13,10 @@ from src.lib.Assistant import Assistant
 from src.lib.ActionManager import ActionManager
 from src.lib.Event import MemoryEvent, ConversationEvent, ExternalEvent, GameEvent, PluginEvent, ProjectedEvent, StatusEvent, ToolEvent
 from src.lib.Logger import ModelUsageStats, PromptUsageStats
-from src.lib.Models import LLMResponse
+from src.lib.Models import LLMResponse, LLMError
 from src.lib.CharacterManager import CharacterManager
 from src.lib.PluginBase import PluginBase, PluginManifest
-from src.lib.PluginHelper import PluginHelper, ContextLLMModel, ToolCall
+from src.lib.PluginHelper import PluginHelper, ContextLLMModel, ToolCall, LLMTextDelta
 from src.lib.PromptGenerator import StatusContext
 from src.lib.PluginHooks import PluginHooks
 from openai.types.chat import ChatCompletionMessageFunctionToolCall
@@ -476,3 +476,75 @@ def test_legacy_cached_action_runs_without_formatting_a_prompt():
     assistant.event_manager.add_tool_call.assert_called_once()
     assistant.llmModel.generate.assert_not_called()
     assistant.prompt_generator.generate_prompt.assert_not_called()
+
+
+def test_fragments_start_speech_before_exhaustion_and_preserve_interleaved_speakers(monkeypatch):
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+    assistant.config.update(commander_name="Alex", characters=[{"name": "Pilot"}, {"name": "Nav"}], active_characters=[1])
+    assistant.get_status_context.return_value = StatusContext()
+    assistant.llmModel = CrewModel("crew")
+    queued, release = ThreadEvent(), ThreadEvent()
+    order = []
+    monkeypatch.setattr("src.lib.Assistant.log_llm_usage", lambda key, **kw: order.append(kw["model_usage"].total_tokens))
+    assistant.action_manager.registerAction("testAction", "Test", {}, lambda args, states: order.append("tool"), "global")
+
+    def say(text, **kwargs):
+        kwargs["on_start"]()
+        order.append(text)
+        queued.set()
+        return MagicMock()
+
+    def reply(context):
+        yield LLMTextDelta(text="Range 1.", character_name="Nav")
+        yield LLMTextDelta(text="All ", character_name="Pilot")
+        yield ModelUsageStats(total_tokens=7)
+        yield ToolCall(id="lookup", name="testAction", arguments={})
+        yield LLMTextDelta(text="systems ready. Stand", character_name="Pilot")
+        assert release.wait(3)
+        yield LLMTextDelta(text="5 ly", character_name="Nav", end_of_line=True)
+        yield LLMTextDelta(text=" by", character_name="Pilot")
+
+    assistant.tts.say.side_effect = say
+    assistant.llmModel.generate_reply = reply
+    worker = assistant.reply({})
+    try:
+        assert queued.wait(3)
+        assert worker.is_alive()
+        assert order == [7, "tool", "All systems ready."]
+    finally:
+        release.set()
+        worker.join(3)
+    assert not worker.is_alive()
+    history = assistant.event_manager.add_conversation_event.call_args_list
+    assert [(call.kwargs["character_name"], call.args[1]) for call in history] == [
+        ("Pilot", "All systems ready."), ("Nav", "Range 1.5 ly"), ("Pilot", "Stand by"),
+    ]
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_unfinished_fragment_is_discarded_on_interruption_or_failure(interrupt, monkeypatch):
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+    assistant.config.update(commander_name="Alex", characters=[{"name": "Pilot"}])
+    assistant.get_status_context.return_value = StatusContext()
+    assistant.llmModel = CrewModel("crew")
+    error = MagicMock()
+    monkeypatch.setattr("src.lib.Assistant.show_chat_message", error)
+    closed = ThreadEvent()
+
+    def reply(context):
+        try:
+            yield LLMTextDelta(text="Do not speak")
+            if not interrupt:
+                raise LLMError("Stream failed")
+            assistant.interrupt_response()
+            yield LLMTextDelta(text=" this")
+            pytest.fail("Interrupted stream advanced")
+        finally:
+            closed.set()
+
+    assistant.llmModel.generate_reply = reply
+    assistant.reply_thread({})
+    assert closed.is_set()
+    assert error.called is not interrupt
+    assistant.tts.say.assert_not_called()
+    assistant.event_manager.add_conversation_event.assert_not_called()

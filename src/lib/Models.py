@@ -28,6 +28,15 @@ class LLMResponse:
     character_name: str | None = None
 
 
+@dataclass(kw_only=True)
+class LLMTextDelta:
+    """Append text to one speaker's current line, preserving whitespace."""
+
+    text: str
+    character_name: str | None = None
+    end_of_line: bool = False
+
+
 class LLMModel(ABC):
     model_name: str
     provider_name: str | None

@@ -333,6 +333,31 @@ enabled before execution. Results arrive in subsequent history. The iterator end
 turn when exhausted and can be closed on interruption. Context providers bypass the
 built-in prompt's action cache.
 
+#### Streaming a character's speech
+
+Yield `LLMTextDelta` from `generate_reply` as text arrives. Keep the original spaces
+between words. Each character has a separate buffer. For example, a provider can
+interleave these fragments while two characters are speaking.
+
+```python
+from lib.PluginHelper import LLMTextDelta
+
+yield LLMTextDelta(character_name="Pilot", text="Course ")
+yield LLMTextDelta(character_name="Nav", text="Range 1.")
+yield LLMTextDelta(character_name="Pilot", text="set.", end_of_line=True)
+yield LLMTextDelta(character_name="Nav", text="5 light years", end_of_line=True)
+```
+
+The host queues speech on a newline, sentence punctuation followed by whitespace,
+or an explicit `end_of_line=True`. A final empty delta can close a line. Omitting
+`character_name` selects the primary speaker. Use the same label for every fragment
+of a line. Tools and usage reports pass through immediately without splitting text.
+A complete `LLMResponse` flushes any pending text for that speaker first.
+
+Normal exhaustion flushes remaining text. Interruptions and failures discard
+unfinished fragments. Use `finally` or a context manager to release network streams
+when the host closes the iterator. Each spoken segment enters history when playback starts.
+
 ### Voice settings namespace and conditions
 
 Voice inputs and conditions read a merged settings namespace: the owning plugin's
@@ -462,7 +487,7 @@ A TTS provider that owns presentation outside COVAS:NEXT can declare `handles_sp
 
 Spoken lines do not interrupt an active reply unless `interrupt=True`. Interrupting discards the obsolete reply; generation waits for a fresh reply-triggering event. Pass `retain_on_interrupt=True` only for plugin lines that should stay queued across later interruptions. This does not replay audio that has already started, and clearing or resetting history discards retained lines. These options do not change text-only playback (`speak=False`).
 
-The plugin GUID identifies the source, and the profile name is the display label. A plugin's `LLMResponse.character_name` does not select a model crew member. The helper routes plugin lines through `Assistant.queue_plugin_line()`. For model callers, `CharacterManager.active_prompts` exposes the primary-first active roster; `Assistant.queue_model_line()` uses the primary for unnamed responses and warns and drops explicit labels not in that roster. The current model still generates only a primary response.
+The plugin GUID identifies the source, and the profile name is the display label. A plugin's `LLMResponse.character_name` does not select a model crew member. The helper routes plugin lines through `Assistant.queue_plugin_line()`. For model callers, `CharacterManager.active_prompts` exposes the primary-first active roster; `Assistant.queue_model_line()` uses the primary for unnamed responses and warns and drops explicit labels not in that roster. The built-in prompt uses the primary character. Context providers can select any active speaker.
 
 #### Character visibility
 

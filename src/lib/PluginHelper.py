@@ -2,7 +2,7 @@ from pydantic.main import BaseModel
 import os
 from typing import Any, Callable, TypeVar
 
-from .Models import LLMModel, LLMResponse, STTModel, TTSModel, EmbeddingModel
+from .Models import LLMModel, LLMResponse, LLMTextDelta, STTModel, TTSModel, EmbeddingModel
 from .Logger import ModelUsageStats, log
 from .Reply import ContextLLMModel, ReplyContext, ReplyTool, ToolCall
 from .EDKeys import EDKeys
