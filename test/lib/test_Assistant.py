@@ -42,6 +42,7 @@ def make_assistant(events):
     assistant.event_manager.get_latest_memories.return_value = []
     assistant.action_manager = ActionManager()
     assistant.action_manager.registerAction("testAction", "Test", {}, lambda args, states: "done", "global")
+    assistant.get_status_context = MagicMock()
     assistant.prompt_generator = MagicMock()
     assistant.prompt_generator.generate_prompt.return_value = ([{"role": "user", "content": "context"}], PromptUsageStats())
     assistant.llmModel = MagicMock()

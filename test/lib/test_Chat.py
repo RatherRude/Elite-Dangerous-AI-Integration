@@ -59,9 +59,7 @@ def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp
             {"id": "finish", "description": "Final stage"},
         ],
     }
-    catalog = {quest["id"]: quest}
-    monkeypatch.setattr(ChatModule.Chat, "_load_quest_catalog", lambda self: catalog)
-    monkeypatch.setattr(ChatModule.PromptGenerator, "_load_quest_catalog", lambda self: catalog)
+    monkeypatch.setattr(ChatModule.QuestCatalogManager, "get_catalog", lambda self: {"catalog": {"quests": [quest]}})
 
     def create_chat(commander_name):
         return ChatModule.Chat(
@@ -91,12 +89,14 @@ def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp
     states = {"CurrentStatus": CurrentStatusState()}
 
     def prompt_contains_stage(chat, stage):
-        messages, _ = chat.prompt_generator.generate_prompt([event], states, [event], [])
+        messages, _ = chat.prompt_generator.generate_prompt(
+            [event], states, [event], [], context=chat.assistant.get_status_context(states),
+        )
         return any(f"Stage: {stage}" in message["content"] for message in messages)
 
     assert quest_factory.call_count == 2
     for chat in (chat_a, chat_b):
-        assert chat.assistant.quest_db is chat.prompt_generator.quest_db is chat.quest_database
+        assert chat.assistant.quest_db is chat.quest_database
         assert chat.get_quest_overview()["quests"][0]["stage_id"] == "start"
         assert prompt_contains_stage(chat, "First stage")
 
@@ -311,3 +311,40 @@ def test_chat_retries_busy_checkpoints_only(monkeypatch):
     events.process.side_effect = ValueError("invalid event")
     with pytest.raises(ValueError, match="invalid event"):
         ChatModule._process_events(events)
+
+
+def test_status_reads_cached_systems_once_and_leaves_location_intact(chat):
+    chat.get_status_context = ChatModule.Chat.get_status_context.__get__(chat)
+    chat.prompt_generator = ChatModule.PromptGenerator("Alex", "Fly.", [])
+    chat.quest_catalog_manager.active_quests.return_value = []
+    cached = chat.system_database.get_system_info
+    records = {
+        "Sol": {
+            "name": "Sol", "stations": [{"name": "Galileo"}],
+            "bodies": [{"name": "Earth", "subType": "Earth-like world"}],
+        },
+        "Sirius": {"information": {"government": "Corporate"}},
+    }
+    cached.side_effect = lambda name, async_fetch: records.get(name)
+    states = {
+        "CurrentStatus": CurrentStatusState(),
+        "Location": {"StarSystem": "Sol", "Station": "Galileo", "Powers": ["Hudson"]},
+        "NavInfo": {"NavRoute": [{"StarSystem": "Sol"}] * 19 + [{"StarSystem": "Sirius"}, {"StarSystem": "Far"}]},
+    }
+
+    status = ChatModule.Chat.generate_status_message(chat, states)
+
+    assert chat.system_database.method_calls == [
+        call.get_system_info("Sol", async_fetch=True), call.get_system_info("Sirius", async_fetch=True),
+    ]
+    assert "Government: Corporate" in status
+    assert "Earth" in status and "Galileo" in status.split("# Stations in local system")[1]
+    assert states["Location"] == {"StarSystem": "Sol", "Station": "Galileo", "Powers": ["Hudson"]}
+
+
+def test_missing_quest_definition_falls_back_to_id_only_in_ui(monkeypatch):
+    catalog = ChatModule.QuestCatalogManager()
+    monkeypatch.setattr(catalog, "get_catalog", lambda: {"catalog": {"quests": []}})
+    states = [{"active": True, "quest_id": "missing", "stage_id": "start"}]
+    assert catalog.active_quests(states) == []
+    assert catalog.active_quests(states, include_unknown=True)[0]["title"] == "missing"

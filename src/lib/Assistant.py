@@ -24,7 +24,7 @@ from .Database import QuestDatabase, QuestState
 from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, PluginEvent, ProjectedEvent, MemoryEvent, QuestEvent
 from .EventManager import EventManager
 from .ActionManager import ActionManager
-from .PromptGenerator import PromptGenerator
+from .PromptGenerator import PromptGenerator, StatusContext
 from .TTS import TTS, TTSLine
 from typing import Any, Callable, TYPE_CHECKING, final
 import yaml
@@ -53,6 +53,7 @@ class Assistant:
         disabled_game_events: list[str] | None = None,
         characters: CharacterManager | None = None,
         *,
+        get_status_context: Callable[[ProjectedStates], StatusContext],
         quest_db: QuestDatabase | None = None,
     ):
         self.characters = characters if characters is not None else CharacterManager(config)
@@ -64,6 +65,7 @@ class Assistant:
         self.llmModel = llmModel
         self.tts = tts
         self.prompt_generator = prompt_generator
+        self.get_status_context = get_status_context
         self.embeddingModel = embeddingModel
         self._turn_lock = event_manager.processing_lock
         self._generation = 0
@@ -924,7 +926,10 @@ class Assistant:
 
             log('debug', 'Starting reply...')
             max_conversation_processed = max([event.processed_at for event in events]+[0.0])
-            prompt, prompt_usage = self.prompt_generator.generate_prompt(events=events, projected_states=projected_states, pending_events=new_events, memories=memories)
+            prompt, prompt_usage = self.prompt_generator.generate_prompt(
+                events=events, projected_states=projected_states, pending_events=new_events, memories=memories,
+                context=self.get_status_context(projected_states),
+            )
 
             user_input: list[str] = [event.content for event in new_events if isinstance(event, ConversationEvent) and event.kind == 'user']
             tool_uses: int = len([event for event in new_events if event.kind == 'tool'])

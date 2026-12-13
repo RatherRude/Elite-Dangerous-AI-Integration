@@ -527,3 +527,14 @@ def test_reopened_vector_store_deletes_keyword_rows(vector_store):
     reopened = VectorStore(vector_store.store_name, connection_provider=provider)
     reopened.delete("1")
     assert provider.get_connection().execute(f"SELECT count(*) FROM {vector_store.keyword_table}").fetchone()[0] == 0
+
+
+def test_async_system_lookup_returns_partial_cache_without_waiting(connection_provider, monkeypatch):
+    database = SystemDatabase(connection_provider=connection_provider)
+    scheduled = []
+    monkeypatch.setattr(database, "fetch_system_data_nonblocking", scheduled.append)
+    monkeypatch.setattr(database, "_fetch_system_data", lambda name: pytest.fail("blocking fetch"))
+    assert database.get_system_info("Sol", async_fetch=True) == {}
+    database._with_system_info("Sirius", 42, lambda info: info.update(name="Sirius"))
+    assert database.get_system_info("Sirius", async_fetch=True) == {"name": "Sirius"}
+    assert scheduled == ["Sol", "Sirius"]

@@ -14,11 +14,6 @@ if str(ROOT_DIR) not in sys.path:
 from src.lib.actions import actions_web
 
 
-class FakePromptGenerator:
-    def generate_status_message(self, projected_states: dict) -> str:
-        return "status"
-
-
 class FakeLLMModel:
     def __init__(self) -> None:
         self.calls = 0
@@ -57,7 +52,7 @@ def test_web_search_agent_yields_internal_tool_processing_events(monkeypatch) ->
     updates, final_result = consume_generator(actions_web.web_search_agent(
         {"query": "latest thargoid news"},
         {},
-        prompt_generator=FakePromptGenerator(),
+        status_message=lambda states: "status",
         llm_model=FakeLLMModel(),
         max_loops=3,
     ))
@@ -91,7 +86,7 @@ def test_web_search_agent_returns_actionable_loop_error() -> None:
     updates, final_result = consume_generator(actions_web.web_search_agent(
         {"query": "search for aluminum"},
         {},
-        prompt_generator=FakePromptGenerator(),
+        status_message=lambda states: "status",
         llm_model=FailingLLMModel(),
         max_loops=3,
     ))
@@ -758,3 +753,20 @@ def test_resolve_plot_target_queries_all_spansh_endpoints(monkeypatch) -> None:
     assert resolved is not None
     assert resolved.target_type == "system"
     assert resolved.system_name == "Sol"
+
+
+def test_web_search_keeps_the_registering_sessions_status_and_model(monkeypatch):
+    from unittest.mock import MagicMock
+
+    for name in ("event_manager", "llm_model", "embedding_model"):
+        monkeypatch.setattr(actions_web, name, None)
+    actions, model = MagicMock(), MagicMock()
+    model.generate.return_value = ("Report", [], {})
+    actions_web.register_web_actions(actions, MagicMock(), lambda states: "Alpha", model, None)
+    search = actions.registerAction.call_args_list[0].args[3]
+    actions_web.register_web_actions(MagicMock(), MagicMock(), lambda states: "Bravo", MagicMock(), None)
+
+    _, result = consume_generator(search({"query": "news"}, {}))
+
+    assert result == "Report"
+    assert "Alpha" in model.generate.call_args.kwargs["messages"][1]["content"]

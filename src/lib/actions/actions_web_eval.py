@@ -6,13 +6,11 @@ import os
 
 from dotenv import load_dotenv
 
-from ..SystemDatabase import SystemDatabase
-
 load_dotenv()
 from pydantic import BaseModel
 from unittest.mock import MagicMock
 
-from openai import AsyncOpenAI, OpenAI
+from openai import AsyncOpenAI
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.settings import ModelSettings
@@ -24,6 +22,7 @@ import logging
 logger.setLevel(logging.WARNING)
 
 from .actions_web import web_search_agent, station_finder, body_finder
+from ..Models import OpenAILLMModel
 from ..PromptGenerator import PromptGenerator
 from ..Projections import CurrentStatus
 
@@ -94,21 +93,28 @@ dummy_construction_state = {
     "StarSystemRecall": "Praea Euq LV-Y b5"
 }
 
-web_search_agent_llm_client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY_AGENT"), base_url=os.environ.get("OPENAI_BASE_URL_AGENT"))
-web_search_system_database = SystemDatabase()
-web_search_prompt_generator = PromptGenerator(commander_name="Joe", character_prompt="", important_game_events=[], system_db=web_search_system_database, weapon_types=None, disabled_game_events = None)
+agent_model = OpenAILLMModel(
+    base_url=os.environ.get("OPENAI_BASE_URL_AGENT") or "https://api.openai.com/v1",
+    api_key=os.environ["OPENAI_API_KEY_AGENT"],
+    model_name=os.environ.get("OPENAI_MODEL_NAME_AGENT", "gpt-4.1"),
+    temperature=1.0,
+    reasoning_effort=os.environ.get("OPENAI_REASONING_AGENT") or None,
+)
+web_search_prompt_generator = PromptGenerator(commander_name="Joe", character_prompt="", important_game_events=[])
 
-async def run_sample(sample: Sample) -> SampleResult:
-    res = web_search_agent(
+
+def run_sample(sample: Sample) -> SampleResult:
+    search = web_search_agent(
         {"query": sample.query},
         {**dummy_projected_state, **sample.projected_states},
-        prompt_generator=web_search_prompt_generator,
-        llm_client=web_search_agent_llm_client,
-        llm_model_name=os.environ.get("OPENAI_MODEL_NAME_AGENT", "gpt-4.1"),
-        max_loops=7,
-        reasoning_effort=os.environ.get("OPENAI_REASONING_AGENT", None) or None,
-    ) or ""
-    return SampleResult(answer=res)
+        status_message=web_search_prompt_generator.generate_status_message,
+        llm_model=agent_model,
+    )
+    while True:
+        try:
+            next(search)
+        except StopIteration as result:
+            return SampleResult(answer=result.value or "")
 
 
 web_tool_dataset = Dataset[Sample, SampleResult, Any](
@@ -517,8 +523,6 @@ web_tool_dataset = Dataset[Sample, SampleResult, Any](
     ],
 )
 
-import asyncio
-asyncio.run(run_sample(web_tool_dataset.cases[0].inputs))
 report = web_tool_dataset.evaluate_sync(run_sample, max_concurrency=4)
 report.print(include_input=True, include_output=True, include_expected_output=True, include_durations=True, include_reasons=True, include_error_stacktrace=True)
 result = report.render(include_input=True, include_output=True, include_expected_output=True, include_durations=True, include_reasons=True)
