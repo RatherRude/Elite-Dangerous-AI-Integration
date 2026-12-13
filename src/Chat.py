@@ -1,7 +1,6 @@
 import sys
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
-from time import sleep
+from copy import deepcopy
 from typing import Any, cast, final
 import os
 import threading
@@ -67,12 +66,12 @@ from lib.Event import (
     ProjectedEvent,
     QuestEvent,
 )
-from lib.Logger import show_chat_message, configure_stdio, bind_usage_recorder, use_usage_recorder
+from lib.Logger import show_chat_message, configure_stdio, use_usage_recorder
 from lib.Projections import ProjectedStates, get_state_dict, registerProjections
 from lib.projections.nav_info import NavInfo
 from lib.PluginHooks import PluginHooks
 from lib.PromptGenerator import NAV_ROUTE_LIMIT, PromptGenerator, StatusContext
-from lib.Runtime import SessionSignal
+from lib.Runtime import SessionSignal, blocking_worker
 from lib.STT import STT
 from lib.TTS import TTS
 from lib.StatusParser import StatusParser
@@ -124,18 +123,19 @@ def get_model_usage_history_payload(
         return {"error": str(e)}
 
 
-def _process_events(events: EventManager, stopping: threading.Event) -> None:
-    """Keep the session alive without processing newer input ahead of a busy batch."""
+async def _process_events(events: EventManager, submit, stopped: asyncio.Event) -> None:
+    """Retry the same checkpoint without occupying the session worker during backoff."""
     delay = 0.25
-    while True:
+    while not stopped.is_set():
         try:
-            events.process()
+            await submit(events.process)
             return
         except CheckpointBusy as error:
             log("warn", "Event checkpoint busy, retrying", error)
-            if stopping.wait(delay):
-                return
-            delay = min(delay * 2, 2.0)
+            try:
+                await asyncio.wait_for(stopped.wait(), delay)
+            except TimeoutError:
+                delay = min(delay * 2, 2.0)
 
 
 @final
@@ -646,26 +646,22 @@ class Chat:
         self._stopping.set()
         signal = self._signal
         if signal is not None:
-            signal.notify()
+            signal.stop()
 
     async def run_async(self):
         # Keep synchronous plugins, projections and checkpoints on one worker.
-        loop = asyncio.get_running_loop()
-        with (
-            use_usage_recorder(self.model_usage_store.insert),
-            ThreadPoolExecutor(max_workers=1, thread_name_prefix="chat") as worker,
-        ):
-            def submit(method):
-                return loop.run_in_executor(worker, bind_usage_recorder(method))
-
+        with use_usage_recorder(self.model_usage_store.insert), blocking_worker("chat") as submit:
             self._plugins_started = False
+            self._signal = SessionSignal()
             try:
                 async with self.system_lookups.session(submit, self._on_bodies_ready):
-                    await submit(self._start_session)
+                    await self._start_session(submit)
                     if not self._stopping.is_set():
                         await self._consume(submit)
             finally:
                 self._stopping.set()
+                self._signal.close()
+                self._signal = None
                 await submit(self._shutdown)
 
     def _shutdown(self):
@@ -681,7 +677,13 @@ class Chat:
         if self._plugins_started:
             self.plugin_manager.on_chat_stop(self.plugin_helper)
 
-    def _start_session(self):
+    async def _start_session(self, submit):
+        await submit(self._start_inputs)
+        await _process_events(self.event_manager, submit, self._signal.stopped)
+        if not self._stopping.is_set():
+            await submit(self._start_plugins)
+
+    def _start_inputs(self):
         show_chat_message(
             "info",
             f"Initializing CMDR {self.config['commander_name']}'s personal AI...\n",
@@ -756,10 +758,7 @@ class Chat:
             self.character.get("bounty_scanned_min_bounty_var", 1),
         )
 
-        _process_events(self.event_manager, self._stopping)
-        if self._stopping.is_set():
-            return
-
+    def _start_plugins(self):
         log("info", "Register actions...")
         hud_color_matrix = load_hud_color_matrix(self.config)
 
@@ -809,13 +808,28 @@ class Chat:
         show_chat_message("info", "System Ready.")
 
     async def _consume(self, submit):
-        signal = self._signal = SessionSignal()
+        signal = self._signal
+        reply = None
+        tasks = set()
+
+        def finished(task):
+            tasks.discard(task)
+            if not task.cancelled() and (error := task.exception()) is not None:
+                log("error", f"{task.get_name()} failed", error)
+            if task is reply:
+                signal.notify()
+
+        def start(coroutine, name):
+            task = asyncio.create_task(coroutine, name=name)
+            tasks.add(task)
+            task.add_done_callback(finished)
+            return task
+
         queues = (self.status_parser.status_queue, self.jn.events, self.event_manager.incoming)
         for source in queues:
             source.on_ready = signal.notify
         self.stt.set_state_callback(signal.notify)
         self.tts.set_state_callback(signal.notify)
-        self.assistant.on_reply_finished = signal.notify
         try:
             loop = asyncio.get_running_loop()
             next_tick = loop.time() + EventManager.TIMER_INTERVAL
@@ -836,17 +850,28 @@ class Chat:
                     if self._stopping.is_set():
                         break
                     next_tick = loop.time() + EventManager.TIMER_INTERVAL
-                await submit(self._process_ready)
+                await self._process_ready(submit)
+                if self._stopping.is_set():
+                    break
+                for job in self.assistant.background:
+                    start(job(), "assistant-background")
+                self.assistant.background.clear()
+                if ((reply is None or reply.done())
+                        and self.assistant.reply_pending and not self.listening
+                        and not self.stt.recording and not self.tts.get_is_playing()):
+                    states = await submit(lambda: deepcopy(self.event_manager.get_current_state()[1]))
+                    if not self._stopping.is_set() and not self.stt.recording:
+                        reply = start(self.assistant.reply(states), "assistant-reply")
         finally:
-            signal.close()
-            self._signal = None
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             for source in queues:
                 source.on_ready = None
             self.stt.set_state_callback(None)
             self.tts.set_state_callback(None)
-            self.assistant.on_reply_finished = None
 
-    def _process_ready(self):
+    async def _process_ready(self, submit):
         """Preserve input priority and make one reply decision per wakeup."""
         for status in self.status_parser.status_queue.drain():
             self.event_manager.add_status_event(status)
@@ -858,23 +883,18 @@ class Chat:
         if recording and not self.listening:
             self.listening = True
             self.tts.set_playback_paused(True)
-            self.assistant.interrupt_response()
+            await submit(self.assistant.interrupt_response)
             self.event_manager.add_user_speaking()
 
         for result in self.stt.resultQueue.drain():
             self.submit_input(result.text)
         for event in self.jn.events.drain():
             self.event_manager.add_game_event(event)
-        _process_events(self.event_manager, self._stopping)
+        await _process_events(self.event_manager, submit, self._signal.stopped)
 
         if self.listening and not recording:
             self.listening = False
             self.tts.set_playback_paused(False)
-
-        if (not self._stopping.is_set() and self.assistant.reply_pending and not self.assistant.is_replying
-                and not self.listening and not self.stt.recording and not self.tts.get_is_playing()):
-            _, projected_states = self.event_manager.get_current_state()
-            self.assistant.reply(projected_states)
 
     def web_search(self, query: str):
         """Perform a web search using the assistant's action manager"""
@@ -989,15 +1009,20 @@ def change_character(config: Config, manager: PluginManager, data: dict) -> Conf
     return config
 
 
-def read_stdin(chat: Chat):
-    log("debug", "Reading stdin...")
+async def read_stdin(chat: Chat):
     emit_message("command_ready")
     emit_message("running_config", config=chat.config)
-    while True:
-        line = sys.stdin.readline()
-        if not line:
-            chat.stop()
-            return
+    with blocking_worker("stdin") as call:
+        while not chat._stopping.is_set():
+            line = await call(sys.stdin.readline)
+            if not line:
+                chat.stop()
+                return
+            await call(handle_command, chat, line)
+
+
+def handle_command(chat: Chat, line: str):
+    try:
         if line.strip():
             data = json.loads(line)
             if data.get("type") == "change_config":
@@ -1115,17 +1140,28 @@ def read_stdin(chat: Chat):
                 query = data.get("query", "")
                 if query:
                     chat.web_search(query)
+    except Exception as error:
+        log("error", "Could not process desktop command", error, traceback.format_exc())
 
 
-def check_zombie_status():
-    """Checks if the current process is a zombie and exits if it is."""
-    log("debug", "Starting zombie process checker thread...")
-    while True:
-        if os.getppid() == 1:
-            log("info", "Parent process exited. Exiting.")
-            sleep(1)  # Give some time for the parent to exit
-            os._exit(0)  # Use os._exit to avoid cleanup issues in threads
-        sleep(5)  # Check every 5 seconds
+async def watch_parent(chat: Chat):
+    while os.getppid() != 1:
+        await asyncio.sleep(5)
+    log("info", "Parent process exited. Stopping Chat.")
+    chat.stop()
+
+
+async def run_desktop(chat: Chat):
+    with use_usage_recorder(chat.model_usage_store.insert):
+        async with asyncio.TaskGroup() as tasks:
+            reader = tasks.create_task(read_stdin(chat))
+            parent = tasks.create_task(watch_parent(chat)) if sys.platform.startswith(("linux", "darwin")) else None
+            try:
+                await chat.run_async()
+            finally:
+                reader.cancel()
+                if parent is not None:
+                    parent.cancel()
 
 
 if __name__ == "__main__":
@@ -1275,19 +1311,9 @@ if __name__ == "__main__":
         storage = DatabaseWorker()
         try:
             chat = Chat(config, plugin_manager, storage=storage)
-            with use_usage_recorder(chat.model_usage_store.insert):
-                stdin_thread = threading.Thread(target=bind_usage_recorder(read_stdin), args=(chat,), daemon=True)
-                stdin_thread.start()
-
-                if sys.platform.startswith(("linux", "darwin")):
-                    zombie_check_thread = threading.Thread(
-                        target=check_zombie_status, daemon=True
-                    )
-                    zombie_check_thread.start()
-
-                log("debug", "Running chat...")
-                startup_phase = "running"
-                chat.run()
+            log("debug", "Running chat...")
+            startup_phase = "running"
+            asyncio.run(run_desktop(chat))
         finally:
             storage.close()
     except Exception as e:

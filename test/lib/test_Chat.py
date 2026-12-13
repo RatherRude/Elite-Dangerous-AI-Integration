@@ -3,7 +3,7 @@ import asyncio
 import io
 import threading
 import sys
-from unittest.mock import MagicMock, call
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
@@ -123,10 +123,10 @@ def chat(monkeypatch):
         monkeypatch.setattr(ChatModule, name, MagicMock())
 
     chat = MagicMock()
-    for method in ("_start_session", "run_async", "_consume", "_process_ready", "_shutdown", "stop"):
+    for method in ("_start_session", "_start_inputs", "_start_plugins", "run_async", "_consume", "_process_ready", "_shutdown", "stop"):
         setattr(chat, method, getattr(ChatModule.Chat, method).__get__(chat))
     chat._stopping = threading.Event()
-    chat._signal = None
+    chat._signal = MagicMock(stopped=asyncio.Event())
     chat.jn.events = NotifyingQueue()
     chat.status_parser.status_queue = NotifyingQueue()
     chat.event_manager.incoming = NotifyingQueue()
@@ -138,6 +138,8 @@ def chat(monkeypatch):
     chat.character = {"tts_speed": "1.0"}
     chat.backstory = "Test backstory"
     chat.assistant.reply_pending = False
+    chat.assistant.reply = AsyncMock()
+    chat.assistant.background = []
     chat.listening = False
     chat.submit_input.side_effect = lambda text: ChatModule.Chat.submit_input(chat, text)
     chat.stt = object.__new__(ChatModule.STT)
@@ -154,7 +156,7 @@ def chat(monkeypatch):
 
 
 def test_failed_session_start_stops_capture_and_playback(chat):
-    chat._start_session = MagicMock(side_effect=RuntimeError("startup failure"))
+    chat._start_session = AsyncMock(side_effect=RuntimeError("startup failure"))
     with pytest.raises(RuntimeError, match="startup failure"):
         ChatModule.Chat.run(chat)
     chat.stt.quit.assert_called_once()
@@ -188,11 +190,11 @@ def test_speaking_interrupts_once_and_holds_playback_until_transcription(chat, m
     chat.stt.recording = True
     chat.tts.get_is_playing.return_value = True
     for _ in range(2):
-        chat._process_ready()
+        asyncio.run(chat._process_ready(asyncio.to_thread))
         assert not chat.stt.continuous_listening_paused_for_response
     chat.stt.recording = False
     chat.stt.resultQueue.put(MagicMock(text="New orders"))
-    chat._process_ready()
+    asyncio.run(chat._process_ready(asyncio.to_thread))
     chat.tts.set_playback_paused.assert_has_calls([call(True), call(False)])
     chat.assistant.interrupt_response.assert_called_once_with()
     chat.event_manager.add_user_speaking.assert_called_once_with()
@@ -218,10 +220,10 @@ def test_toggle_listening_preserves_manual_state_during_responses(
     )
     playing_states = [False, True, True, False, False, False, True, False]
     observed_states = []
-    chat._start_session()
+    asyncio.run(chat._start_session(asyncio.to_thread))
     for index, playing in enumerate(playing_states):
         chat.tts.get_is_playing.return_value = playing
-        chat._process_ready()
+        asyncio.run(chat._process_ready(asyncio.to_thread))
         observed_states.append((
             chat.stt.continuous_listening_paused,
             chat.stt.continuous_listening_paused_for_response,
@@ -249,11 +251,11 @@ def test_push_to_mute_stays_muted_until_release_during_responses(chat, monkeypat
     chat.tts.get_is_playing.return_value = False
     observed_states = []
 
-    chat._start_session()
+    asyncio.run(chat._start_session(asyncio.to_thread))
     on_press, on_release = chat.controller_manager.register_hotkey.call_args.args[1:]
     for index, playing in enumerate((False, True, False, False)):
         chat.tts.get_is_playing.return_value = playing
-        chat._process_ready()
+        asyncio.run(chat._process_ready(asyncio.to_thread))
         observed_states.append(chat.stt.continuous_listening_paused)
         if index == 0:
             on_press(None)
@@ -292,15 +294,13 @@ def test_direct_chat_records_initialization_and_run_in_session_database(tmp_path
 
 def test_chat_retries_busy_checkpoints_only():
     events = MagicMock()
-    stopping = MagicMock()
-    stopping.wait.return_value = False
+    stopping = asyncio.Event()
     events.process.side_effect = [ChatModule.CheckpointBusy("locked"), None]
-    ChatModule._process_events(events, stopping)
+    asyncio.run(ChatModule._process_events(events, asyncio.to_thread, stopping))
     assert events.process.call_count == 2
-    stopping.wait.assert_called_once_with(0.25)
     events.process.side_effect = ValueError("invalid event")
     with pytest.raises(ValueError, match="invalid event"):
-        ChatModule._process_events(events, stopping)
+        asyncio.run(ChatModule._process_events(events, asyncio.to_thread, stopping))
 
 
 def test_status_reads_cached_systems_once_and_leaves_location_intact(chat):
@@ -358,7 +358,7 @@ def test_async_session_drains_startup_and_cross_thread_inputs_in_priority_order(
         else:
             chat.stop()
 
-    chat._start_session = MagicMock(side_effect=lambda: setattr(chat, "_plugins_started", True))
+    chat._start_session = AsyncMock(side_effect=lambda submit: setattr(chat, "_plugins_started", True))
     chat.event_manager.process.side_effect = process
 
     async def session():
@@ -367,16 +367,15 @@ def test_async_session_drains_startup_and_cross_thread_inputs_in_priority_order(
     asyncio.run(session())
     assert seen == ["status", "transcript", "journal", "checkpoint", "later", "last", "checkpoint"]
     assert chat.jn.events.on_ready is None and chat.event_manager.incoming.on_ready is None
-    assert chat.stt._state_callback is None and chat.assistant.on_reply_finished is None
+    assert chat.stt._state_callback is None
     chat.tts.set_state_callback.assert_called_with(None)
     chat.plugin_manager.on_chat_stop.assert_called_once_with(chat.plugin_helper)
 
 
-@pytest.mark.parametrize("source", ["event", "status", "journal", "microphone", "transcript", "playback", "reply"])
+@pytest.mark.parametrize("source", ["event", "status", "journal", "microphone", "transcript", "playback"])
 def test_idle_chat_wakes_on_each_source_without_polling(chat, source):
-    chat._start_session = MagicMock()
+    chat._start_session = AsyncMock()
     processed = threading.Event()
-    chat.assistant.is_replying = False
     chat.tts.get_is_playing.return_value = False
     chat.event_manager.get_current_state.return_value = ([], {"tick": 1})
     chat.assistant.reply.side_effect = lambda states: chat.stop()
@@ -396,7 +395,6 @@ def test_idle_chat_wakes_on_each_source_without_polling(chat, source):
                 "microphone": chat.stt._notify_state,
                 "transcript": lambda: chat.stt.resultQueue.put(MagicMock(text="Hello")),
                 "playback": chat.tts.set_state_callback.call_args.args[0],
-                "reply": chat.assistant.on_reply_finished,
             }[source]
             await asyncio.to_thread(notify)
             await asyncio.wait_for(task, 2)
@@ -424,7 +422,7 @@ def test_stdin_eof_stops_the_session(chat, monkeypatch):
     monkeypatch.setattr(ChatModule.sys, "stdin", io.StringIO(""))
     emit = MagicMock()
     monkeypatch.setattr(ChatModule, "emit_message", emit)
-    ChatModule.read_stdin(chat)
+    asyncio.run(ChatModule.read_stdin(chat))
     emit.assert_any_call("running_config", config=chat.config)
     assert chat._stopping.is_set()
 
@@ -436,7 +434,7 @@ def test_projection_deadline_wakes_quiet_session_on_same_worker(chat, monkeypatc
     def record(name):
         calls.append((name, threading.get_ident()))
 
-    chat._start_session = lambda: record("start")
+    chat._start_session = lambda submit: submit(lambda: record("start"))
     chat.event_manager.process.side_effect = lambda: record("process")
 
     def tick():
@@ -456,7 +454,7 @@ def test_projection_deadline_wakes_quiet_session_on_same_worker(chat, monkeypatc
 
 def test_async_cancellation_stops_checkpoint_retries_and_detaches_workers(chat):
     started = threading.Event()
-    chat._start_session = MagicMock()
+    chat._start_session = AsyncMock()
 
     def busy():
         started.set()
@@ -521,3 +519,94 @@ def test_route_prefetch_only_runs_for_live_events(chat):
     db.fetch_multiple_systems_nonblocking.assert_not_called()
     ChatModule.Chat.on_event(chat, event, {"NavInfo": nav.state})
     db.fetch_multiple_systems_nonblocking.assert_called_once_with(["Lave"])
+
+
+def test_silent_reply_wakes_pending_turn_and_shutdown_cancels_work(chat):
+    chat._start_session = AsyncMock()
+    chat.assistant.reply_pending = True
+    chat.tts.get_is_playing.return_value = False
+    chat.event_manager.get_current_state.return_value = ([], {"location": ["Sol"]})
+    observed = []
+
+    async def reply(states):
+        observed.append(("reply", threading.get_ident()))
+        states["location"].append("Lave")
+        if len(observed) == 1:
+            return  # A tool-only or empty reply has no playback transition.
+        chat.stop()
+        try:
+            await asyncio.Future()
+        finally:
+            observed.append(("cancelled", threading.get_ident()))
+
+    chat.assistant.reply = AsyncMock(side_effect=reply)
+    asyncio.run(asyncio.wait_for(chat.run_async(), 2))
+    assert observed == [(name, threading.get_ident()) for name in ("reply", "reply", "cancelled")]
+    assert chat.event_manager.get_current_state.return_value[1] == {"location": ["Sol"]}
+
+
+def test_session_worker_remains_available_during_checkpoint_backoff(chat):
+    chat._start_session = AsyncMock()
+    busy = threading.Event()
+
+    def process():
+        busy.set()
+        raise ChatModule.CheckpointBusy("locked")
+
+    chat.event_manager.process.side_effect = process
+
+    async def scenario():
+        task = asyncio.create_task(chat.run_async())
+        try:
+            assert await asyncio.to_thread(busy.wait, 2)
+            submit = chat.system_lookups.session.call_args.args[0]
+            assert await asyncio.wait_for(submit(lambda: "available"), 1) == "available"
+            chat.event_manager.process.assert_called_once()
+        finally:
+            chat.stop()
+            await asyncio.wait_for(task, 1)
+
+    asyncio.run(scenario())
+
+
+def test_desktop_cancels_pending_read_and_background_job_on_session_stop(chat, monkeypatch):
+    reading, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def readline():
+        reading.set()
+        try:
+            release.wait(5)
+            return '{"type":"submit_input","input":"late"}'
+        finally:
+            finished.set()
+
+    async def background():
+        try:
+            assert await asyncio.to_thread(reading.wait, 2)
+            chat.stop()
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    cancelled = threading.Event()
+    chat.assistant.background.append(background)
+    monkeypatch.setattr(ChatModule.sys, "stdin", MagicMock(readline=readline))
+    monkeypatch.setattr(ChatModule, "emit_message", MagicMock())
+    chat._start_session = AsyncMock()
+    try:
+        asyncio.run(asyncio.wait_for(ChatModule.run_desktop(chat), 3))
+        assert cancelled.is_set()
+        assert not finished.is_set()
+    finally:
+        release.set()
+    assert finished.wait(2)
+    chat.submit_input.assert_not_called()
+
+
+def test_desktop_processes_commands_in_order_after_invalid_input(chat, monkeypatch):
+    lines = 'invalid\n{"type":"submit_input","input":"one"}\n{"type":"submit_input","input":"two"}\n'
+    monkeypatch.setattr(ChatModule.sys, "stdin", io.StringIO(lines))
+    monkeypatch.setattr(ChatModule, "emit_message", MagicMock())
+    asyncio.run(ChatModule.read_stdin(chat))
+    assert chat.submit_input.call_args_list == [call("one"), call("two")]
+    assert chat._stopping.is_set()

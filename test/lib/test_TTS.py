@@ -1147,3 +1147,24 @@ def test_unstarted_item_never_emits_completion(mock_audio_output, reason):
     assert not line.wait_for_speaking()
     started.assert_not_called()
     completed.assert_not_called()
+
+
+def test_cancelled_async_waiter_keeps_playback_available_to_other_waiters():
+    import asyncio
+    from src.lib.TTS import TTSLine
+
+    line = TTSLine()
+
+    async def scenario():
+        waiter = asyncio.create_task(line.wait_completed())
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        assert not line.is_completed()
+        await asyncio.to_thread(line.mark_completed)
+        await asyncio.wait_for(line.wait_completed(), 1)
+
+    asyncio.run(scenario())
+    line.mark_completed()
+    line.wait_for_completion()
