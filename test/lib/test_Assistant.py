@@ -11,12 +11,13 @@ if str(ROOT_DIR) not in sys.path:
 
 from src.lib.Assistant import Assistant
 from src.lib.ActionManager import ActionManager
-from src.lib.Event import ConversationEvent, ExternalEvent, GameEvent, PluginEvent, ProjectedEvent, StatusEvent, ToolEvent
+from src.lib.Event import MemoryEvent, ConversationEvent, ExternalEvent, GameEvent, PluginEvent, ProjectedEvent, StatusEvent, ToolEvent
 from src.lib.Logger import ModelUsageStats, PromptUsageStats
 from src.lib.Models import LLMResponse
 from src.lib.CharacterManager import CharacterManager
 from src.lib.PluginBase import PluginBase, PluginManifest
-from src.lib.PluginHelper import PluginHelper
+from src.lib.PluginHelper import PluginHelper, ContextLLMModel, ToolCall
+from src.lib.PromptGenerator import StatusContext
 from src.lib.PluginHooks import PluginHooks
 from openai.types.chat import ChatCompletionMessageFunctionToolCall
 
@@ -379,3 +380,99 @@ def test_plugin_retention_is_opt_in_and_only_interrupting_audible_lines_invalida
     ]
     assistant.clear_conversation_state()
     assert retained['drop_if']()
+
+
+class CrewModel(ContextLLMModel):
+    def generate(self, messages, tools=None, tool_choice=None):
+        pytest.fail("Conversation went through the legacy message API")
+
+    def generate_reply(self, context):
+        self.context = context
+        yield LLMResponse(text="Checking.", character_name="Pilot")
+        yield ModelUsageStats(model_name="pilot", total_tokens=12)
+        yield ToolCall(id="lookup", name="testAction", arguments={"system": "Sol"})
+        yield LLMResponse(text="Ready.", character_name="Nav")
+        yield ModelUsageStats(model_name="navigator", total_tokens=7)
+
+
+def test_context_provider_builds_its_own_reply_and_interleaves_usage_and_actions(monkeypatch):
+    earlier = ConversationEvent(kind="assistant", content="Standing by", character_name="Pilot", responded_at=1)
+    request = ConversationEvent(kind="user", content="Report", responded_at=None, processed_at=2)
+    assistant = make_assistant([earlier, request])
+    assistant.config.update(
+        commander_name="Alex", active_characters=[1], active_character_index=0, use_action_cache_var=True,
+        characters=[{"name": "Pilot", "character": "Fly."}, {"name": "Nav", "character": "Plot."}],
+    )
+    assistant.llmModel = CrewModel("crew")
+    assistant.plugin_hooks.status_generators.append(lambda states: [("Traffic", "Clear")])
+    assistant.get_status_context.return_value = StatusContext(systems={"Sol": {"name": "Sol"}})
+    assistant.event_manager.get_latest_memories.return_value = [MemoryEvent(content="Earlier", metadata={}, embedding=[])]
+    assistant.action_manager.predict_action = MagicMock()
+    states = {"Location": {"StarSystem": "Sol"}}
+    order = []
+    lines = [MagicMock(), MagicMock()]
+
+    def queue(response, states, **kwargs):
+        order.append(response.character_name)
+        return lines[0] if response.character_name == "Pilot" else lines[1]
+
+    assistant.queue_model_line = queue
+    assistant.action_manager.registerAction("testAction", "Test", {}, lambda args, states: order.append(args["system"]), "global")
+    monkeypatch.setattr("src.lib.Assistant.log_llm_usage", lambda key, **kw: order.append(kw["model_usage"].total_tokens))
+    assistant.reply_thread(states)
+
+    assert order == ["Pilot", 12, "Sol", "Nav", 7]
+    lines[1].wait_for_completion.assert_called_once()
+    assistant.prompt_generator.generate_prompt.assert_not_called()
+    assistant.action_manager.predict_action.assert_not_called()
+    assistant.event_manager.add_tool_call.assert_called_once()
+    context = assistant.llmModel.context
+    assert context.commander_name == "Alex"
+    assert context.characters == (("Pilot", "Fly."), ("Nav", "Plot."))
+    assert context.events == [earlier, request]
+    assert context.pending_events == [request] and context.pending_events[0] is context.events[1]
+    assert context.memories[0].content == "Earlier"
+    assert context.status.systems["Sol"]["name"] == "Sol"
+    assert context.plugin_status == [("Traffic", "Clear")]
+    assert context.tools == [{"name": "testAction", "description": "Test", "parameters": {}}]
+    context.events[1].content = "Changed"
+    context.projected_states["Location"].clear()
+    context.tools[0]["parameters"]["changed"] = True
+    assert request.content == "Report"
+    assert states["Location"]["StarSystem"] == "Sol"
+    assert assistant.action_manager.actions["testAction"]["tool"]["function"]["parameters"] == {}
+
+
+def test_interrupted_context_provider_is_closed_and_late_results_are_discarded():
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+    assistant.config.update(commander_name="Alex", characters=[{"name": "Pilot"}])
+    assistant.get_status_context.return_value = StatusContext()
+    assistant.llmModel = CrewModel("crew")
+    closed = ThreadEvent()
+
+    def reply(context):
+        try:
+            assistant.interrupt_response()
+            yield ToolCall(id="stale", name="testAction", arguments={})
+            pytest.fail("Interrupted stream advanced")
+        finally:
+            closed.set()
+
+    assistant.llmModel.generate_reply = reply
+    assistant.reply_thread({})
+    assert closed.is_set()
+    assistant.event_manager.add_tool_call.assert_not_called()
+    assistant.tts.say.assert_not_called()
+
+
+def test_legacy_cached_action_runs_without_formatting_a_prompt():
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+    assistant.config["use_action_cache_var"] = True
+    action = ChatCompletionMessageFunctionToolCall(
+        id="cached", type="function", function={"name": "testAction", "arguments": "{}"},
+    )
+    assistant.action_manager.predict_action = MagicMock(return_value=[action])
+    assistant.reply_thread({})
+    assistant.event_manager.add_tool_call.assert_called_once()
+    assistant.llmModel.generate.assert_not_called()
+    assistant.prompt_generator.generate_prompt.assert_not_called()

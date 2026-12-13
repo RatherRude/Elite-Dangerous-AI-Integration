@@ -1,16 +1,19 @@
 import json
 import traceback
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import closing
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from datetime import datetime
-from openai.types.chat import ChatCompletionMessageToolCall
+from openai.types.chat import ChatCompletionMessageFunctionToolCall, ChatCompletionMessageToolCall
 from time import time
 
 from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage, LLMResponse
 from .Logger import bind_usage_recorder
 from .Logger import (
     CacheUsageStats,
+    ModelUsageStats,
     PromptUsageStats,
     log,
     log_action_cache_usage,
@@ -25,7 +28,8 @@ from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, 
 from .EventManager import EventManager
 from .ActionManager import ActionManager
 from .PluginHooks import PluginHooks
-from .PromptGenerator import PromptGenerator, StatusContext
+from .Reply import ContextLLMModel, ReplyContext, StatusContext, ToolCall
+from .PromptGenerator import PromptGenerator
 from .TTS import TTS, TTSLine
 from typing import Any, Callable, TYPE_CHECKING, final
 import yaml
@@ -916,6 +920,72 @@ class Assistant:
         if turn is not None:
             self._run_reply(projected_states, *turn)
 
+    def _reply_tools(self, states: ProjectedStates) -> list[dict]:
+        status = get_state_dict(states, "CurrentStatus")
+        flags = status.get("flags") or {}
+        mode = None
+        if (status.get("flags2") or {}).get("OnFoot"):
+            mode = "humanoid"
+        elif flags.get("InMainShip"):
+            mode = "mainship"
+        elif flags.get("InSRV") and get_state_dict(states, "ShipInfo").get("fighter_loadout") == "base":
+            mode = "nomad"
+        elif flags.get("InFighter"):
+            mode = "fighter"
+        elif flags.get("InSRV"):
+            mode = "buggy"
+        return self.action_manager.getToolsList(
+            mode, self.config["game_actions_var"], self.config["web_search_actions_var"],
+            self.config["ui_actions_var"], self.config.get("allowed_actions", {}), bool(flags.get("Docked")),
+        )
+
+    def _reply_outputs(
+        self, events: list[Event], pending: list[Event], states: ProjectedStates, tools: list[dict], generation: int,
+    ) -> Generator[LLMResponse | ToolCall | ModelUsageStats | list[ChatCompletionMessageToolCall], None, None]:
+        if isinstance(self.llmModel, ContextLLMModel):
+            context = deepcopy(ReplyContext(
+                commander_name=self.config["commander_name"], characters=self.characters.active_prompts,
+                events=events, pending_events=pending, memories=self.event_manager.get_latest_memories(limit=5),
+                projected_states=states, status=self.get_status_context(states),
+                plugin_status=list(self.plugin_hooks.status_entries(states)), tools=[tool["function"] for tool in tools],
+            ))
+            with self._turn_lock:
+                if not self._is_current(generation):
+                    return
+            yield from self.llmModel.generate_reply(context)
+            return
+
+        # The existing action cache verifies predictions against the legacy system prompt.
+        user_input = [event.content for event in pending if isinstance(event, ConversationEvent) and event.kind == "user"]
+        use_cache = bool(tools and user_input and self.config["use_action_cache_var"])
+        if use_cache and not any(isinstance(event, ToolEvent) for event in pending):
+            predicted = self.action_manager.predict_action(user_input[-1], tools)
+            if predicted:
+                log_action_cache_usage(
+                    "assistant", provider=self.llmModel.provider_name, model_name=self.llmModel.model_name,
+                    cache_usage=CacheUsageStats(llm_calls_saved=1),
+                )
+                yield predicted
+                return
+
+        prompt, prompt_usage = self.prompt_generator.generate_prompt(
+            events=events, projected_states=states, pending_events=pending,
+            memories=self.event_manager.get_latest_memories(limit=5), context=self.get_status_context(states),
+        )
+        with self._turn_lock:
+            if not self._is_current(generation):
+                return
+        start = time()
+        text, actions, usage = self.llmModel.generate(messages=prompt, tools=tools)
+        log_llm_usage("assistant", model_usage=usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
+        log('debug', 'Response time LLM', time() - start)
+        if actions:
+            yield actions
+            if use_cache and len(actions) == 1:
+                self.verify_action(user_input[-1], actions[0], prompt, tools, generation=generation)
+        else:
+            yield LLMResponse(text=text or "...")
+
     @observe()
     def _run_reply(self, projected_states: ProjectedStates, generation: int, events: list[Event]):
         try:
@@ -923,18 +993,8 @@ class Assistant:
                 if not self._is_current(generation):
                     return
             new_events = [event for event in events if event.responded_at is None]
-            memories = self.event_manager.get_latest_memories(limit=5)
-
-
-            log('debug', 'Starting reply...')
-            max_conversation_processed = max([event.processed_at for event in events]+[0.0])
-            prompt, prompt_usage = self.prompt_generator.generate_prompt(
-                events=events, projected_states=projected_states, pending_events=new_events, memories=memories,
-                context=self.get_status_context(projected_states),
-            )
-
-            user_input: list[str] = [event.content for event in new_events if isinstance(event, ConversationEvent) and event.kind == 'user']
-            tool_uses: int = len([event for event in new_events if event.kind == 'tool'])
+            max_conversation_processed = max((event.processed_at for event in events), default=0.0)
+            use_tools = any(event.kind in ("user", "tool") for event in new_events)
             reasons = []
             for event in new_events:
                 if event.kind in ['user', 'game', 'tool', 'status']:
@@ -943,104 +1003,46 @@ class Assistant:
                     else:
                         reasons.append(event.kind)
             
-            current_status = get_state_dict(projected_states, "CurrentStatus")
-            ship_info = get_state_dict(projected_states, "ShipInfo")
-            flags = current_status.get("flags", {})
-            flags2 = current_status.get("flags2", {})
-
-            active_mode = None
-            if flags:
-                if flags.get("InMainShip"):
-                    active_mode = "mainship"
-                elif flags.get("InSRV") and ship_info.get("fighter_loadout") == "base":
-                    active_mode = "nomad"
-                elif flags.get("InFighter"):
-                    active_mode = "fighter"
-                elif flags.get("InSRV"):
-                    active_mode = "buggy"
-            if flags2:
-                if flags2.get("OnFoot"):
-                    active_mode = "humanoid"
-
-            uses_actions = self.config["game_actions_var"]
-            uses_web_actions = self.config["web_search_actions_var"]
-            uses_ui_actions = self.config["ui_actions_var"]
-            allowed_actions = self.config.get("allowed_actions", {})
-            in_station = bool(flags.get("Docked"))
-            # Only user requests and tool follow-ups may offer actions to the model.
-            use_tools = bool(user_input or tool_uses)
-            tool_list = self.action_manager.getToolsList(
-                active_mode,
-                uses_actions,
-                uses_web_actions,
-                uses_ui_actions,
-                allowed_actions,
-                in_station,
-            ) if use_tools else []
-            predicted_actions = None
-            if tool_list and user_input and not tool_uses and self.config["use_action_cache_var"]:
-                predicted_actions = self.action_manager.predict_action(user_input[-1], tool_list)
-                
-            if predicted_actions:
-                #log('info', 'predicted_actions', predicted_actions)
-                response_text = None
-                response_actions = predicted_actions
-                log_action_cache_usage(
-                    "assistant",
-                    provider=getattr(self.llmModel, "provider_name", None),
-                    model_name=getattr(self.llmModel, "model_name", None),
-                    cache_usage=CacheUsageStats(llm_calls_saved=1),
-                )
-            else:
-                start_time = time()
-                with self._turn_lock:
-                    if not self._is_current(generation):
-                        return
-                try:
-                    response_text, response_actions, model_usage = self.llmModel.generate(
-                        messages=prompt,
-                        tools=tool_list,  # pyright: ignore[reportArgumentType]
-                    )
-
-                    log_llm_usage("assistant", model_usage=model_usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
-
-                    if not response_text and not response_actions:
-                        response_text = "..."
-                    end_time = time()
-                    log('debug', 'Response time LLM', end_time - start_time)
-                except LLMError as e:
+            tool_list = self._reply_tools(projected_states) if use_tools else []
+            last_line = None
+            with closing(self._reply_outputs(events, new_events, projected_states, tool_list, generation)) as outputs:
+                for output in outputs:
                     with self._turn_lock:
-                        if self._is_current(generation):
-                            show_chat_message('error', 'LLM Error:', str(e))
-                    return
+                        if not self._is_current(generation):
+                            return
+                        if isinstance(output, LLMResponse):
+                            line = self.queue_model_line(output, projected_states, reasons=reasons,
+                                                         processed_at=max_conversation_processed)
+                            if line is not None:
+                                last_line = line
+                            continue
 
-            if response_text and not response_actions:
-                with self._turn_lock:
-                    if not self._is_current(generation):
-                        return
-                    response = LLMResponse(text=response_text)
-                    line = self.queue_model_line(response, projected_states, reasons=reasons, processed_at=max_conversation_processed)
-                if line is not None:
-                    line.wait_for_completion()
-
-            if response_actions:
-                # A toggle may have changed while the model request was in flight.
-                current_tools = self.action_manager.getToolsList(
-                    active_mode,
-                    self.config["game_actions_var"],
-                    self.config["web_search_actions_var"],
-                    self.config["ui_actions_var"],
-                    self.config.get("allowed_actions", {}),
-                    in_station,
-                ) if use_tools else []
-                available_tools = [tool for tool in tool_list if tool in current_tools]
-                self._execute_actions(response_actions, projected_states, available_tools, generation=generation,
-                                      processed_at=max_conversation_processed)
-
-                if not predicted_actions and self.config["use_action_cache_var"] and tool_list:
-                    if len(response_actions) == 1 and len(user_input):
-                        self.verify_action(user_input[-1], response_actions[0], prompt, tool_list, generation=generation)
-                    
+                    if isinstance(output, ModelUsageStats):
+                        log_llm_usage("assistant", model_usage=output, prompt_usage=PromptUsageStats(), llm_model=self.llmModel)
+                        continue
+                    if isinstance(output, ToolCall):
+                        actions = [ChatCompletionMessageFunctionToolCall(
+                            id=output.id, type="function",
+                            function={"name": output.name, "arguments": json.dumps(output.arguments)},
+                        )]
+                    elif isinstance(output, list) and not isinstance(self.llmModel, ContextLLMModel):
+                        actions = output
+                    else:
+                        raise LLMError(f"Unexpected reply output: {type(output).__name__}")
+                    # A toggle may have changed since the model was offered these tools.
+                    enabled = self._reply_tools(projected_states) if tool_list else []
+                    available = [tool for tool in tool_list if tool in enabled]
+                    self._execute_actions(actions, projected_states, available, generation=generation,
+                                          processed_at=max_conversation_processed)
+                    with self._turn_lock:
+                        if not self._is_current(generation):
+                            return
+            if last_line is not None:
+                last_line.wait_for_completion()
+        except LLMError as e:
+            with self._turn_lock:
+                if self._is_current(generation):
+                    show_chat_message('error', 'LLM Error:', str(e))
         except Exception as e:
             log("debug", "LLM error during reply:", e, traceback.format_exc())
             with self._turn_lock:
