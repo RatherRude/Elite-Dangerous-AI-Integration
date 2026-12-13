@@ -495,6 +495,12 @@ def test_vector_store_transactional_schema_and_first_search(vector_store):
     assert reopened.search("memory", "model", vector)
 
 
+def test_latest_events_break_timestamp_ties_by_insertion_order(event_store):
+    for i in range(3):
+        event_store.insert_event(SampleEvent1(str(i), i), 123.0)
+    assert [event.name for event in event_store.get_latest(limit=2)] == ["2", "1"]
+
+
 def test_vector_readiness_tracks_own_tables_across_rollback_and_unrelated_ddl(vector_store, monkeypatch):
     provider = vector_store.connection_provider
     conn = provider.get_connection()

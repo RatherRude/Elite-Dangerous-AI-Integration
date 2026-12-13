@@ -374,7 +374,7 @@ class EventStore():
             SELECT class, data, processed_at, memorized_at, responded_at
             FROM {self.table_name}
             WHERE memorized_at is NULL
-            ORDER BY processed_at DESC
+            ORDER BY processed_at DESC, id DESC
             LIMIT (?)
         ''', (limit,))
         rows = cursor.fetchall()

@@ -151,6 +151,7 @@ def status_events():
     projection.state = status(False)
     manager = object.__new__(EventManager)
     manager.projections = [projection]
+    manager._processing_lock = threading.RLock()
     manager._registry_lock = threading.Lock()
     manager._conditions_registry = defaultdict(list)
     return manager, projection

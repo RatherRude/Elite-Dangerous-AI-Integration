@@ -1,5 +1,7 @@
 from pydantic import ValidationError
 import hashlib
+import pysqlite3 as sqlite3
+from time import monotonic, sleep
 import inspect
 import traceback
 from abc import ABC, abstractmethod
@@ -8,7 +10,8 @@ from typing import Any, Generic, Literal, Callable, TypeVar, final, get_type_hin
 from typing_extensions import deprecated
 from pydantic import BaseModel, ValidationError
 
-from .Database import EventStore, KeyValueStore, VectorStore
+from .DatabaseWorker import DatabaseWorker
+from .Database import default_connection_provider, EventStore, KeyValueStore, VectorStore
 from .EDJournal import *
 from .Event import Event, EventClasses, GameEvent, ConversationEvent, MemoryEvent, PluginEvent, StatusEvent, ToolEvent, ToolProcessingEvent, ExternalEvent, ProjectedEvent, QuestEvent
 from .Logger import bind_usage_recorder
@@ -21,6 +24,10 @@ from collections import defaultdict
 ProjectedStates = dict[str, BaseModel]
 
 StateModel = TypeVar("StateModel", bound=BaseModel)
+
+class CheckpointBusy(RuntimeError):
+    """SQLite contention prevented the event batch from committing."""
+
 
 class Projection(ABC, Generic[StateModel]):
     """
@@ -99,6 +106,7 @@ class EventManager:
     def clear_conversation_history(self):
         with self._processing_lock:
             self.short_term_memory.delete_classes(["ConversationEvent", "ToolEvent", "ToolProcessingEvent"])
+            self._retry_batch = [e for e in self._retry_batch if not self._is_conversation_history_event(e)]
             self.pending = [
                 event for event in self.pending
                 if not self._is_conversation_history_event(event)
@@ -119,6 +127,7 @@ class EventManager:
         with self._processing_lock:
             self.short_term_memory.delete_all()
             self.projection_store.delete_all()
+            self._retry_batch.clear()
             self.pending = []
             self.processed = []
             while not self.incoming.empty():
@@ -132,6 +141,7 @@ class EventManager:
             self, 
             game_events: list[str],
             memory_hook: Callable[[Any, list[Event]], None] = lambda manager, events: None,
+            *, start_timer: bool = True, storage: DatabaseWorker | None = None,
         ):
         self.incoming: Queue[Event] = Queue()
         self.pending: list[Event] = []
@@ -144,14 +154,15 @@ class EventManager:
         self.projections: list[Projection] = []
         self.sideeffects: list[Callable[[Event, ProjectedStates], None]] = []
         
-        self.short_term_memory = EventStore('events', self.event_classes)
-        self.projection_store = KeyValueStore('projections')
-        self.long_term_memory = VectorStore('memory')
+        self.storage = storage
+        self.short_term_memory = storage.store(EventStore, 'events', self.event_classes) if storage else EventStore('events', self.event_classes)
+        self.projection_store = storage.store(KeyValueStore, 'projections') if storage else KeyValueStore('projections')
+        self.long_term_memory = storage.store(VectorStore, 'memory') if storage else VectorStore('memory')
         self._processing_lock = threading.RLock()
+        self._retry_batch: list[Event] = []
         self._timer_interval = 10.0
         self._timer_stop_event = threading.Event()
         self._timer_thread = threading.Thread(target=bind_usage_recorder(self._run_projection_timer), daemon=True)
-        self._timer_thread.start()
 
         min_history_id, max_history_id = self.load_history()
         self.min_history_id = min_history_id
@@ -161,8 +172,15 @@ class EventManager:
             show_chat_message('info', 'Continuing conversation with', len(self.processed), 'events.')
         else:
             show_chat_message('info', 'Starting new conversation.')
-            
-        
+
+        if start_timer:
+            self._timer_thread.start()
+
+    def close(self):
+        self._timer_stop_event.set()
+        if self._timer_thread.is_alive() and self._timer_thread is not threading.current_thread():
+            self._timer_thread.join()
+
     def add_game_event(self, content: dict[str, Any]):
         event = GameEvent(content=content, historic=False)
         self.incoming.put(event)
@@ -317,39 +335,72 @@ class EventManager:
         mems = self.long_term_memory.get_most_recent_entries(limit=limit)
         return [MemoryEvent(content=mem['content'], metadata=mem['metadata'], embedding=[]) for mem in mems]
 
+    def _checkpoint(self, events: list[Event]) -> None:
+        """Commit the event batch and corresponding projection versions together."""
+        provider = self.storage.provider if self.storage else default_connection_provider
+
+        def write():
+            with provider.transaction():
+                for event in events:
+                    self.short_term_memory.insert_event(event, event.processed_at)
+                self.save_projections()
+
+        # Retry only the transaction. Re-running projections can repeat external work.
+        for attempt in range(3):
+            try:
+                if self.storage:
+                    self.storage.call(write)
+                else:
+                    write()
+                return
+            except sqlite3.OperationalError as error:
+                code = getattr(error, "sqlite_errorcode", 0) & 0xff
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise
+                if attempt == 2:
+                    raise CheckpointBusy(str(error)) from error
+                sleep(0.05 * (attempt + 1))
+
     def process(self):
         with self._processing_lock:
-            projected_states: ProjectedStates | None = None
-            while not self.incoming.empty():
-                event = self.incoming.get()
+            # Only this consumer removes entries while holding the processing lock.
+            # New arrivals wait for the next checkpoint, behind any failed batch.
+            if not self._retry_batch and self.incoming.empty():
+                return None
+            before = [(p, p.state.model_copy(deep=True), p.last_processed) for p in self.projections]
+            batch = self._retry_batch or [self.incoming.get_nowait() for _ in range(self.incoming.qsize())]
+            notifications = []
+            rows = []
+            pending_start = len(self.pending)
+            try:
+                for event in batch:
+                    event.processed_at = datetime.now(timezone.utc).timestamp()
+                    projected = self.update_projections(event, save_later=True)
+                    rows.extend((event, *projected))
+                    self.pending.append(event)
+                    if isinstance(event, GameEvent) and event.historic:
+                        continue
+                    states = {p.__class__.__name__: p.state.model_copy(deep=True) for p in self.projections}
+                    notifications.append((event, projected, states))
+                self._checkpoint(rows)
+            except Exception:
+                for projection, state, timestamp in before:
+                    projection.state = state
+                    projection.last_processed = timestamp
+                self._retry_batch = batch
+                del self.pending[pending_start:]
+                raise
 
-                timestamp = datetime.now(timezone.utc).timestamp()
-                event.processed_at = timestamp
-
-                self.short_term_memory.insert_event(event, event.processed_at, commit=False)
-                projected_events = self.update_projections(event, save_later=True)
-
-                self.pending.append(event)
-
-                if isinstance(event, GameEvent) and event.historic:
-                    #self.processed.append(event)
-                    continue
-
-                projected_states = {}
-                for projection in self.projections:
-                    projected_states[projection.__class__.__name__] = projection.state
-
-                self.trigger_sideeffects(event, projected_states)
-                for projected_event in projected_events:
-                    self.trigger_sideeffects(projected_event, projected_states)
-
-            self.short_term_memory.commit()
-            self.save_projections()
-            self.processed += self.pending
-            self.pending = []
-
-            return projected_states
-    
+            self._retry_batch = []
+            self.processed.extend(self.pending)
+            self.pending.clear()
+            for event, projected, states in notifications:
+                for name, state in states.items():
+                    self.check_conditions(name, state)
+                self.trigger_sideeffects(event, states)
+                for derived in projected:
+                    self.trigger_sideeffects(derived, states)
+            return notifications[-1][2] if notifications else None
 
     def trigger_sideeffects(self, event: Event, projected_states: ProjectedStates):
         for sideeffect in self.sideeffects:
@@ -395,11 +446,13 @@ class EventManager:
                 log('error', 'Validation error in projection state after processing event', event, 'in projection', projection_name, ve)
                 raise ve
 
-            self.check_conditions(projection_name, projection.state)
+            if not save_later:
+                self.check_conditions(projection_name, projection.state)
             if projected_events:
                 for e in projected_events:
                     self.add_projected_event(e, event)
-                    self.short_term_memory.insert_event(e, event.processed_at)
+                    if not save_later:
+                        self.short_term_memory.insert_event(e, event.processed_at)
         except Exception as e:
             log('error', 'Error processing event', event, 'with projection', projection, e, traceback.format_exc())
             return []
@@ -420,48 +473,56 @@ class EventManager:
 
     def process_timer_tick(self):
         with self._processing_lock:
+            if self._retry_batch:
+                return
             timestamp = datetime.now(timezone.utc).timestamp()
             projected_events: list[ProjectedEvent] = []
             projected_states: dict[str, Any] | None = None
             timer_projection_names = {"Idle", "StoredShips", "StoredModules", "FleetCarriers"}
 
-            for projection in self.projections:
-                if projection.__class__.__name__ not in timer_projection_names:
-                    continue
+            timed = [p for p in self.projections if p.__class__.__name__ in timer_projection_names]
+            if not timed:
+                return
+            before = [(p, p.state.model_copy(deep=True), p.last_processed) for p in timed]
+            for projection, previous, _ in before:
                 projection_name = projection.__class__.__name__
                 try:
                     evts = projection.process_timer() or []
-                    self.check_conditions(projection_name, projection.state)
                     if evts:
                         projected_events.extend(evts)
                 except Exception as e:
+                    projection.state = previous
                     log('error', 'Error processing timer for projection', projection_name, e, traceback.format_exc())
                     continue
                 projection.last_processed = timestamp
-                # Persist Pydantic state as plain dict to keep JSON serialization working
-                self.projection_store.set(
-                    projection_name,
-                    {"state": projection.state.model_dump(), "last_processed": projection.last_processed},
-                )
 
+            for event in projected_events:
+                event.processed_at = timestamp
+            try:
+                self._checkpoint(projected_events)
+            except Exception:
+                for projection, previous, last in before:
+                    projection.state = previous
+                    projection.last_processed = last
+                raise
+            for projection in timed:
+                self.check_conditions(projection.__class__.__name__, projection.state)
             if projected_events:
-                projected_states = {p.__class__.__name__: p.state.copy() for p in self.projections}
-                for evt in projected_events:
-                    evt.processed_at = timestamp
-                    self.pending.append(evt)
-                    self.short_term_memory.insert_event(evt, evt.processed_at, commit=False)
-                    self.trigger_sideeffects(evt, projected_states)
-
-                self.short_term_memory.commit()
-                self.save_projections()
-                self.processed += self.pending
-                self.pending = []
+                projected_states = {p.__class__.__name__: p.state.model_copy(deep=True) for p in self.projections}
+                self.processed.extend(projected_events)
+                for event in projected_events:
+                    self.trigger_sideeffects(event, projected_states)
 
     def save_projections(self):
         for projection in self.projections:
             self.projection_store.set(projection.__class__.__name__, {"state": projection.state.model_dump(), "last_processed": projection.last_processed})
     
     def register_projection(self, projection: Projection, raise_error: bool = True):
+        with self._processing_lock:
+            self._register_projection(projection, raise_error)
+
+    def _register_projection(self, projection: Projection, raise_error: bool):
+        pending_start = len(self.pending)
         projection_class_name = projection.__class__.__name__
         projection_source = inspect.getsource(projection.__class__)
         projection_version = hashlib.sha256(projection_source.encode()).hexdigest()
@@ -486,15 +547,24 @@ class EventManager:
                     projection.state = state_model_type.model_construct()  # type: ignore[assignment]
                     projection.last_processed = 0.0
 
+            replayed = []
+            checkpoint = projection.last_processed
             for event in self.processed + self.pending:
-                if event.processed_at > 0.0 and event.processed_at <= projection.last_processed:
-                    # log('debug', 'skipping update due to timestamp')
+                if 0.0 < event.processed_at <= checkpoint:
                     continue
-                self.update_projection(projection, event, save_later=True)
-            
+                replayed.extend(self.update_projection(projection, event, save_later=True))
+
             self.projections.append(projection)
-            self.save_projections()
+            try:
+                self._checkpoint(replayed)
+            except Exception:
+                self.projections.pop()
+                raise
+            self.processed.extend(self.pending[pending_start:])
+            del self.pending[pending_start:]
+            self.check_conditions(projection_class_name, projection.state)
         except Exception as e:
+            del self.pending[pending_start:]
             if raise_error:
                 raise
             log('error', 'Error registering projection', projection, e, traceback.format_exc())
@@ -516,20 +586,25 @@ class EventManager:
         # A single-element list is a convenient way to mutate from an inner function.
         satisfying_state = [None]
 
-        # First, check if the projection already satisfies the condition
-        with self._registry_lock:
-            # Check for early return
-            for projection in self.projections:
-                if projection.__class__.__name__ == projection_name:
-                    if condition_fn(projection.state):
+        # Lock acquisition and the condition wait share one timeout budget.
+        deadline = None if timeout is None else monotonic() + timeout
+
+        def remaining():
+            return None if deadline is None else max(0, deadline - monotonic())
+
+        budget = remaining()
+        if not self._processing_lock.acquire(timeout=-1 if budget is None else budget):
+            raise TimeoutError(f"Condition not met within {timeout} seconds.")
+        try:
+            with self._registry_lock:
+                for projection in self.projections:
+                    if projection.__class__.__name__ == projection_name and condition_fn(projection.state):
                         return projection.state
+                self._conditions_registry[projection_name].append((condition_fn, event, satisfying_state))
+        finally:
+            self._processing_lock.release()
 
-            # Otherwise, register our (condition, event, placeholder) so that
-            # future state updates can unblock us
-            self._conditions_registry[projection_name].append((condition_fn, event, satisfying_state))
-
-        # Block until event is set or we time out
-        is_met_in_time = event.wait(timeout=timeout)
+        is_met_in_time = event.wait(timeout=remaining())
         if not is_met_in_time:
             # Clean up the registry, so we don't leave a stale condition around
             with self._registry_lock:
@@ -554,7 +629,12 @@ class EventManager:
             still_waiting = []
 
             for (condition_fn, event, state_container) in self._conditions_registry[projection_name]:
-                if condition_fn(new_state):
+                try:
+                    matched = condition_fn(new_state)
+                except Exception as error:
+                    log("error", "Condition failed for projection", projection_name, error, traceback.format_exc())
+                    matched = False
+                if matched:
                     # Condition met, set state and trigger the event
                     state_container[0] = new_state
                     event.set()

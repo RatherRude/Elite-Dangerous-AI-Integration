@@ -80,7 +80,7 @@ from lib.STT import STT
 from lib.TTS import TTS
 from lib.StatusParser import StatusParser
 from lib.EDJournal import *
-from lib.EventManager import EventManager
+from lib.EventManager import CheckpointBusy, EventManager
 from lib.UI import send_message, emit_message
 from lib.QuestCatalogManager import QuestCatalogManager
 from lib.SystemDatabase import SystemDatabase
@@ -124,6 +124,19 @@ def get_model_usage_history_payload(
         log("error", f"Error fetching model usage history: {e}")
         log("error", traceback.format_exc())
         return {"error": str(e)}
+
+
+def _process_events(events: EventManager) -> None:
+    """Keep the session alive without processing newer input ahead of a busy batch."""
+    delay = 0.25
+    while True:
+        try:
+            events.process()
+            return
+        except CheckpointBusy as error:
+            log("warn", "Event checkpoint busy, retrying", error)
+            sleep(delay)
+            delay = min(delay * 2, 2.0)
 
 
 def _with_session_usage(method):
@@ -341,6 +354,7 @@ class Chat:
 
         log("debug", "Initializing event manager...")
         self.event_manager = EventManager(
+            storage=storage,
             game_events=self.enabled_game_events,
         )
 
@@ -822,7 +836,7 @@ class Chat:
             self.character.get("bounty_scanned_min_bounty_var", 1),
         )
 
-        self.event_manager.process()
+        _process_events(self.event_manager)
 
         log("info", "Register actions...")
         hud_color_matrix = load_hud_color_matrix(self.config)
@@ -902,7 +916,7 @@ class Chat:
                     event = self.jn.events.get()
                     self.event_manager.add_game_event(event)
 
-                self.event_manager.process()
+                _process_events(self.event_manager)
 
                 if self.listening and not recording:
                     self.listening = False
@@ -1341,7 +1355,10 @@ if __name__ == "__main__":
 
                 log("debug", "Running chat...")
                 startup_phase = "running"
-                chat.run()
+                try:
+                    chat.run()
+                finally:
+                    chat.event_manager.close()
         finally:
             storage.close()
     except Exception as e:
