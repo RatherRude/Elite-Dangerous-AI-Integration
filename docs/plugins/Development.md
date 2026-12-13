@@ -348,6 +348,86 @@ Existing implementations only need `synthesize(text, voice)`. Providers that req
 
 The `PluginHelper` class provides several methods for interacting with the COVAS:NEXT system:
 
+### Plugin characters and speech
+
+Declare a speaker in your plugin constructor after calling `super().__init__(plugin_manifest)`. The host supplies the character editor and stores the user's choices in `config.json`.
+
+```python
+from lib.PluginBase import PluginCharacter
+from lib.PluginHelper import LLMResponse
+
+self.character_config = PluginCharacter(
+    name="Tower", avatar="assets/tower.png", color="#46bfd1",
+    description="Station traffic announcements",
+)
+```
+
+Once the host has initialized the plugin, read the current profile through `self.character` and your character-specific values through `self.character_settings`. Submit a complete line with `helper.queue_utterance(self, LLMResponse(text="Pad clear."))`. The single-character form uses the ID `default`.
+
+#### Multiple characters
+
+Use a mapping with stable IDs. The following example gives each speaker its own commentary toggle.
+
+```python
+from lib.PluginSettingDefinitions import SettingsGrid, ToggleSetting
+
+def radio_character(name):
+    return PluginCharacter(
+        name=name,
+        settings_config=[SettingsGrid(
+            key="radio", label="Radio", fields=[
+                ToggleSetting(
+                    key="announce", label="Read announcements aloud",
+                    type="toggle", default_value=True, readonly=False, placeholder=None,
+                ),
+            ],
+        )],
+    )
+
+self.character_config = {
+    "tower": radio_character("Tower"),
+    "ground": radio_character("Ground Control"),
+}
+```
+
+Read each resolved profile with `self.characters[character_id]`. Pass the same ID when speaking, even when only one entry in the mapping is active. The host drops lines with missing or unknown IDs for mapped characters.
+
+```python
+settings = self.get_character_settings("tower")
+helper.queue_utterance(
+    self, LLMResponse(text="Pad clear."), character_id="tower",
+    speak=settings["announce"],
+)
+```
+
+Each profile lives in `characters[]` under the pair `plugin_guid` and `plugin_character_id`. Keep IDs stable across releases. Display names can change or match another character. To retain a single speaker when adding more, use `default` as its mapping key.
+
+- The host stores name, avatar, color, speed, voice settings and effects on the character. Each TTS provider has its own entry in `tts_voice_settings`.
+- The plugin's grid values live in `character["plugin_settings"][guid]`. Global plugin options remain in `self.settings`. Read the current values when handling an event because the host replaces profiles after edits.
+- The host calls `on_character_changed(self, character_id)` after saving an edit.
+- The host always displays the standard character controls. Plugin grids can conditionally show their own fields. The plugin decides when to speak.
+
+Playback is asynchronous. The host records the line when playback starts, or immediately for `speak=False`. To let the assistant react, pass a `reaction_event` registered with `register_event`. The helper dispatches it once with `plugin_guid` and `plugin_character_id`. A reply handler can use `self.get_character_settings(event.plugin_character_id)` to check the originating speaker's reply preference. The model sees the recorded speaker label and line once.
+
+A TTS provider that owns presentation outside COVAS:NEXT can declare `handles_speech_presentation=True` in its provider definition. While selected, the host hides its chat/avatar overlay; main-window chat is unaffected. Other providers need not declare anything.
+
+Spoken lines do not interrupt an active reply unless `interrupt=True`. Interrupting discards the obsolete reply; generation waits for a fresh reply-triggering event. Pass `retain_on_interrupt=True` only for plugin lines that should stay queued across later interruptions. This does not replay audio that has already started, and clearing or resetting history discards retained lines. These options do not change text-only playback (`speak=False`).
+
+The plugin GUID identifies the source, and the profile name is the display label. A plugin's `LLMResponse.character_name` does not select a model crew member. The helper routes plugin lines through `Assistant.queue_plugin_line()`. For model callers, `CharacterManager.active_prompts` exposes the primary-first active roster; `Assistant.queue_model_line()` uses the primary for unnamed responses and warns and drops explicit labels not in that roster. The current model still generates only a primary response.
+
+#### Character visibility
+
+Override `is_character_active` to decide which characters appear in **Characters**. The host checks each ID at registration, after settings changes, and when chat starts or stops. A single character receives the ID `default`.
+
+```python
+def is_character_active(self, character_id: str) -> bool:
+    return self.settings.get("enabled", False) and (
+        character_id == "tower" or self.settings.get("ground_enabled", False)
+    )
+```
+
+Hiding a character preserves its saved profile. Visibility affects the editor only. The plugin decides when to submit speech.
+
 ### Event Management
 
 - `helper.register_event(name: str, should_reply_check: Callable[[PluginEvent], bool], prompt_generator: Callable[[PluginEvent], str])`:  

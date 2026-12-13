@@ -1,8 +1,25 @@
 import { Injectable } from "@angular/core";
-import { BehaviorSubject, filter, Observable } from "rxjs";
+import { BehaviorSubject, combineLatest, filter, firstValueFrom, map, Observable, timeout } from "rxjs";
 import { BaseCommand, type BaseMessage, TauriService } from "./tauri.service";
 import { ModelProviderDefinition, PluginModelProvidersMessage, PluginSettings, PluginSettingsMessage } from "./plugin-settings";
 import { ScreenInfo } from "../models/screen-info";
+import type { SettingsGrid } from "./plugin-settings";
+import type { Character } from "./character.service";
+
+export type PluginCharacterProfile = Partial<Character>;
+
+export interface PluginCharacterConfig {
+    plugin_guid: string;
+    plugin_character_id: string;
+    default_avatar?: string | null;
+    description?: string;
+    active: boolean;
+    settings_config: SettingsGrid[];
+}
+
+export interface PluginCharacter extends PluginCharacterConfig {
+    character: PluginCharacterProfile;
+}
 
 export interface ConfigMessage extends BaseMessage {
     type: "config";
@@ -191,8 +208,22 @@ export class ConfigService {
     >([]);
     public plugin_model_providers$ = this.plugin_model_providers_subject
         .asObservable();
+    public activePluginCharacters$ = combineLatest([this.config$, this.plugin_settings_message$]).pipe(
+        map(([config, message]) => {
+            const rows = (config?.characters ?? []) as PluginCharacterProfile[];
+            return (message?.character_configs ?? []).flatMap(definition => {
+                if (!definition.active) return [];
+                const character = rows.find(row => row.plugin_guid === definition.plugin_guid
+                    && row.plugin_character_id === definition.plugin_character_id);
+                return character ? [{ ...definition, character }] : [];
+            });
+        }),
+    );
 
     constructor(private tauriService: TauriService) {
+        this.tauriService.output$.pipe(filter(message => message.type === 'ready')).subscribe(() => {
+            this.plugin_settings_message_subject.next(null);
+        });
         // Subscribe to config messages from the TauriService
         this.tauriService.output$.pipe(
             filter((
@@ -318,6 +349,22 @@ export class ConfigService {
             key,
         };
         await this.tauriService.send_command(message);
+    }
+
+    public async updatePluginCharacter(pluginGuid: string, characterId: string, character: PluginCharacter['character']): Promise<void> {
+        const requestId = crypto.randomUUID();
+        const acknowledgement = firstValueFrom(this.tauriService.output$.pipe(
+            filter(message => message.type === 'character_saved' && message['request_id'] === requestId),
+            timeout(10000),
+        ));
+        const [result] = await Promise.all([acknowledgement, this.tauriService.send_command({
+            type: 'change_character', operation: 'update', plugin_character_id: characterId,
+            timestamp: new Date().toISOString(),
+            request_id: requestId,
+            plugin_guid: pluginGuid,
+            character,
+        })]);
+        if (!result['saved']) throw new Error('Plugin character was not saved');
     }
 
     public getPluginSetting(key: string): any | null {

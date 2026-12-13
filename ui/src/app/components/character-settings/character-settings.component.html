@@ -8,22 +8,33 @@
                 [class.focus-highlight]="highlightCharacterOverview"
                 tabindex="-1">
                 <div class="character-selector">
-                    <mat-form-field appearance="fill">
-                        <mat-label>Select Character</mat-label>
-                        <mat-select [(value)]="selectedCharacterIndex" (selectionChange)="onCharacterSelect($event.value)" [disabled]="editMode">
-                            <mat-divider *ngIf="config.characters && config.characters.length > 0"></mat-divider>
-                            <mat-option *ngFor="let character of config.characters; let i = index" [value]="i">
-                                {{ character.name }}
-                                @if (getCharacterVoiceDisplay(character); as voiceDisplay) {
-                                    ({{ voiceDisplay }})
+                    @if (editingPlugin; as editor) {
+                        <mat-form-field appearance="fill">
+                            <mat-label>Character</mat-label>
+                            <input matInput disabled [value]="editor.profile.character.name">
+                        </mat-form-field>
+                    } @else {
+                        <mat-form-field appearance="fill">
+                            <mat-label>Select Character</mat-label>
+                            <mat-select [(value)]="selectedCharacterIndex" (selectionChange)="onCharacterSelect($event.value)" [disabled]="editMode">
+                                <mat-divider *ngIf="config.characters && config.characters.length > 0"></mat-divider>
+                                @for (character of config.characters; track $index) {
+                                    @if (!character.plugin_guid) {
+                                        <mat-option [value]="$index">
+                                            {{ character.name }}
+                                            @if (getCharacterVoiceDisplay(character); as voiceDisplay) {
+                                                ({{ voiceDisplay }})
+                                            }
+                                            <span class="char-details">
+                                                {{ character.personality_preset | slice:0:1 | uppercase }}{{ character.personality_preset | slice:1 }} -
+                                                {{ countActiveEvents(character) }} active events
+                                            </span>
+                                        </mat-option>
+                                    }
                                 }
-                                <span class="char-details">
-                                    {{ character.personality_preset | slice:0:1 | uppercase }}{{ character.personality_preset | slice:1 }} -
-                                    {{ countActiveEvents(character) }} active events
-                                </span>
-                            </mat-option>
-                        </mat-select>
-                    </mat-form-field>
+                            </mat-select>
+                        </mat-form-field>
+                    }
                     @if (!editMode) {
                         <div class="character-display" [class.with-traits]="!isCustomPreset()">
                             <div class="character-avatar-preview">
@@ -99,7 +110,7 @@
                                     [disabled]="selectedCharacterIndex === 0"
                                     [matTooltip]="'Enter edit mode to modify character name, personality traits, and event reactions'"
                                     matTooltipPosition="above"
-                                    (click)="toggleEditMode()">
+                                    (click)="editCharacter()">
                                 <mat-icon>edit</mat-icon> Edit
                             </button>
 
@@ -124,18 +135,13 @@
                                     matTooltipPosition="above">
                                 <mat-icon>delete</mat-icon> Delete
                             </button>
-                        }
-
-                        <!-- When in edit mode, show Save and Cancel buttons -->
-                        @if (editMode) {
-                            <button mat-raised-button color="primary" (click)="saveCharacters()"
-                                    [matTooltip]="'Save all changes made to this character'" >
+                        } @else {
+                            <button mat-raised-button color="primary" [disabled]="editingPlugin && !editingPlugin.canSave"
+                                    (click)="saveCharacters()" matTooltip="Save all changes made to this character">
                                 <mat-icon>save</mat-icon> Save
                             </button>
-
-                            <button mat-raised-button (click)="cancelEditMode()"
-                                    [matTooltip]="'Discard all unsaved changes and exit edit mode'" >
-
+                            <button mat-raised-button [disabled]="editingPlugin?.saving"
+                                    (click)="cancelEditMode()" matTooltip="Discard all unsaved changes and exit edit mode">
                                 <mat-icon>cancel</mat-icon> Cancel
                             </button>
                         }
@@ -144,41 +150,42 @@
             </div>
 
             <!-- Character settings - only visible when editing -->
-            <div id="character-creation" *ngIf="editMode">
-
-
-                <!-- Character Name -->
+            <div *ngIf="editMode" id="character-creation">
                 <div class="character-settings">
                     <div class="character-edit-header">
                         <div class="character-edit-header-left-column">
                             <div class="trait-input">
                                 <mat-form-field appearance="outline">
                                     <mat-label>Character Name</mat-label>
-                                    <input matInput
-                                        [ngModel]="activeCharacter.name"
-                                        [ngModelOptions]="{updateOn: 'blur'}"
-                                        (ngModelChange)="setCharacterPropertyAndUpdatePrompt('name', $event)">
+                                    <input matInput [ngModel]="editedCharacter?.name"
+                                           [ngModelOptions]="{updateOn: editingPlugin ? 'change' : 'blur'}"
+                                           (ngModelChange)="setCharacterPropertyAndUpdatePrompt('name', $event)">
                                 </mat-form-field>
                             </div>
-                            <div class="trait-input">
-                                <!-- Character Language -->
-                                <mat-form-field appearance="outline">
-                                    <mat-label>Character Language</mat-label>
-                                    <input matInput
-                                        [ngModel]="activeCharacter.personality_language"
-                                        [ngModelOptions]="{updateOn: 'blur'}"
-                                        (ngModelChange)="setCharacterPropertyAndUpdatePrompt('personality_language', $event)">
-                                </mat-form-field>
-                            </div>
+                            @if (!editingPlugin) {
+                                <div class="trait-input">
+                                    <!-- Character Language -->
+                                    <mat-form-field appearance="outline">
+                                        <mat-label>Character Language</mat-label>
+                                        <input matInput
+                                            [ngModel]="activeCharacter.personality_language"
+                                            [ngModelOptions]="{updateOn: 'blur'}"
+                                            (ngModelChange)="setCharacterPropertyAndUpdatePrompt('personality_language', $event)">
+                                    </mat-form-field>
+                                </div>
+                            }
                         </div>
 
-                        <!-- Avatar Section -->
                         <div class="avatar-edit-section">
                             <div class="avatar-container">
                                 <!-- Avatar Image (Left Side) -->
                                 <div class="avatar-display-container">
                                     <div class="avatar-full-display">
-                                        @if (avatarPreviewUsesInlineSvg) {
+                                        @if (editingPlugin; as editor) {
+                                            <img class="avatar-full-image" [ngClass]="avatarPreviewStateClass"
+                                                 [appCharacterAvatar]="editor.draft.avatar || editor.profile.default_avatar"
+                                                 [alt]="editor.draft.name || 'Avatar'">
+                                        } @else if (avatarPreviewUsesInlineSvg) {
                                             <div class="avatar-preview-svg"
                                                  #avatarPreviewSvg
                                                  [ngClass]="avatarPreviewStateClass"
@@ -203,10 +210,7 @@
                         </div>
                     </div>
 
-                    <mat-expansion-panel class="character-voice-panel"
-                                         [expanded]="showVoiceSettings"
-                                         (opened)="showVoiceSettings = true"
-                                         (closed)="showVoiceSettings = false">
+                    <mat-expansion-panel class="character-voice-panel" [expanded]="true">
                         <mat-expansion-panel-header>
                             <mat-panel-title>
                                 <mat-icon>record_voice_over</mat-icon>
@@ -241,8 +245,16 @@
                             <div class="trait-select">
                                 <mat-form-field appearance="outline">
                                     <mat-label>Speed</mat-label>
-                                    <input matInput [ngModel]="activeCharacter.tts_speed"
+                                    <input matInput [ngModel]="editedCharacter?.tts_speed"
                                             (ngModelChange)="setCharacterProperty('tts_speed', $event)">
+                                </mat-form-field>
+                            </div>
+                            <div class="trait-select">
+                                <mat-form-field appearance="outline">
+                                    <mat-label>Speech volume (%)</mat-label>
+                                    <input matInput type="number" min="0" max="200"
+                                           [ngModel]="(editedCharacter?.tts_postprocessing?.volume ?? 1) * 100"
+                                           (ngModelChange)="setVolume($event)">
                                 </mat-form-field>
                             </div>
                         </div>
@@ -339,21 +351,21 @@
                             <div class="trait-container">
                                 <div class="trait-select">
                                     <mat-slide-toggle
-                                        [ngModel]="activeCharacter.tts_environment_helmet_effects_var"
+                                        [ngModel]="editedCharacter?.tts_environment_helmet_effects_var"
                                         (ngModelChange)="setCharacterProperty('tts_environment_helmet_effects_var', $event)">
                                         Helmet effects on foot
                                     </mat-slide-toggle>
                                 </div>
                                 <div class="trait-select">
                                     <mat-slide-toggle
-                                        [ngModel]="activeCharacter.tts_environment_srv_effects_var"
+                                        [ngModel]="editedCharacter?.tts_environment_srv_effects_var"
                                         (ngModelChange)="setCharacterProperty('tts_environment_srv_effects_var', $event)">
                                         Cockpit speakers in SRV
                                     </mat-slide-toggle>
                                 </div>
                                 <div class="trait-select">
                                     <mat-slide-toggle
-                                        [ngModel]="activeCharacter.tts_environment_damage_effects_var"
+                                        [ngModel]="editedCharacter?.tts_environment_damage_effects_var"
                                         (ngModelChange)="setCharacterProperty('tts_environment_damage_effects_var', $event)">
                                         Damage and overheating effects
                                     </mat-slide-toggle>
@@ -365,6 +377,12 @@
                     </mat-expansion-panel>
                 </div>
 
+                @if (editingPlugin; as editor) {
+                    @for (grid of editor.profile.settings_config; track grid.key) {
+                        <app-settings-grid [grid]="grid" [getValue]="editor.getSetting" [setValue]="editor.setSetting" />
+                    }
+                    @if (editor.error) { <p role="alert">{{ editor.error }}</p> }
+                } @else {
                 <!-- Character settings when preset is not custom -->
                 @if (activeCharacter.personality_preset !== 'custom') {
                     <div class="personality-settings">
@@ -561,10 +579,36 @@
                         </mat-form-field>
                     }
                 </div>
+                }
             </div>
         </div>
 
+        @if (!editMode && pluginCharacters.length) {
+            <h2>Plugin Characters</h2>
+            @for (profile of pluginCharacters; track profile.plugin_guid + ':' + profile.plugin_character_id) {
+                <section class="character-management-section character-selector" [attr.aria-label]="profile.character.name">
+                    <div class="character-display">
+                        <div class="character-avatar-preview">
+                            <img class="avatar-preview-image" [ngClass]="avatarPreviewStateClass" alt=""
+                                 [appCharacterAvatar]="profile.character.avatar || profile.default_avatar">
+                        </div>
+                        <div class="character-content">
+                            <span class="trait-label">{{ profile.character.name || 'Character' }}{{ profile.description ? ':' : '' }}</span>
+                            {{ profile.description }}
+                        </div>
+                    </div>
+                    <div class="character-buttons">
+                        <button mat-raised-button color="primary" (click)="editCharacter(profile)"
+                                [attr.aria-label]="'Edit ' + (profile.character.name || 'character')">
+                            <mat-icon>edit</mat-icon> Edit
+                        </button>
+                    </div>
+                </section>
+            }
+        }
+
         <div class="clear_history">
+            <h2>Conversation History</h2>
             <button
                 mat-raised-button
                 color="warn"
