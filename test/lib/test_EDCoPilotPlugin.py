@@ -19,6 +19,7 @@ from lib.EventManager import EventManager
 from lib.PluginBase import PluginManifest
 from lib.PluginManager import PluginManager
 from lib.PluginHelper import PluginHelper
+from lib.PluginHooks import PluginHooks
 from plugins.EDCoPilotPlugin import EDCoPilotPlugin, SpeakingPhraseEvent
 
 
@@ -251,8 +252,7 @@ def test_only_registered_commentary_event_can_trigger_live_reactions(commentary_
     helper = plugin._helper
     assistant = helper._assistant
     assistant.config['active_character_index'] = 0
-    assistant.registered_should_reply_handlers = []
-    helper._prompt_generator = MagicMock()
+    assistant.plugin_hooks = helper._hooks = PluginHooks()
     plugin._register_commentary_event(helper)
     plugin.client.pending_events.queue[0].duration = 1
     with pytest.raises(RuntimeError, match="stop event loop"):

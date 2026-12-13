@@ -17,6 +17,7 @@ from src.lib.Models import LLMResponse
 from src.lib.CharacterManager import CharacterManager
 from src.lib.PluginBase import PluginBase, PluginManifest
 from src.lib.PluginHelper import PluginHelper
+from src.lib.PluginHooks import PluginHooks
 from openai.types.chat import ChatCompletionMessageFunctionToolCall
 
 
@@ -36,7 +37,7 @@ def make_assistant(events):
     assistant.pending = list(events)
     assistant.disabled_game_events = []
     assistant.enabled_game_events = []
-    assistant.registered_should_reply_handlers = []
+    assistant.plugin_hooks = PluginHooks()
     assistant.short_term_memories = []
     assistant.event_manager.get_short_term_memory.return_value = list(reversed(events))
     assistant.event_manager.get_latest_memories.return_value = []

@@ -10,6 +10,8 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from src.lib.PluginHooks import PluginHooks
+from src.lib.PluginHelper import PluginHelper
 from src.lib.PromptGenerator import PromptGenerator, StatusContext
 from src.lib.projections.current_status import CurrentStatusState
 from src.lib.Event import ConversationEvent, PluginEvent
@@ -17,8 +19,7 @@ from src.lib.Event import ConversationEvent, PluginEvent
 
 def test_history_keeps_assistant_replies_plain_and_renders_plugin_dialogue_once():
     generator = PromptGenerator("Commander", "Pilot the ship.", [])
-    generator.register_prompt_event_handler(lambda event: event.plugin_event_content['text']
-                                            if isinstance(event, PluginEvent) else None)
+    generator.plugin_hooks.register_event("TowerNotice", lambda event: False, lambda event: event.plugin_event_content["text"])
     events = [
         ConversationEvent(kind='user', content='Report.'),
         ConversationEvent(kind='assistant', content='Legacy reply.'),
@@ -98,14 +99,63 @@ def test_format_stations_data_handles_optional_government(
 
 
 def test_prompt_runs_event_handlers_before_status_handlers():
-    generator = PromptGenerator("Alex", "Fly.", [])
-    event = ConversationEvent(kind="user", content="Hello")
+    hooks = PluginHooks()
+    generator = PromptGenerator("Alex", "Fly.", [], plugin_hooks=hooks)
+    event = PluginEvent(plugin_event_name="Radio", plugin_event_content={"text": "Hello"})
     calls = []
-    generator.register_prompt_event_handler(lambda event: calls.append(event.content))
-    generator.register_status_generator(lambda states: [("Latest", calls[-1])])
+
+    def prompt_text(event):
+        calls.append(event.plugin_event_content["text"])
+        return calls[-1]
+
+    hooks.register_event("Radio", lambda event: False, prompt_text)
+    hooks.status_generators.append(lambda states: [("Latest", calls[-1])])
 
     prompt, _ = generator.generate_prompt(
         [event], {"CurrentStatus": CurrentStatusState()}, [event], [], context=StatusContext(),
     )
 
     assert "# Latest\nHello" in prompt[1]["content"]
+
+
+def test_plugin_registration_is_scoped_and_failures_do_not_hide_later_callbacks():
+    hooks = PluginHooks()
+    helper = PluginHelper(None, hooks, {}, None, None, None, None, None, None, None)
+    event = PluginEvent(plugin_event_name="alpha.changed", plugin_event_content={})
+
+    def fail(_):
+        raise ValueError("callback failed")
+
+    def unexpected(_):
+        pytest.fail("unrelated callback invoked")
+
+    helper.register_event("beta.changed", unexpected, unexpected)
+    helper.register_event("alpha.changed", fail, fail)
+    helper.register_event("alpha.changed", lambda event: True, lambda event: "First")
+    helper.register_event("alpha.changed", unexpected, lambda event: "Second")
+    helper.register_status_generator(fail)
+    helper.register_status_generator(lambda states: [("Source", "alpha")])
+
+    assert hooks.should_reply(event)
+    assert list(hooks.event_prompts(event)) == ["First", "Second"]
+    assert list(hooks.status_entries({})) == [("Source", "alpha")]
+    other = PluginHooks()
+    assert not other.should_reply(event)
+    assert list(other.event_prompts(event)) == []
+    assert list(other.status_entries({})) == []
+
+
+def test_plugin_callbacks_respect_history_limit_and_dialogue_mirrors():
+    generator = PromptGenerator("Alex", "Fly.", [])
+
+    def unexpected(event):
+        pytest.fail("callback invoked for an excluded event")
+
+    generator.plugin_hooks.register_event("Radio", unexpected, unexpected)
+    events = [
+        PluginEvent(plugin_event_name="Radio", plugin_event_content={}),
+        *(ConversationEvent(kind="user", content=str(i)) for i in range(50)),
+        PluginEvent(plugin_event_name="Radio", plugin_event_content={}, has_conversation_line=True),
+    ]
+    prompt, _ = generator.generate_prompt(events, {"CurrentStatus": CurrentStatusState()}, [], [])
+    assert [message["content"] for message in prompt[2:]] == [str(i) for i in range(50)]
