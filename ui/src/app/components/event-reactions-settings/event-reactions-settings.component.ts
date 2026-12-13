@@ -321,7 +321,7 @@ export class EventReactionsSettingsComponent implements OnDestroy {
     getImportCandidates(): Array<{ index: number; name: string }> {
         const candidates: Array<{ index: number; name: string }> = [];
         this.characterList.forEach((c, idx) => {
-            if (idx !== this.activeCharacterIndex) {
+            if (!c.plugin_guid && idx !== this.activeCharacterIndex) {
                 candidates.push({ index: idx, name: c.name || `Character ${idx + 1}` });
             }
         });
