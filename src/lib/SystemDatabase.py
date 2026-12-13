@@ -167,13 +167,13 @@ class SystemDatabase:
         try:
             system_data = self._get_system_record(system_name)
 
-            # For async_fetch mode, just check if data exists and trigger async fetch if needed
             if async_fetch:
-                if not system_data:
-                    # Initialize the record and trigger async fetch
-                    self._init_system_record(system_name)
+                # A partially populated record can come from the journal before the first remote lookup.
+                record = system_data or {}
+                if not record.get("fetch_attempted") or time.time() - record.get("last_updated", 0) > 604800:
                     self.fetch_system_data_nonblocking(system_name)
-                    return {}
+                info = record.get("system_info")
+                return info if isinstance(info, dict) else {}
 
             if not system_data:
                 return self._init_system_record(system_name)

@@ -10,7 +10,6 @@ import traceback
 import uuid
 from datetime import datetime
 from pathlib import Path
-import yaml
 from openai.types.chat import ChatCompletionMessageFunctionToolCall
 
 from lib.Models import (
@@ -67,8 +66,8 @@ from lib.Event import (
     QuestEvent,
 )
 from lib.Logger import show_chat_message, configure_stdio, bind_usage_recorder, use_usage_recorder
-from lib.Projections import registerProjections
-from lib.PromptGenerator import PromptGenerator
+from lib.Projections import ProjectedStates, get_state_dict, registerProjections
+from lib.PromptGenerator import NAV_ROUTE_LIMIT, PromptGenerator, StatusContext
 from lib.STT import STT
 from lib.TTS import TTS
 from lib.StatusParser import StatusParser
@@ -339,10 +338,8 @@ class Chat:
             self.config["commander_name"],
             self.characters,
             important_game_events=self.enabled_game_events,
-            system_db=self.system_database,
             weapon_types=cast(list[dict], self.config.get("weapon_types", [])),
             disabled_game_events=disabled_events,
-            quest_db=self.quest_database,
         )
 
         log("debug", "Initializing event manager...")
@@ -360,6 +357,7 @@ class Chat:
             llmModel=self.llmModel,
             tts=self.tts,
             prompt_generator=self.prompt_generator,
+            get_status_context=self.get_status_context,
             embeddingModel=self.embeddingModel,
             disabled_game_events=disabled_events,
             quest_db=self.quest_database,
@@ -599,68 +597,23 @@ class Chat:
             log("error", traceback.format_exc())
             return {"error": str(e)}
 
-    def _load_quest_catalog(self) -> dict[str, dict[str, Any]]:
-        quests_path = Path(__file__).resolve().parent / "data" / "quests.yaml"
-        try:
-            with quests_path.open("r", encoding="utf-8") as handle:
-                data = yaml.safe_load(handle) or {}
-        except Exception:
-            return {}
-        raw_quests = data.get("quests", [])
-        if not isinstance(raw_quests, list):
-            return {}
-        quests: dict[str, dict[str, Any]] = {}
-        for quest in raw_quests:
-            if not isinstance(quest, dict):
-                continue
-            quest_id = quest.get("id")
-            if isinstance(quest_id, str):
-                quests[quest_id] = quest
-        return quests
+    def get_status_context(self, states: ProjectedStates) -> StatusContext:
+        location = get_state_dict(states, "Location").get("StarSystem")
+        route = get_state_dict(states, "NavInfo").get("NavRoute") or []
+        names = [location, *(item.get("StarSystem") for item in route[:NAV_ROUTE_LIMIT])]
+        systems = {
+            name: self.system_database.get_system_info(name, async_fetch=True)
+            for name in dict.fromkeys(names) if name
+        }
+        quests = self.quest_catalog_manager.active_quests(self.quest_database.get_all())
+        return StatusContext(systems=systems, quests=quests)
 
-    def _find_stage_def(
-        self, quest_def: dict[str, Any], stage_id: str
-    ) -> dict[str, Any] | None:
-        for stage in quest_def.get("stages", []):
-            if isinstance(stage, dict) and stage.get("id") == stage_id:
-                return stage
-        return None
-
+    def generate_status_message(self, states: ProjectedStates) -> str:
+        return self.prompt_generator.generate_status_message(states, context=self.get_status_context(states))
 
     def get_quest_overview(self) -> dict[str, Any]:
         try:
-            quest_states = [
-                state for state in self.quest_database.get_all() if state["active"]
-            ]
-            if not quest_states:
-                return {"quests": []}
-            catalog = self._load_quest_catalog()
-            quests: list[dict[str, Any]] = []
-            for state in quest_states:
-                quest_def = catalog.get(state["quest_id"], {})
-                stage_def = (
-                    self._find_stage_def(quest_def, state["stage_id"])
-                    if quest_def
-                    else None
-                )
-                quests.append(
-                    {
-                        "id": state["quest_id"],
-                        "title": quest_def.get("title", state["quest_id"])
-                        if quest_def
-                        else state["quest_id"],
-                        "description": quest_def.get("description")
-                        if quest_def
-                        else None,
-                        "stage_id": state["stage_id"],
-                        "stage_title": stage_def.get("description")
-                        if stage_def
-                        else state["stage_id"],
-                        "instructions": stage_def.get("instructions")
-                        if stage_def
-                        else None,
-                    }
-                )
+            quests = self.quest_catalog_manager.active_quests(self.quest_database.get_all(), include_unknown=True)
             return {"quests": quests}
         except Exception as e:
             log("error", f"Error fetching quest overview: {e}")
@@ -761,7 +714,7 @@ class Chat:
         register_actions(
             actionManager=self.action_manager,
             eventManager=self.event_manager,
-            promptGenerator=self.prompt_generator,
+            generate_status_message=self.generate_status_message,
             llmModel=self.llmModel,
             visionModel=self.visionModel,
             visionModelName=self.visionModel.model_name if self.visionModel else "",

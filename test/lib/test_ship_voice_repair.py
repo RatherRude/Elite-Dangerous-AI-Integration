@@ -1,5 +1,3 @@
-from unittest.mock import MagicMock, patch
-
 import pytest
 
 from src.lib.CharacterManager import CharacterManager
@@ -52,8 +50,7 @@ def test_full_hull_reset_also_resets_voice(reset_event):
 def test_voice_effects_and_prompt_status_use_voice_health_not_hull_health():
     characters = CharacterManager({"characters": [{}]})
     speaker = characters.primary
-    with patch("src.lib.PromptGenerator.QuestDatabase"):
-        prompt = PromptGenerator("Jameson", "", [], MagicMock())
+    prompt = PromptGenerator("Jameson", "", [])
     loadout = Loadout()
     loadout.state = LoadoutState.model_validate({"HullHealth": 0.75})
     states = {"Loadout": loadout.state, "CurrentStatus": CurrentStatusState()}

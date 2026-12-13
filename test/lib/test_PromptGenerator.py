@@ -10,16 +10,13 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from src.lib.PromptGenerator import PromptGenerator
+from src.lib.PromptGenerator import PromptGenerator, StatusContext
+from src.lib.projections.current_status import CurrentStatusState
 from src.lib.Event import ConversationEvent, PluginEvent
 
 
-def test_history_keeps_assistant_replies_plain_and_renders_plugin_dialogue_once(monkeypatch):
-    generator = PromptGenerator.__new__(PromptGenerator)
-    generator.commander_name = 'Commander'
-    generator.character_prompt = 'Pilot the ship.'
-    generator.registered_prompt_event_handlers = []
-    monkeypatch.setattr(generator, 'generate_status_message', lambda states: 'Status')
+def test_history_keeps_assistant_replies_plain_and_renders_plugin_dialogue_once():
+    generator = PromptGenerator("Commander", "Pilot the ship.", [])
     generator.register_prompt_event_handler(lambda event: event.plugin_event_content['text']
                                             if isinstance(event, PluginEvent) else None)
     events = [
@@ -34,7 +31,7 @@ def test_history_keeps_assistant_replies_plain_and_renders_plugin_dialogue_once(
         ConversationEvent(kind='assistant', plugin_guid='tower', character_name='Tower Seven', content='Good flight.'),
         ConversationEvent(kind='assistant', plugin_guid='tower', content='Channel closed.'),
     ]
-    prompt, _ = generator.generate_prompt(events, {}, events, [])
+    prompt, _ = generator.generate_prompt(events, {"CurrentStatus": CurrentStatusState()}, events, [])
     assert prompt[2:] == [
         {'role': 'user', 'content': 'Report.'},
         {'role': 'assistant', 'content': 'Legacy reply.'},
@@ -98,3 +95,17 @@ def test_format_stations_data_handles_optional_government(
             ]
         }
     }
+
+
+def test_prompt_runs_event_handlers_before_status_handlers():
+    generator = PromptGenerator("Alex", "Fly.", [])
+    event = ConversationEvent(kind="user", content="Hello")
+    calls = []
+    generator.register_prompt_event_handler(lambda event: calls.append(event.content))
+    generator.register_status_generator(lambda states: [("Latest", calls[-1])])
+
+    prompt, _ = generator.generate_prompt(
+        [event], {"CurrentStatus": CurrentStatusState()}, [event], [], context=StatusContext(),
+    )
+
+    assert "# Latest\nHello" in prompt[1]["content"]
