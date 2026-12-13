@@ -307,6 +307,22 @@ def test_push_to_talk(stt, mock_audio_input, mock_openai, monkeypatch):
     assert isinstance(result, STTResult)
     assert result.text == "Test transcription asd"
 
+
+def test_push_to_talk_publishes_once_per_recording_before_releasing_gate(stt, mock_audio_input, monkeypatch):
+    mock_audio_input["stream"].read.side_effect = [b"", b""]
+    monkeypatch.setattr(stt, "_transcribe", lambda audio: "Repeat")
+    states = []
+    stt.set_state_callback(lambda: states.append((stt.recording, stt.resultQueue.qsize())))
+
+    for _ in range(2):
+        stt.listening = True
+        stt._listen_once_thread()
+        assert stt.resultQueue.get_nowait().text == "Repeat"
+        assert stt.resultQueue.empty()
+
+    assert states == [(True, 0), (True, 1), (False, 1)] * 2
+
+
 def test_transcribe(stt, mock_openai, mock_vad):
     """Test VAD filtering of silent audio"""
     import speech_recognition as sr

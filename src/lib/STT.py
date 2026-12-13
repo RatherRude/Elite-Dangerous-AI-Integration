@@ -206,8 +206,6 @@ class STT:
             audio_raw = b''.join(frames)
             audio_data = sr.AudioData(audio_raw, self.rate, self.sample_width)
             text = self._transcribe(audio_data)
-            if text:
-                self.resultQueue.put(STTResult(text, audio_data, timestamp))
         except Exception as error:
             log('error', 'Speech recognition error', error, traceback.format_exc())
             show_chat_message('error', 'Speech recognition error:', error)
