@@ -201,3 +201,22 @@ def test_replay_notifies_registered_waiters_only_after_commit(manager, monkeypat
     assert not notified.is_set()
     manager.register_projection(EventCounter())
     assert notified.is_set()
+
+
+def test_plugin_dialogue_keeps_attribution_and_does_not_answer_commander(manager):
+    manager.add_conversation_event("user", "Question")
+    manager.process()
+    question, = manager.get_short_term_memory()
+    with manager.processing_lock:
+        manager.add_conversation_event(
+            "assistant", "Traffic update", processed_at=question.processed_at,
+            character_name="Tower", plugin_guid="traffic", plugin_character_id="tower",
+            plugin_event_name="Arrival",
+        )
+        manager.process()
+
+    line, original = manager.get_short_term_memory()
+    assert (line.character_name, line.plugin_guid, line.plugin_character_id, line.plugin_event_name) == (
+        "Tower", "traffic", "tower", "Arrival",
+    )
+    assert original.responded_at is None

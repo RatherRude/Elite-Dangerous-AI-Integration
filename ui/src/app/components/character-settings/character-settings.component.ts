@@ -12,6 +12,7 @@ import { combineLatest, Subscription } from "rxjs";
 import {
     Config,
     ConfigService,
+    PluginCharacter,
 } from "../../services/config.service";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { FormsModule } from "@angular/forms";
@@ -42,7 +43,8 @@ import {MatSlideToggle} from "@angular/material/slide-toggle";
 import { MatExpansionModule } from "@angular/material/expansion";
 import { ChatService } from "../../services/chat.service";
 import { SettingsGridComponent } from "../settings-grid/settings-grid.component";
-
+import { CharacterAvatarDirective } from './character-avatar.directive';
+import { PluginCharacterDraft } from './plugin-character-draft';
 import { ModelProviderDefinition, providerVoiceDisplayValue, SettingsGrid, voiceSettingsContext } from "../../services/plugin-settings";
 
 interface PromptSettings {
@@ -108,11 +110,24 @@ interface LowHighPassPresetOption {
         MatSlideToggle,
         MatExpansionModule,
         SettingsGridComponent,
+        CharacterAvatarDirective,
     ],
     templateUrl: "./character-settings.component.html",
     styleUrl: "./character-settings.component.scss",
 })
 export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
+    pluginCharacters: PluginCharacter[] = [];
+    private editor: PluginCharacterDraft | { index: number; original: Character } | null = null;
+
+    get editingPlugin(): PluginCharacterDraft | null {
+        return this.editor instanceof PluginCharacterDraft ? this.editor : null;
+    }
+
+    get editMode(): boolean {
+        return this.editor !== null;
+    }
+    private pluginCharactersSubscription: Subscription;
+
     @ViewChild("characterOverview") private characterOverview?: ElementRef<HTMLElement>;
     @ViewChildren("avatarPreviewSvg") private avatarPreviewSvgElements?: QueryList<ElementRef<HTMLDivElement>>;
     private readonly svgStateClasses = ["listening", "speaking", "thinking", "acting"];
@@ -125,8 +140,6 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     activeCharacter: Character | null = null;
     pluginTTSProviders: ModelProviderDefinition[] = [];
     selectedCharacterIndex: number | null = null;
-    editMode = false;
-    showVoiceSettings = false;
     initializing: boolean = true;
     /** Primary MIME from CharacterService (blob avatars); null when no file or unknown. */
     private avatarMimePrimary: string | null = null;
@@ -138,7 +151,6 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     private readonly avatarPreviewInterval = setInterval(() => this.advanceAvatarPreviewState(), 3000);
     avatarPreviewStateClass: AvatarPreviewStateClass = "listening";
     highlightCharacterOverview = false;
-    private localCharacterCopy: Character | null = null;
     isApplyingChange: boolean = false;
     readonly lowHighPassPresets: LowHighPassPresetOption[] = [
         { id: "off", label: "Off", lowpass: null, highpass: null },
@@ -215,6 +227,14 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         private sanitizer: DomSanitizer,
         private chatService: ChatService,
     ) {
+        this.pluginCharactersSubscription = this.configService.activePluginCharacters$.subscribe(profiles => {
+            this.pluginCharacters = profiles;
+            const current = this.editingPlugin?.profile;
+            if (current && !profiles.some(profile => profile.plugin_guid === current.plugin_guid
+                && profile.plugin_character_id === current.plugin_character_id)) {
+                this.editor = null;
+            }
+        });
         this.configSubscription = this.configService.config$.subscribe(
             (config) => {
                 this.config = config as ConfigWithCharacters;
@@ -257,6 +277,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         if (this.avatarMimeSubscription) {
             this.avatarMimeSubscription.unsubscribe();
         }
+        this.pluginCharactersSubscription.unsubscribe();
         this.pluginProvidersSubscription.unsubscribe();
         if (this.avatarPreviewSvgElementsSubscription) {
             this.avatarPreviewSvgElementsSubscription.unsubscribe();
@@ -286,10 +307,10 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
 
     getVoiceSettingValue(fieldKey: string, defaultValue: any): any {
         const providerRef = this.selectedTtsProviderRef;
-        if (!providerRef || !this.activeCharacter) return defaultValue;
+        if (!providerRef || !this.editedCharacter) return defaultValue;
         const values = voiceSettingsContext(
             this.config?.plugin_settings?.[this.selectedTtsProvider!.plugin_guid],
-            this.activeCharacter.tts_voice_settings?.[providerRef],
+            this.editedCharacter.tts_voice_settings?.[providerRef],
         );
         if (Object.prototype.hasOwnProperty.call(values, fieldKey)) {
             return values[fieldKey];
@@ -310,14 +331,14 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
 
     async setVoiceSettingValue(fieldKey: string, value: any): Promise<void> {
         const providerRef = this.selectedTtsProviderRef;
-        if (!providerRef || !this.activeCharacter) return;
+        if (!providerRef || !this.editedCharacter) return;
 
-        const voiceSettings = { ...(this.activeCharacter.tts_voice_settings ?? {}) };
+        const voiceSettings = { ...(this.editedCharacter.tts_voice_settings ?? {}) };
         voiceSettings[providerRef] = {
             ...(voiceSettings[providerRef] ?? {}),
             [fieldKey]: value,
         };
-        await this.characterService.setCharacterProperty("tts_voice_settings", voiceSettings);
+        await this.setCharacterProperty("tts_voice_settings", voiceSettings);
     }
 
     createVoiceGetValueFn(): (fieldKey: string, defaultValue: any) => any {
@@ -451,6 +472,10 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         propName: T,
         value: Character[T],
     ): Promise<void> {
+        if (this.editingPlugin) {
+            this.editingPlugin.setField(propName, value);
+            return;
+        }
         return this.characterService.setCharacterProperty(propName, value);
     }
 
@@ -458,6 +483,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         propName: T,
         value: Character[T],
     ): Promise<void> {
+        if (this.editingPlugin) return this.setCharacterProperty(propName, value);
         if (!this.activeCharacter) return;
 
         const char = structuredClone(this.activeCharacter);
@@ -500,7 +526,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     getSelectedLowHighPassPreset(): string {
-        const effects = this.activeCharacter?.tts_postprocessing?.effects;
+        const effects = this.editedCharacter?.tts_postprocessing?.effects;
         for (const preset of this.lowHighPassPresets) {
             if (
                 this.effectConfigsMatch(effects?.lowpass, preset.lowpass)
@@ -515,7 +541,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     getSelectedVoiceEffectPreset(effectKey: VoiceEffectPresetKey): string {
-        const actualConfig = this.activeCharacter?.tts_postprocessing?.effects?.[effectKey];
+        const actualConfig = this.editedCharacter?.tts_postprocessing?.effects?.[effectKey];
         const presets = this.getVoiceEffectPresets(effectKey);
         for (const preset of presets) {
             if (this.effectConfigsMatch(actualConfig, this.getNormalizedPresetConfig(effectKey, preset.config))) {
@@ -674,10 +700,10 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     private async updateVoiceEffects(
         mutateEffects: (effects: CharacterTTSEffectsConfig) => void,
     ): Promise<void> {
-        if (!this.activeCharacter) return;
+        if (!this.editedCharacter) return;
 
         const nextPostprocessing: CharacterTTSPostprocessingConfig = structuredClone(
-            this.activeCharacter.tts_postprocessing ?? {},
+            this.editedCharacter.tts_postprocessing ?? {},
         );
         const nextEffects: CharacterTTSEffectsConfig = structuredClone(
             nextPostprocessing.effects ?? {},
@@ -691,7 +717,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
             delete nextPostprocessing.effects;
         }
 
-        if (nextPostprocessing.volume === undefined && !nextPostprocessing.effects) {
+        if (!this.editingPlugin && nextPostprocessing.volume === undefined && !nextPostprocessing.effects) {
             await this.setCharacterProperty("tts_postprocessing", undefined);
             return;
         }
@@ -981,6 +1007,18 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     // Character Management Methods
+    get editedCharacter(): Partial<Character> | null {
+        return this.editingPlugin?.draft ?? this.activeCharacter;
+    }
+
+    setVolume(percent: number | null) {
+        if (percent === null || !Number.isFinite(percent)) return;
+        return this.setCharacterProperty("tts_postprocessing", {
+            ...this.editedCharacter?.tts_postprocessing,
+            volume: Math.min(200, Math.max(0, percent)) / 100,
+        });
+    }
+
     onCharacterSelect(index: number) {
         if (!this.config) return;
 
@@ -1005,73 +1043,26 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         }
     }
 
-    toggleEditMode() {
-        if (!this.config) return;
-        if (this.selectedCharacterIndex === null) return;
-
-        // If not in edit mode, enter edit mode
-        if (!this.editMode) {
-            // Store a copy of the current character state before entering edit mode
-            this.localCharacterCopy = JSON.parse(
-                JSON.stringify(
-                    this.config.characters[this.selectedCharacterIndex],
-                ),
-            );
-            this.showVoiceSettings = false;
-            this.editMode = true;
-        } else {
-            // If already in edit mode, exit with confirmation for unsaved changes
-            this.confirmationDialog.openConfirmationDialog({
-                title: "Unsaved Changes",
-                message:
-                    "You have unsaved changes. Do you want to discard them?",
-                confirmButtonText: "Discard Changes",
-                cancelButtonText: "Keep Editing",
-            }).subscribe((result) => {
-                if (result) {
-                    // User chose to discard changes - cancel edit mode
-                    this.cancelEditMode();
-                }
-                // If false, stay in edit mode
-            });
-        }
+    editCharacter(profile?: PluginCharacter): void {
+        if (this.editMode || !this.config || this.selectedCharacterIndex === null) return;
+        const index = this.selectedCharacterIndex;
+        this.editor = profile
+            ? new PluginCharacterDraft(profile)
+            : { index, original: structuredClone(this.config.characters[index]) };
     }
 
-    // Helper method to save characters
-    public saveCharacters() {
-        if (!this.config || !this.config.characters) return;
-        if (this.selectedCharacterIndex === null) return;
-
-        // actually its all saved already, all we need it to clear the local backup
-
-        this.localCharacterCopy = null;
-        this.showVoiceSettings = false;
-        this.editMode = false;
+    async saveCharacters(): Promise<void> {
+        const editor = this.editor;
+        if (editor instanceof PluginCharacterDraft && !await editor.save(this.configService)) return;
+        if (this.editor === editor) this.editor = null;
     }
 
     cancelEditMode(): void {
-        if (!this.config) return;
-        if (this.selectedCharacterIndex===null) return;
-
-        // If we were editing an existing character, restore it from the local copy
-        if (
-            this.localCharacterCopy
-        ) {
-            // Update the backend with the restored character
-            this.characterService.updateCharacter(
-                this.selectedCharacterIndex,
-                JSON.parse(
-                    JSON.stringify(this.localCharacterCopy),
-                )
-            );
+        // Regular character edits are applied live. Plugin edits stay in the draft until Save.
+        if (this.editor && 'original' in this.editor) {
+            this.characterService.updateCharacter(this.editor.index, this.editor.original);
         }
-
-        // Clear the local copy
-        this.localCharacterCopy = null;
-
-        // Always exit edit mode
-        this.showVoiceSettings = false;
-        this.editMode = false;
+        this.editor = null;
     }
 
     // Update addNewCharacter method to properly initialize with the default preset
@@ -1232,14 +1223,15 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     openAvatarCatalog() {
+        const editor = this.editingPlugin;
         const dialogRef = this.dialog.open(AvatarCatalogDialogComponent, {
             width: '53.125rem',
             maxWidth: 'calc(100vw - 2rem)',
-            data: { currentAvatarPath: this.activeCharacter?.avatar }
+            data: { currentAvatarPath: this.editedCharacter?.avatar, defaultAvatarPath: editor?.profile.default_avatar }
         });
 
         dialogRef.afterClosed().subscribe((result: AvatarCatalogResult) => {
-            if (result !== undefined && this.activeCharacter) {
+            if (result && this.activeCharacter && editor === this.editingPlugin) {
                 this.setCharacterProperty('avatar', result.avatarPath);
                 // The character service will automatically reload the avatar
             }

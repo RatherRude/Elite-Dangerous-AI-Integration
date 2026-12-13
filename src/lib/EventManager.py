@@ -214,9 +214,15 @@ class EventManager:
         event = StatusEvent(status=status)
         self.incoming.put(event)
 
-    def add_conversation_event(self, role: Literal['user', 'assistant'], content: str, processed_at: float = 0.0, reasons: list[str] | None = None):
-        event = ConversationEvent(kind=role, content=content, reasons=reasons)
-        if role == 'assistant':
+    def add_conversation_event(self, role: Literal['user', 'assistant'], content: str, processed_at: float = 0.0,
+                               reasons: list[str] | None = None, *, character_name: str | None = None,
+                               character_color: str | None = None, avatar_url: str | None = None,
+                               plugin_guid: str | None = None, plugin_character_id: str | None = None,
+                               plugin_event_name: str | None = None):
+        event = ConversationEvent(kind=role, content=content, reasons=reasons, character_name=character_name,
+                                  character_color=character_color, avatar_url=avatar_url, plugin_guid=plugin_guid,
+                                  plugin_character_id=plugin_character_id, plugin_event_name=plugin_event_name)
+        if role == 'assistant' and plugin_guid is None:
             self.short_term_memory.replied_before(processed_at)
         self.incoming.put(event)
 
@@ -235,9 +241,10 @@ class EventManager:
         self.incoming.put(event)
         # log('debug', event)
 
-    def add_assistant_acting(self, processed_at: float):
+    def add_assistant_acting(self, processed_at: float | None = None):
         event = ConversationEvent(kind='assistant_acting', content='')
-        self.short_term_memory.replied_before(processed_at)
+        if processed_at is not None:
+            self.short_term_memory.replied_before(processed_at)
         self.incoming.put(event)
 
     def add_play_sound(
@@ -303,7 +310,10 @@ class EventManager:
         if not isinstance(source, GameEvent) or not source.historic:
             self.pending.append(event)
 
-    def add_tool_call(self, request: list[dict[str, Any]], results: list[dict[str, Any]], text: list[str] | None = None):
+    def add_tool_call(self, request: list[dict[str, Any]], results: list[dict[str, Any]], text: list[str] | None = None,
+                      *, processed_at: float | None = None):
+        if processed_at is not None:
+            self.short_term_memory.replied_before(processed_at)
         event = ToolEvent(request=request, results=results, text=text)
         self.incoming.put(event)
 
@@ -411,6 +421,11 @@ class EventManager:
         for projection in self.projections:
             projected_states[projection.__class__.__name__] = projection.state
         return self.processed, projected_states
+
+    @property
+    def processing_lock(self):
+        """Serialize turn publication with event processing and its database writes."""
+        return self._processing_lock
 
     def update_projections(self, event: Event, save_later: bool = False) -> list[ProjectedEvent]:
         projected_events: list[ProjectedEvent] = []
