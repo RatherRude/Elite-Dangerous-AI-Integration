@@ -3,7 +3,8 @@ import os
 from typing import Any, Callable, TypeVar
 
 from .Models import LLMModel, LLMResponse, STTModel, TTSModel, EmbeddingModel
-from .Logger import log
+from .Logger import ModelUsageStats, log
+from .Reply import ContextLLMModel, ReplyContext, ReplyTool, ToolCall
 from .EDKeys import EDKeys
 from .EventManager import EventManager, Projection as _Projection
 from .ActionManager import ActionManager

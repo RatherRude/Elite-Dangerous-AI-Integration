@@ -284,6 +284,55 @@ Provider references use `plugin:<plugin-guid>:<provider-id>`. `create_model` rec
 
 TTS providers may optionally add `voice_settings_config`, using the same `SettingsGrid` format as provider settings. These values are stored per character and provider rather than in the plugin's global settings. Use `voice` as the primary field key when the provider has one; its label and field type may represent a named voice, a description, or a reference-audio path. Providers without a voice concept may omit that field, while an explicit empty list declares that the provider has no character-level voice controls. Omitting `voice_settings_config` entirely retains the legacy `synthesize(text, voice)` behavior.
 
+### Building conversation prompts in a provider
+
+Return a `ContextLLMModel` from `create_model` to build your own conversation prompt.
+The host calls `generate_reply(context)` synchronously on the reply worker. Keep implementing
+`generate(messages, tools, tool_choice)` for auxiliary tasks such as summarizing memories.
+Existing `LLMModel` providers keep receiving the built-in prompt.
+
+This example wraps an existing model for auxiliary tasks. It replies through the primary
+character and uses only the latest user message as a demonstration.
+
+```python
+from lib.PluginHelper import ContextLLMModel, LLMResponse, ReplyContext
+
+
+class ExampleModel(ContextLLMModel):
+    def __init__(self, backend):
+        super().__init__(backend.model_name)
+        self.backend = backend
+
+    def generate(self, messages, tools=None, tool_choice=None):
+        return self.backend.generate(messages, tools, tool_choice)
+
+    def generate_reply(self, context: ReplyContext):
+        name, instructions = context.characters[0]
+        question = next((e.content for e in reversed(context.pending_events) if e.kind == "user"), None)
+        if question:
+            text, _, usage = self.generate([
+                {"role": "system", "content": instructions.format(commander_name=context.commander_name)},
+                {"role": "user", "content": question},
+            ])
+            yield usage
+            if text:
+                yield LLMResponse(text=text, character_name=name)
+```
+
+The provider receives a copy of the turn. `characters` contains active (name, prompt) pairs,
+primary first. `events` contains chronological domain events, including raw plugin events
+and past tool results. Skip plugin events with `has_conversation_line` when rendering
+dialogue that already appears in history. `pending_events` identifies unanswered events.
+The other inputs are `memories`, `projected_states`, `status.systems`, `status.quests`,
+`plugin_status` and `tools`. Each tool has a name, description and parameters schema.
+
+Yield complete `LLMResponse` lines, `ToolCall(id=..., name=..., arguments=...)` with a
+dictionary of arguments, and one `ModelUsageStats` per model request in any order.
+Import these types from `lib.PluginHelper`. The host checks that each tool is still
+enabled before execution. Results arrive in subsequent history. The iterator ends the
+turn when exhausted and can be closed on interruption. Context providers bypass the
+built-in prompt's action cache.
+
 ### Voice settings namespace and conditions
 
 Voice inputs and conditions read a merged settings namespace: the owning plugin's

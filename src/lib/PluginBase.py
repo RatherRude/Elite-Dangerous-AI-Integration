@@ -143,7 +143,9 @@ class PluginBase(ABC):
             
         Returns:
             An instance of LLMModel, STTModel, TTSModel, or EmbeddingModel. VLM
-            providers use the LLMModel interface.
+            providers use the LLMModel interface. Subclass ContextLLMModel to
+            build conversation prompts in generate_reply(context). The existing
+            generate(messages, tools, tool_choice) handles auxiliary requests.
             
         Raises:
             ValueError: If provider_id is not recognized

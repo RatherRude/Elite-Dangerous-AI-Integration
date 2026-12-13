@@ -1,4 +1,3 @@
-from dataclasses import dataclass, field
 from datetime import timedelta, datetime, timezone
 from functools import lru_cache
 from typing import Any, cast, Dict, Union, List, Optional
@@ -15,6 +14,7 @@ from .Projections import get_state_dict, ProjectedStates
 from .projections.loadout import VOICE_DAMAGE_THRESHOLD
 from .CharacterManager import CharacterManager
 from .PluginHooks import PluginHooks
+from .Reply import StatusContext
 
 from .EventModels import (
     ApproachBodyEvent, ApproachSettlementEvent, BookTaxiEvent, BountyEvent, BuyExplorationDataEvent, CommanderEvent, CommitCrimeEvent,
@@ -58,12 +58,6 @@ LocationEvent = dict
 NavRouteEvent = dict
 
 NAV_ROUTE_LIMIT = 20
-
-
-@dataclass
-class StatusContext:
-    systems: dict[str, dict[str, Any]] = field(default_factory=dict)
-    quests: list[dict[str, Any]] = field(default_factory=list)
 
 
 class PromptGenerator:
