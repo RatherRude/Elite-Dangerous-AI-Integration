@@ -259,28 +259,46 @@ def test_cache_work_does_not_block_chat_loop_and_failed_lookups_can_retry(system
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("inside_loop", [False, True])
-def test_blocking_read_populates_cache_on_calling_thread(systems, monkeypatch, inside_loop):
+def test_getters_return_cache_while_one_background_refresh_is_pending(systems, monkeypatch):
     db, owner = systems
 
-    async def request(self, method, url, **kwargs):
-        if method == "POST":
-            return {"results": []}
-        if url.endswith("/stations"):
-            return {"stations": [{"name": "Galileo", "haveMarket": True}]}
-        if url.endswith("/bodies"):
-            return {"bodies": [{"name": "Earth", "bodyId": 3}]}
-        return {"name": "Sol", "id64": 42}
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started, release, ready = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        requests = []
 
-    monkeypatch.setattr(SystemClient, "_request", request)
-    owner.submit(db._init_system_record, "Sol").result()
+        def submit(fn):
+            return loop.run_in_executor(owner, fn)
 
-    def check():
-        assert db.get_stations("Sol")[0]["services"] == ["market"]
-        assert db.get_bodies("Sol")[0]["name"] == "Earth"
-        assert db.get_cached_system_info("Sol")["id64"] == 42
+        async def request(self, method, url, **kwargs):
+            requests.append(url)
+            started.set()
+            await release.wait()
+            if method == "POST":
+                return {"results": []}
+            if url.endswith("/stations"):
+                return {"stations": [{"name": "Galileo", "haveMarket": True}]}
+            if url.endswith("/bodies"):
+                return {"bodies": [{"name": "Earth", "bodyId": 3}]}
+            return {"name": "Sol", "id64": 42}
 
-    async def nested():
-        check()
+        def bodies_ready(name):
+            assert db.get_cached_system_info(name)["bodies"][0]["name"] == "Earth"
+            loop.call_soon_threadsafe(ready.set)
 
-    owner.submit(lambda: asyncio.run(nested()) if inside_loop else check()).result(timeout=5)
+        monkeypatch.setattr(SystemClient, "_request", request)
+        await submit(lambda: db._merge_metadata("Sol", {"name": "Sol"}))
+        async with db.lookups.session(submit, bodies_ready):
+            assert await submit(lambda: db.get_stations("Sol")) == []
+            await started.wait()
+            assert await submit(lambda: db.get_system_info("Sol", async_fetch=False)) == {"name": "Sol"}
+            assert await submit(lambda: db.get_bodies("Sol")) == []
+            release.set()
+            await ready.wait()
+            while db.lookups._fetching:
+                await asyncio.sleep(0)
+            assert (await submit(lambda: db.get_stations("Sol")))[0]["services"] == ["market"]
+            assert (await submit(lambda: db.get_bodies("Sol")))[0]["name"] == "Earth"
+            assert len(requests) == 5
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))

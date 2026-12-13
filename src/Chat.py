@@ -64,10 +64,12 @@ from lib.ElectronPresenter import ElectronPresenter
 from lib.Event import (
     Event,
     GameEvent,
+    ProjectedEvent,
     QuestEvent,
 )
 from lib.Logger import show_chat_message, configure_stdio, bind_usage_recorder, use_usage_recorder
 from lib.Projections import ProjectedStates, get_state_dict, registerProjections
+from lib.projections.nav_info import NavInfo
 from lib.PluginHooks import PluginHooks
 from lib.PromptGenerator import NAV_ROUTE_LIMIT, PromptGenerator, StatusContext
 from lib.Runtime import SessionSignal
@@ -320,6 +322,8 @@ class Chat:
         )
 
         log("debug", "Initializing SystemDatabase...")
+        self._landmark_jump: GameEvent | None = None
+        self._reported_landmarks: set[object] = set()
         self.system_lookups = SystemLookups()
         self.system_database = SystemDatabase(
             connection_provider=storage.provider, run_database_operation=storage.call, lookups=self.system_lookups,
@@ -399,7 +403,35 @@ class Chat:
         emit_message("system", system=get_system_info())
         self.presenter.snapshot(projected_states)
 
+    def _on_bodies_ready(self, name: str):
+        # The lookup and event callbacks run on the same serialized Chat worker.
+        jump = self._landmark_jump
+        if jump is None or jump.content.get("StarSystem") != name:
+            return
+        self._landmark_jump = None
+        bodies = self.system_database.get_cached_system_info(name).get("bodies")
+        if isinstance(bodies, list):
+            for event in NavInfo.landmark_events(name, jump.content.get("SystemAddress"), bodies):
+                if event.content["BodyName"] not in self._reported_landmarks:
+                    self.event_manager.incoming.put(event)
+
     def on_event(self, event: Event, projected_states: dict[str, Any]):
+        if isinstance(event, GameEvent):
+            kind = event.content.get("event")
+            if kind in ("FSDJump", "Location", "CarrierJump", "Shutdown"):
+                self._landmark_jump = event if kind == "FSDJump" else None
+                self._reported_landmarks.clear()
+            if kind in ("FSDTarget", "FSDJump", "Location", "CarrierLocation"):
+                name = event.content.get("Name" if kind == "FSDTarget" else "StarSystem")
+                if isinstance(name, str) and name and name != "Unknown":
+                    self.system_database.get_system_info(name)
+            if kind == "NavRoute" and event.content.get("Route"):
+                route = get_state_dict(projected_states, "NavInfo").get("NavRoute") or []
+                if route:
+                    self.system_database.fetch_multiple_systems_nonblocking([item["StarSystem"] for item in route])
+        if isinstance(event, ProjectedEvent) and event.content.get("event") == "HighValueLandmarksBody":
+            self._reported_landmarks.add(event.content["BodyName"])
+
         if event.kind == "user" and not self.listening:
             self.assistant.interrupt_response()
 
@@ -407,24 +439,6 @@ class Chat:
             action_name = event.audio_action
             if action_name is not None:
                 self._schedule_quest_audio_event(action_name, cast(dict[str, Any], event.content))
-
-        if isinstance(event, GameEvent) and event.content.get("event") == "FSDTarget":
-            if "Name" in event.content:
-                system_name = event.content.get("Name", "Unknown")
-                if system_name != "Unknown" and not self.system_database.has_system(
-                    system_name
-                ):
-                    self.system_database.fetch_system_data_nonblocking(system_name)
-
-        if isinstance(event, GameEvent) and event.content.get("event") in [
-            "Location",
-            "CarrierLocation",
-        ]:
-            system_name = event.content.get("StarSystem", "Unknown")
-            if system_name != "Unknown" and not self.system_database.has_system(
-                system_name
-            ):
-                self.system_database.fetch_system_data_nonblocking(system_name)
 
         if (
             isinstance(event, GameEvent)
@@ -606,7 +620,7 @@ class Chat:
         route = get_state_dict(states, "NavInfo").get("NavRoute") or []
         names = [location, *(item.get("StarSystem") for item in route[:NAV_ROUTE_LIMIT])]
         systems = {
-            name: self.system_database.get_system_info(name, async_fetch=True)
+            name: self.system_database.get_system_info(name)
             for name in dict.fromkeys(names) if name
         }
         quests = self.quest_catalog_manager.active_quests(self.quest_database.get_all())
@@ -646,7 +660,7 @@ class Chat:
 
             self._plugins_started = False
             try:
-                async with self.system_lookups.session(submit):
+                async with self.system_lookups.session(submit, self._on_bodies_ready):
                     await submit(self._start_session)
                     if not self._stopping.is_set():
                         await self._consume(submit)

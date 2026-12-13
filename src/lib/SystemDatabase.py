@@ -149,36 +149,25 @@ class SystemDatabase:
 
     def get_cached_system_info(self, system_name: str) -> Dict[str, Any]:
         """Read the local cache without starting a remote fetch."""
-        record = self._get_system_record(system_name)
-        system_info = record.get("system_info") if record else None
-        return system_info if isinstance(system_info, dict) else {}
+        return self._read_info(system_name, refresh=False)
 
-    def get_system_info(self, system_name: str, async_fetch: bool = False) -> Dict[str, Any]:
-        """Get system information (including EDSM data if available)"""
+    def get_system_info(self, system_name: str, async_fetch: bool = True) -> Dict[str, Any]:
+        """Return the cache immediately. The legacy async_fetch flag is accepted for compatibility."""
+        return self._read_info(system_name, refresh=True)
+
+    def _read_info(self, system_name: str, *, refresh: bool) -> dict[str, Any]:
         try:
-            system_data = self._get_system_record(system_name)
-
-            if async_fetch:
-                # A partially populated record can come from the journal before the first remote lookup.
-                record = system_data or {}
-                if self._needs_refresh(record):
-                    self.fetch_system_data_nonblocking(system_name)
-                info = record.get("system_info")
-                return info if isinstance(info, dict) else {}
-
-            if not system_data:
-                return self._init_system_record(system_name)
-
-            info = system_data.get("system_info")
-            if isinstance(info, dict) and info:
-                return info
-            if self._needs_refresh(system_data):
-                self.lookups.fetch_blocking(self, system_name)
-                return self.get_cached_system_info(system_name)
+            record = self._get_system_record(system_name) or {}
+        except Exception as error:
+            log("error", f"Error reading system info for {system_name}", error)
             return {}
-        except Exception as e:
-            log('error', f"Error getting system info for {system_name}: {e}")
-            return {}
+        if refresh and (not record.get("fetch_attempted") or time.time() - record.get("last_updated", 0) > 604800):
+            try:
+                self.fetch_system_data_nonblocking(system_name)
+            except Exception as error:
+                log("error", f"Error scheduling system lookup for {system_name}", error)
+        info = record.get("system_info")
+        return info if isinstance(info, dict) else {}
 
     def get_system_by_address(self, star_address: int) -> Optional[Dict[str, Any]]:
         """Get system record by star address (id64)."""
@@ -203,25 +192,8 @@ class SystemDatabase:
         return self._get_entries(system_name, "bodies")
 
     def _get_entries(self, name: str, field: str) -> list[dict[str, Any]]:
-        try:
-            record = self._get_system_record(name)
-            if not record:
-                return []
-            info = record.get("system_info") or {}
-            entries = info.get(field) if isinstance(info, dict) else None
-            if isinstance(entries, list) and entries:
-                return entries
-            if self._needs_refresh(record):
-                self.lookups.fetch_blocking(self, name)
-                entries = self.get_cached_system_info(name).get(field)
-                return entries if isinstance(entries, list) else []
-        except Exception as error:
-            log("error", f"Error getting {field} for {name}: {error}")
-        return []
-
-    @staticmethod
-    def _needs_refresh(record: dict) -> bool:
-        return not record.get("fetch_attempted") or time.time() - record.get("last_updated", 0) > 604800
+        entries = self.get_system_info(name).get(field)
+        return entries if isinstance(entries, list) else []
 
     # Event-driven updates (game-reported data) ---------------------------------
     def record_discovery_scan(self, event: Dict[str, Any]) -> None:

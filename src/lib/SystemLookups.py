@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable
@@ -26,7 +25,7 @@ class SystemLookups:
         self._dispatch: Callable | None = self._standalone
 
     @asynccontextmanager
-    async def session(self, submit):
+    async def session(self, submit, on_bodies_ready=None):
         """Share connections during Chat and finish cancellation before closing them."""
         loop = asyncio.get_running_loop()
         tasks = set()
@@ -34,7 +33,7 @@ class SystemLookups:
         def start(fetch):
             if self._dispatch is None:
                 return
-            task = asyncio.create_task(fetch(http, submit))
+            task = asyncio.create_task(fetch(http, submit, on_bodies_ready))
             tasks.add(task)
             task.add_done_callback(tasks.discard)
 
@@ -57,8 +56,8 @@ class SystemLookups:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
     def schedule(self, cache: SystemDatabase, names: list[str], chunk_size: int | None = None):
-        async def fetch(http, submit=None):
-            client = SystemClient(cache, http, submit)
+        async def fetch(http, submit=None, on_bodies_ready=None):
+            client = SystemClient(cache, http, submit, on_bodies_ready)
             try:
                 if chunk_size is None:
                     await client.single(fresh[0])
@@ -89,39 +88,15 @@ class SystemLookups:
 
         threading.Thread(target=lambda: asyncio.run(run()), daemon=True).start()
 
-    @staticmethod
-    def fetch_blocking(cache: SystemDatabase, name: str):
-        """Legacy synchronous reads must not wait on Chat's own worker."""
-        async def run(submit=None):
-            async with aiohttp.ClientSession() as http:
-                await SystemClient(cache, http, submit, blocking=True).single(name)
-
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(run())
-
-        # A caller already running an event loop cannot nest asyncio.run.
-        # Apply writes back on the caller's SQLite-owning thread.
-        writes = []
-
-        async def defer(write):
-            writes.append(write)
-
-        with ThreadPoolExecutor(max_workers=1) as worker:
-            worker.submit(asyncio.run, run(defer)).result()
-        for write in writes:
-            write()
-
 
 class SystemClient:
-    """One HTTP implementation for blocking, standalone and Chat lookups."""
+    """EDSM and Spansh requests for single systems and routes."""
 
-    def __init__(self, cache: SystemDatabase, http: aiohttp.ClientSession, submit=None, *, blocking=False):
+    def __init__(self, cache: SystemDatabase, http: aiohttp.ClientSession, submit=None, on_bodies_ready=None):
         self.cache = cache
         self.http = http
         self.submit = submit
-        self.blocking = blocking
+        self.on_bodies_ready = on_bodies_ready
 
     async def _write(self, operation, *args):
         if self.submit is None:
@@ -130,8 +105,6 @@ class SystemClient:
             await self.submit(partial(operation, *args))
 
     async def _request(self, method, url, **kwargs):
-        if self.blocking:
-            kwargs["timeout"] = 1 if method == "GET" else 5
         async with self.http.request(method, url, headers={"User-Agent": "COVAS:NEXT"}, **kwargs) as response:
             response.raise_for_status()
             return await response.json()
@@ -203,6 +176,11 @@ class SystemClient:
     async def _bodies(self, name):
         await self._details(name, "bodies", self.cache._merge_bodies,
                             self._build_spansh_bodies_request, self.cache._merge_spansh_bodies)
+        if self.on_bodies_ready:
+            try:
+                await self._write(self.on_bodies_ready, name)
+            except Exception as error:
+                log("error", f"Error notifying body update for {name}", error)
 
     async def _details(self, name, kind, merge, build_request, merge_spansh):
         try:

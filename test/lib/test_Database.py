@@ -532,8 +532,27 @@ def test_async_system_lookup_returns_partial_cache_without_waiting(connection_pr
     database = SystemDatabase(connection_provider=connection_provider)
     scheduled = []
     monkeypatch.setattr(database, "fetch_system_data_nonblocking", scheduled.append)
-    monkeypatch.setattr(database.lookups, "fetch_blocking", lambda *args: pytest.fail("blocking fetch"))
     assert database.get_system_info("Sol", async_fetch=True) == {}
     database._with_system_info("Sirius", 42, lambda info: info.update(name="Sirius"))
     assert database.get_system_info("Sirius", async_fetch=True) == {"name": "Sirius"}
     assert scheduled == ["Sol", "Sirius"]
+
+
+def test_stale_system_reads_keep_cached_data_when_refresh_cannot_start(connection_provider, monkeypatch):
+    database = SystemDatabase(connection_provider=connection_provider)
+    database._upsert_system_fields("Sol", {
+        "fetch_attempted": 1, "last_updated": 1,
+        "system_info": {"bodies": [{"name": "Earth"}], "stations": [{"name": "Galileo"}]},
+    })
+    attempts = []
+
+    def offline(name):
+        attempts.append(name)
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(database, "fetch_system_data_nonblocking", offline)
+    assert database.get_cached_system_info("Sol")["bodies"] == [{"name": "Earth"}]
+    assert not attempts
+    assert database.get_bodies("Sol") == [{"name": "Earth"}]
+    assert database.get_stations("Sol") == [{"name": "Galileo"}]
+    assert attempts == ["Sol", "Sol"]

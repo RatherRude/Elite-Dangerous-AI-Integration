@@ -315,7 +315,7 @@ def test_status_reads_cached_systems_once_and_leaves_location_intact(chat):
         },
         "Sirius": {"information": {"government": "Corporate"}},
     }
-    cached.side_effect = lambda name, async_fetch: records.get(name)
+    cached.side_effect = records.get
     states = {
         "CurrentStatus": CurrentStatusState(),
         "Location": {"StarSystem": "Sol", "Station": "Galileo", "Powers": ["Hudson"]},
@@ -325,7 +325,7 @@ def test_status_reads_cached_systems_once_and_leaves_location_intact(chat):
     status = ChatModule.Chat.generate_status_message(chat, states)
 
     assert chat.system_database.method_calls == [
-        call.get_system_info("Sol", async_fetch=True), call.get_system_info("Sirius", async_fetch=True),
+        call.get_system_info("Sol"), call.get_system_info("Sirius"),
     ]
     assert "Government: Corporate" in status
     assert "Earth" in status and "Galileo" in status.split("# Stations in local system")[1]
@@ -479,3 +479,45 @@ def test_async_cancellation_stops_checkpoint_retries_and_detaches_workers(chat):
     chat.stt.quit.assert_called_once()
     chat.tts.quit.assert_called_once()
     chat.assistant.reply.assert_not_called()
+
+
+def test_landmarks_use_cache_during_replay_and_report_only_new_bodies_after_jump(chat):
+    chat._reported_landmarks = set()
+    db = chat.system_database
+    nav = ChatModule.NavInfo(db)
+    jump = ChatModule.GameEvent(content={"event": "FSDJump", "StarSystem": "Sol", "SystemAddress": 42}, historic=False)
+    bodies = [{"name": "Earth", "landmarks": [{"value": 10_000_000}, {"value": 50}]}]
+    db.get_cached_system_info.return_value = {"bodies": bodies}
+    cached = nav.process(jump)
+    assert len(cached) == 1
+    assert cached[0].content["TotalValue"] == 10_000_050
+    db.get_system_info.assert_not_called()
+
+    ChatModule.Chat.on_event(chat, jump, {})
+    db.get_system_info.assert_called_once_with("Sol")
+    ChatModule.Chat.on_event(chat, cached[0], {})
+    bodies.append({"name": "Mars", "landmarks": [{"value": 11_000_000}]})
+    ChatModule.Chat._on_bodies_ready(chat, "Sol")
+    ChatModule.Chat._on_bodies_ready(chat, "Sol")
+    assert [event.content for event in chat.event_manager.incoming.drain()] == [{
+        "event": "HighValueLandmarksBody", "StarSystem": "Sol", "SystemAddress": 42,
+        "BodyName": "Mars", "Value": 11_000_000, "TotalValue": 11_000_000,
+    }]
+
+    ChatModule.Chat.on_event(chat, jump, {})
+    other = ChatModule.GameEvent(content={"event": "FSDJump", "StarSystem": "Sirius"}, historic=False)
+    ChatModule.Chat.on_event(chat, other, {})
+    ChatModule.Chat._on_bodies_ready(chat, "Sol")
+    assert chat.event_manager.incoming.empty()
+
+
+def test_route_prefetch_only_runs_for_live_events(chat):
+    db = chat.system_database
+    nav = ChatModule.NavInfo(db)
+    event = ChatModule.GameEvent(content={
+        "event": "NavRoute", "Route": [{"StarSystem": "Sol"}, {"StarSystem": "Lave"}],
+    }, historic=False)
+    nav.process(event)
+    db.fetch_multiple_systems_nonblocking.assert_not_called()
+    ChatModule.Chat.on_event(chat, event, {"NavInfo": nav.state})
+    db.fetch_multiple_systems_nonblocking.assert_called_once_with(["Lave"])
