@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager, nullcontext
+from functools import partial
 import json
 import time
 import urllib.parse
@@ -37,7 +39,11 @@ class SystemDatabase:
         self.table_name = "systems_v2"
         self._run_local(self._initialize_store)
 
-        # Add a lock for concurrent fetches
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._session: aiohttp.ClientSession | None = None
+        self._submit: Callable[[Callable[[], None]], asyncio.Future[None]] | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._closed = False
         self._fetching: set[str] = set()
         self._merge_lock = threading.Lock()
         self._fetch_locks_lock = threading.Lock()
@@ -862,7 +868,7 @@ class SystemDatabase:
         """Fetch system, station, and body data from EDSM API asynchronously"""
         # Mark that we've attempted to fetch data
         try:
-            self._upsert_system_fields(system_name, {
+            await self._cache_write(self._upsert_system_fields, system_name, {
                 'fetch_attempted': 1,
                 'last_updated': time.time()
             })
@@ -872,15 +878,11 @@ class SystemDatabase:
 
         # Start API calls concurrently
         try:
-            async with aiohttp.ClientSession() as session:
-                # Create tasks for API calls
-                system_task = self._fetch_system_info_async(session, system_name)
-                stations_task = self._fetch_stations_async(session, system_name)
-                bodies_task = self._fetch_bodies_async(session, system_name)
-
-                # Wait for all tasks to complete
-                await asyncio.gather(system_task, stations_task, bodies_task)
-
+            async with self._http_session() as session:
+                async with asyncio.TaskGroup() as group:
+                    group.create_task(self._fetch_system_info_async(session, system_name))
+                    group.create_task(self._fetch_stations_async(session, system_name))
+                    group.create_task(self._fetch_bodies_async(session, system_name))
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error in async fetch for {system_name}: {error_msg}", traceback.format_exc())
@@ -903,13 +905,13 @@ class SystemDatabase:
                 system_info = await response.json()
 
                 if system_info:
-                    self._merge_metadata(system_name, system_info)
+                    await self._cache_write(self._merge_metadata, system_name, system_info)
 
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error fetching system info async for {system_name}: {error_msg}", traceback.format_exc())
 
-            self._record_lookup_failure(system_name, lambda info: info.update(error=error_msg))
+            await self._cache_write(self._record_lookup_failure, system_name, lambda info: info.update(error=error_msg))
 
     async def _fetch_stations_async(self, session: aiohttp.ClientSession, system_name: str) -> None:
         """Fetch station info from EDSM API asynchronously"""
@@ -958,13 +960,16 @@ class SystemDatabase:
                     if station.get("type") != "Fleet Carrier"
                 ]
 
-                self._merge_system_info(system_name, star_address, lambda info: self._merge_stations(info, stations))
+                await self._cache_write(
+                    self._merge_system_info, system_name, star_address,
+                    lambda info: self._merge_stations(info, stations),
+                )
 
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error fetching station info async for {system_name}: {error_msg}", traceback.format_exc())
 
-            self._record_lookup_failure(system_name, lambda info: info.setdefault("stations", []))
+            await self._cache_write(self._record_lookup_failure, system_name, lambda info: info.setdefault("stations", []))
 
         try:
             await self._update_stations_from_spansh_async(session, system_name)
@@ -989,13 +994,16 @@ class SystemDatabase:
                 star_address = data.get("id64")
                 bodies = data.get("bodies", [])
 
-                self._merge_system_info(system_name, star_address, lambda info: self._merge_bodies(info, bodies))
+                await self._cache_write(
+                    self._merge_system_info, system_name, star_address,
+                    lambda info: self._merge_bodies(info, bodies),
+                )
 
         except Exception as e:
             error_msg = str(e)
             log('error', f"Error fetching bodies async for {system_name}: {error_msg}", traceback.format_exc())
 
-            self._record_lookup_failure(system_name, lambda info: info.setdefault("bodies", []))
+            await self._cache_write(self._record_lookup_failure, system_name, lambda info: info.setdefault("bodies", []))
 
         try:
             await self._update_bodies_from_spansh_async(session, system_name)
@@ -1194,7 +1202,7 @@ class SystemDatabase:
             response.raise_for_status()
             data = await response.json()
             spansh_stations = data.get("results", [])
-            self._merge_spansh_stations(system_name, spansh_stations)
+            await self._cache_write(self._merge_spansh_stations, system_name, spansh_stations)
 
     @staticmethod
     def _normalize_body_id(body_id: Any) -> Any:
@@ -1367,7 +1375,7 @@ class SystemDatabase:
             response.raise_for_status()
             data = await response.json()
             spansh_bodies = data.get("results", [])
-            self._merge_spansh_bodies(system_name, spansh_bodies)
+            await self._cache_write(self._merge_spansh_bodies, system_name, spansh_bodies)
 
     async def _fetch_multiple_systems_async(self, system_names: List[str], chunk_size: int = 50) -> None:
         """
@@ -1388,7 +1396,7 @@ class SystemDatabase:
         current_time = time.time()
         for system_name in system_names:
             try:
-                self._upsert_system_fields(system_name, {
+                await self._cache_write(self._upsert_system_fields, system_name, {
                     'fetch_attempted': 1,
                     'last_updated': current_time
                 })
@@ -1396,14 +1404,10 @@ class SystemDatabase:
                 log('error', f"Error initializing record for {system_name}: {e}")
 
         # Process chunks concurrently
-        async with aiohttp.ClientSession() as session:
-            tasks = []
-            for chunk_index, chunk in enumerate(system_chunks):
-                task = self._process_systems_chunk_async(session, chunk_index, chunk)
-                tasks.append(task)
-
-            # Wait for all chunks to be processed
-            await asyncio.gather(*tasks)
+        async with self._http_session() as session:
+            async with asyncio.TaskGroup() as group:
+                for index, chunk in enumerate(system_chunks):
+                    group.create_task(self._process_systems_chunk_async(session, index, chunk))
 
     async def _process_systems_chunk_async(self, session: aiohttp.ClientSession, chunk_index: int,
                                            chunk: List[str]) -> None:
@@ -1423,26 +1427,18 @@ class SystemDatabase:
                 response.raise_for_status()
                 systems_data = await response.json()
 
-                # Process the response and update our state
-                station_tasks = []
-                bodies_tasks = []
+            async with asyncio.TaskGroup() as group:
                 for system_data in systems_data:
-                    system_name = system_data.get('name')
-                    if system_name:
-                        try:
-                            self._merge_metadata(system_name, system_data)
-
-                            # Queue station and bodies fetches for processing concurrently
-                            station_tasks.append(self._fetch_stations_async(session, system_name))
-                            bodies_tasks.append(self._fetch_bodies_async(session, system_name))
-                        except Exception as e:
-                            log('error', f"Error saving bulk system data for {system_name}: {e}",
-                                traceback.format_exc())
-
-                # Wait for all station and bodies fetches to complete
-                tasks = station_tasks + bodies_tasks
-                if tasks:
-                    await asyncio.gather(*tasks)
+                    system_name = system_data.get("name")
+                    if not system_name:
+                        continue
+                    try:
+                        await self._cache_write(self._merge_metadata, system_name, system_data)
+                    except Exception as e:
+                        log("error", f"Error saving bulk system data for {system_name}: {e}", traceback.format_exc())
+                        continue
+                    group.create_task(self._fetch_stations_async(session, system_name))
+                    group.create_task(self._fetch_bodies_async(session, system_name))
 
         except Exception as e:
             error_msg = str(e)
@@ -1450,10 +1446,51 @@ class SystemDatabase:
 
             # Mark systems with error
             for system_name in chunk:
-                self._record_lookup_failure(system_name, lambda info: info.update(error=error_msg))
+                await self._cache_write(self._record_lookup_failure, system_name, lambda info: info.update(error=error_msg))
+
+    @asynccontextmanager
+    async def background_lookups(self, submit: Callable[[Callable[[], None]], asyncio.Future[None]]):
+        """Own all background HTTP work for one Chat session."""
+        loop = asyncio.get_running_loop()
+        async with aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(limit=12),
+            # Waiting for a pool slot on a long route should not consume the read timeout.
+            timeout=aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=30),
+        ) as session:
+            with self._fetch_locks_lock:
+                if self._closed or self._loop is not None:
+                    raise RuntimeError("System lookups already attached to a Chat session")
+                self._session = session
+                self._submit = submit
+                self._loop = loop
+            try:
+                yield
+            finally:
+                with self._fetch_locks_lock:
+                    self._closed = True
+                    self._fetching.clear()
+                for task in self._tasks:
+                    task.cancel()
+                await asyncio.gather(*self._tasks, return_exceptions=True)
+                self._session = self._submit = self._loop = None
+
+    def _http_session(self):
+        if self._session is not None and asyncio.get_running_loop() is self._loop:
+            return nullcontext(self._session)
+        return aiohttp.ClientSession()
+
+    async def _cache_write(self, operation, *args):
+        # Standalone lookups already run on a private thread. Chat must keep
+        # SQLite waits and cache merges off its event loop.
+        if self._submit is None or asyncio.get_running_loop() is not self._loop:
+            operation(*args)
+        else:
+            await self._submit(partial(operation, *args))
 
     def _schedule_fetch(self, names: list[str], chunk_size: int | None) -> None:
         with self._fetch_locks_lock:
+            if self._closed:
+                return
             fresh = [n for n in dict.fromkeys(names) if n and n not in self._fetching]
             if not fresh:
                 return
@@ -1463,19 +1500,33 @@ class SystemDatabase:
             with self._fetch_locks_lock:
                 self._fetching.difference_update(fresh)
 
-        def run():
+        async def fetch():
             try:
                 if chunk_size is None:
-                    asyncio.run(self._fetch_system_data_async(fresh[0]))
+                    await self._fetch_system_data_async(fresh[0])
                 else:
-                    asyncio.run(self._fetch_multiple_systems_async(fresh, chunk_size))
+                    await self._fetch_multiple_systems_async(fresh, chunk_size)
             except Exception:
                 log("error", "System lookup failed", traceback.format_exc())
             finally:
                 release()
 
+        def start():
+            if self._closed:
+                return
+            task = asyncio.create_task(fetch())
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+
         try:
-            threading.Thread(target=run, daemon=True).start()
+            with self._fetch_locks_lock:
+                if self._closed:
+                    return
+                if self._loop is not None:
+                    self._loop.call_soon_threadsafe(start)
+                    return
+            # Synchronous standalone callers have no application loop.
+            threading.Thread(target=lambda: asyncio.run(fetch()), daemon=True).start()
         except BaseException:
             release()
             raise

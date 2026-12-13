@@ -644,9 +644,10 @@ class Chat:
 
             self._plugins_started = False
             try:
-                await submit(self._start_session)
-                if not self._stopping.is_set():
-                    await self._consume(submit)
+                async with self.system_database.background_lookups(submit):
+                    await submit(self._start_session)
+                    if not self._stopping.is_set():
+                        await self._consume(submit)
             finally:
                 self._stopping.set()
                 await submit(self._shutdown)

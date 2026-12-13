@@ -170,3 +170,91 @@ def test_failed_cache_write_does_not_skip_fallback(systems, monkeypatch, kind):
     session.get.side_effect = TimeoutError("offline")
     asyncio.run(getattr(db, f"_fetch_{kind}_async")(session, "Sol"))
     fallback.assert_awaited_once_with(session, "Sol")
+
+
+def test_chat_lookups_share_http_and_cancel_nested_requests(systems, monkeypatch):
+    db, owner = systems
+    sessions, cancelled = [], []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        ready = asyncio.Event()
+
+        async def hold(session, name):
+            assert asyncio.get_running_loop() is loop
+            sessions.append((session, name))
+            if len(sessions) == 5:
+                ready.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.append(name)
+
+        # One single lookup (metadata, stations, bodies) and one bulk lookup
+        # (metadata response followed by stations and bodies for Lave).
+        monkeypatch.setattr(db, "_fetch_system_info_async", hold)
+        monkeypatch.setattr(db, "_fetch_stations_async", hold)
+        monkeypatch.setattr(db, "_fetch_bodies_async", hold)
+
+        def submit(operation):
+            return loop.run_in_executor(owner, operation)
+
+        async with db.background_lookups(submit):
+            session = db._session
+            response = MagicMock()
+            response.json = AsyncMock(return_value=[{"name": "Lave", "id64": 42}])
+            get = MagicMock()
+            get.return_value.__aenter__.return_value = response
+            monkeypatch.setattr(type(session), "get", get)
+            await submit(lambda: db.fetch_system_data_nonblocking("Sol"))
+            await submit(lambda: db.fetch_multiple_systems_nonblocking(["Sol", "Lave", "Lave"]))
+            await asyncio.wait_for(ready.wait(), 2)
+            assert get.call_args.kwargs["params"]["systemName[]"] == ["Lave"]
+            assert all(client is session for client, _ in sessions)
+            assert not session.closed
+            assert (await submit(lambda: db.get_cached_system_info("Lave")))["id64"] == 42
+            db.fetch_system_data_nonblocking("QueuedAtShutdown")
+
+        assert sorted(cancelled) == ["Lave", "Lave", "Sol", "Sol", "Sol"]
+        assert session.closed
+        assert not db._tasks and not db._fetching
+
+    asyncio.run(scenario())
+    db.fetch_system_data_nonblocking("AfterShutdown")
+    assert not db._fetching
+
+
+def test_cache_work_does_not_block_chat_loop_and_failed_lookups_can_retry(systems, monkeypatch):
+    db, owner = systems
+    started, release = Event(), Event()
+    calls = []
+
+    def slow_write(*args):
+        started.set()
+        if not release.wait(2):
+            raise TimeoutError("Chat loop stalled")
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+
+        async def lookup(name):
+            calls.append(name)
+            await db._cache_write(slow_write)
+            raise TimeoutError("offline")
+
+        monkeypatch.setattr(db, "_fetch_system_data_async", lookup)
+        async with db.background_lookups(lambda fn: loop.run_in_executor(owner, fn)):
+            db.fetch_system_data_nonblocking("Sol")
+            try:
+                assert await asyncio.to_thread(started.wait, 1)
+                assert db._fetching == {"Sol"}
+            finally:
+                release.set()
+            await asyncio.gather(*db._tasks)
+            assert not db._fetching
+            db.fetch_system_data_nonblocking("Sol")
+            await asyncio.sleep(0)
+            await asyncio.gather(*db._tasks)
+            assert calls == ["Sol", "Sol"]
+
+    asyncio.run(scenario())
