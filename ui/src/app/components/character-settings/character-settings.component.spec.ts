@@ -42,7 +42,7 @@ describe("CharacterSettingsComponent crew overview", () => {
             imports: [CharacterSettingsComponent, NoopAnimationsModule],
             providers: [
                 { provide: ConfigService, useValue: {
-                    config$, plugin_model_providers$: of([]), pluginCharacters$: of([]), changeConfig: jasmine.createSpy("changeConfig").and.resolveTo(),
+                    config$, plugin_model_providers$: of([]), activePluginCharacters$: of([]), changeConfig: jasmine.createSpy("changeConfig").and.resolveTo(),
                 } },
                 { provide: CharacterService, useValue: {
                     ...characterService, character$: of(primary),
@@ -114,7 +114,7 @@ describe("CharacterSettingsComponent crew overview", () => {
             fixture.detectChanges();
             expect(component.modifyingCrewRoster).toBeTrue();
             expect(fixture.nativeElement.querySelector("#standby-roster")).not.toBeNull();
-            expect(fixture.nativeElement.querySelectorAll("button.crew-portrait").length).toBe(active.length);
+            expect(fixture.nativeElement.querySelectorAll(".crew-portrait-shell button.crew-portrait").length).toBe(active.length);
             expect(fixture.nativeElement.querySelector(".character-selector mat-select")).toBeNull();
             expect(fixture.nativeElement.querySelector(".character-display")).toBeNull();
             expect(fixture.nativeElement.querySelector(".character-buttons")).toBeNull();
@@ -197,7 +197,7 @@ describe("CharacterSettingsComponent crew overview", () => {
     it("updates the edited character's provider voice settings rather than the primary", async () => {
         component.pluginTTSProviders = [{ plugin_guid: "voice-plugin", id: "tts", kind: "tts" } as any];
         config$.next({ ...config$.value, tts_provider: "plugin:voice-plugin:tts" });
-        component.toggleEditMode(1);
+        component.editCharacter(undefined, 1);
         await component.setVoiceSettingValue("voice", "sample");
         expect(characterService.updateCharacter).toHaveBeenCalledWith(1, jasmine.objectContaining({
             tts_voice_settings: { "plugin:voice-plugin:tts": { voice: "sample" } },
@@ -210,17 +210,18 @@ describe("CharacterSettingsComponent crew overview", () => {
         const load = spyOn(avatars, "getAvatarWithMime").and.resolveTo({
             url: "assets/cn_avatar_default.svg", mimeType: "image/svg+xml",
         });
-        component.toggleEditMode(1);
-        await fixture.whenStable();
+        component.editCharacter(undefined, 1);
+        fixture.detectChanges();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        fixture.detectChanges();
         expect(load).toHaveBeenCalledWith(support.avatar!);
-        expect(component.getAvatarUrl()).toBe("assets/cn_avatar_default.svg");
-        expect(component.avatarPreviewUsesInlineSvg).toBeTrue();
+        expect(fixture.nativeElement.querySelector(".avatar-full-image").getAttribute("src")).toBe("assets/cn_avatar_default.svg");
         component.saveCharacters();
         expect(component.getAvatarUrl()).toBe("assets/cn_avatar_default.png");
     });
 
     it("updates the edited character's generated prompt and follows config updates for that character", async () => {
-        component.toggleEditMode(1);
+        component.editCharacter(undefined, 1);
         await component.setCharacterPropertyAndUpdatePrompt("name", "Updated Nyx");
         expect(characterService.updateCharacter).toHaveBeenCalledWith(1, jasmine.objectContaining({
             name: "Updated Nyx", character: jasmine.stringContaining("Your name is Updated Nyx."),

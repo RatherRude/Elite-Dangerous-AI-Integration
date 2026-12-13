@@ -2519,24 +2519,33 @@ class PromptGenerator:
 
         return None
 
-    def event_message(self, event: Union[GameEvent, ProjectedEvent, ExternalEvent, QuestEvent], timeoffset: str, is_important: bool, projected_states: ProjectedStates | None = None):
+    def _importance(self, event: Event, states: ProjectedStates, pending: bool) -> str:
+        if not pending:
+            return ''
+        if isinstance(self.character_prompt, CharacterManager):
+            names = self.character_prompt.responders(event, states)
+            return f"IMPORTANT for {', '.join(names)}: " if names else ''
+        data = event.status if isinstance(event, StatusEvent) else event.content
+        return 'IMPORTANT ' if data.get('event') in self.important_game_events else ''
+
+    def event_message(self, event: Union[GameEvent, ProjectedEvent, ExternalEvent, QuestEvent], timeoffset: str, importance: str, projected_states: ProjectedStates | None = None):
         message = self.get_event_template(event, projected_states)
         if message:
             return {
                 "role": "user",
-                "content": f"[{'IMPORTANT ' if is_important else ''}Game Event, {timeoffset}] {message}",
+                "content": f"[{importance}Game Event, {timeoffset}] {message}",
             }
 
         # Deliberately ignored events
         # log('info', f'ignored event', event)
         return None
 
-    def status_messages(self, event: StatusEvent, timeoffset: str, is_important: bool):
+    def status_messages(self, event: StatusEvent, timeoffset: str, importance: str):
         message = self.get_status_event_template(event)
         if message:
             return {
                 "role": "user",
-                "content": f"[{'IMPORTANT ' if is_important else ''}Game Event, {timeoffset}] {message}",
+                "content": f"[{importance}Game Event, {timeoffset}] {message}",
             }
 
         # Deliberately ignored events
@@ -3685,7 +3694,7 @@ class PromptGenerator:
                     continue
 
                 if len(conversational_pieces) < 20:
-                    is_important = is_pending and event_type in self.important_game_events
+                    is_important = self._importance(event, projected_states, is_pending)
                     message = self.event_message(event, time_offset, is_important, projected_states)
                     if message:
                         piece = message
@@ -3701,7 +3710,7 @@ class PromptGenerator:
                     len(conversational_pieces) < 20
                     and event_type != "Status"
                 ):
-                    is_important = is_pending and event_type in self.important_game_events
+                    is_important = self._importance(event, projected_states, is_pending)
                     message = self.status_messages(event, time_offset, is_important)
                     if message:
                         piece = message
@@ -3709,6 +3718,9 @@ class PromptGenerator:
 
             if isinstance(event, ConversationEvent) and event.kind in ['user', 'assistant']:
                 piece = self.conversation_message(event)
+                if (piece['role'] == 'assistant' and event.character_name and isinstance(self.character_prompt, CharacterManager)
+                        and len(self.character_prompt.active_crew) > 1):
+                    piece['content'] = f'[Speaker: {event.character_name}] {event.content}'
                 conversational_pieces.append(piece)
 
             if isinstance(event, QuestEvent):
@@ -3769,16 +3781,28 @@ class PromptGenerator:
                 })
 
         try:
-            primary_prompt = self.character_prompt.primary.prompt if isinstance(self.character_prompt, CharacterManager) else self.character_prompt
+            profiles = (self.character_prompt.active_prompts if isinstance(self.character_prompt, CharacterManager)
+                        else ((None, self.character_prompt),))
+            if len(profiles) == 1:
+                instructions = 'Your character prompt is: ' + profiles[0][1].replace('{commander_name}', self.commander_name)
+            else:
+                roster = '\n'.join(f"{name or 'Primary'}: {prompt.replace('{commander_name}', self.commander_name)}"
+                                   for name, prompt in profiles)
+                instructions = (
+                    f"\nActive crew (primary first):\n{roster}\n\nSpeaker instructions:\n"
+                    f"Start each utterance with its exact crew name in brackets, e.g. [Speaker: {profiles[0][0] or 'Primary'}] Ready. "
+                    "Choose only relevant speakers. Give each a separate line of one sentence. "
+                    "Only crew named in IMPORTANT for may react to that event. Never speak for the commander."
+                )
             system_prompt_content = "The universe of Elite:Dangerous is your reality. Never mention it or refer to it as a game. " \
-                    + "I will provide game events in parentheses; do not create new ones. Only react to game events marked with 'IMPORTANT:'.  " \
+                    + "I will provide game events in parentheses; do not create new ones. Only react to game events marked with 'IMPORTANT'.  " \
                     + "Stay consistent with the lived experience and character. Do not hallucinate any information that is not given to you. " \
                     + "Do not use markdown in your responses, and no commas in numbers. " \
                     + "Your purpose is to provide information, status updates, and execute tools as required. Only use tools you are given from me. " \
                     + "Be specific about amounts and percentages for inquiries as the commander can not see the game events' text description but lives in the universe. " \
                     + "You do not ask questions or initiate conversations. You respond only when addressed and in a single sentence. " \
                     + "Don't repeat the same words and sentences, mix it up. " \
-                    + "Your character prompt is: " + primary_prompt.format(commander_name=self.commander_name)
+                    + instructions
             
             usage_stats.system_chars = len(system_prompt_content)
             conversational_pieces.append(

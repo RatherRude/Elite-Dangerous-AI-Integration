@@ -26,7 +26,7 @@ from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, 
 from .EventManager import EventManager
 from .ActionManager import ActionManager
 from .PluginHooks import PluginHooks
-from .Reply import ReplyContext, StatusContext, ToolCall
+from .Reply import ReplyContext, SpeakerParser, StatusContext, ToolCall
 from .OpenAICompatibleLLMAdapter import reply_provider
 from .PromptGenerator import PromptGenerator
 from .TTS import TTS, TTSLine
@@ -139,7 +139,7 @@ class Assistant:
         # Auto action on Screenshot: get visual description
         try:
             if (isinstance(event, GameEvent) and event.content.get('event') == 'Screenshot' and
-                    self.config.get("vision_provider", '') != 'none') and self.characters.primary_profile.get('event_reactions', {}).get('Screenshot') == 'on':
+                    self.config.get("vision_provider", '') != 'none') and self.characters.responders(event, projected_states):
 
                 visual_args = {"query": "Describe what you see in the game."}
                 visual_result = get_visuals(visual_args, projected_states)
@@ -945,16 +945,18 @@ class Assistant:
             
             tool_list = self._reply_tools(projected_states) if use_tools else []
             last_line = None
+            speakers = SpeakerParser()
             with closing(self._reply_outputs(events, new_events, projected_states, tool_list, generation)) as outputs:
                 for output in outputs:
                     with self._turn_lock:
                         if not self._is_current(generation):
                             return
                         if isinstance(output, LLMResponse):
-                            line = self.queue_model_line(output, projected_states, reasons=reasons,
-                                                         processed_at=max_conversation_processed)
-                            if line is not None:
-                                last_line = line
+                            for utterance in speakers.feed(output):
+                                line = self.queue_model_line(utterance, projected_states, reasons=reasons,
+                                                             processed_at=max_conversation_processed)
+                                if line is not None:
+                                    last_line = line
                             continue
 
                     if isinstance(output, ModelUsageStats):
@@ -992,10 +994,10 @@ class Assistant:
                     self.is_replying = False
 
     def should_reply(self, states:dict[str, Any]):
-        character = self.characters.primary_profile
         if len(self.pending) == 0:
             return False
 
+        crew = self.characters.active_crew
         for event in self.pending:
             # check if pending contains conversational events
             if isinstance(event, ConversationEvent) and event.kind == "user":
@@ -1008,69 +1010,8 @@ class Assistant:
                     continue
                 return True
 
-            if isinstance(event, GameEvent) and event.content.get("event") in self.enabled_game_events:
-                if event.content.get("event") == "ReceiveText":
-                    if event.content.get("Channel") not in ['wing', 'voicechat', 'friend', 'player'] and (
-                        (not character["react_to_text_local_var"] and event.content.get("Channel") == 'local') or
-                        (not character["react_to_text_starsystem_var"] and event.content.get("Channel") == 'starsystem') or
-                        (not character["react_to_text_npc_var"] and event.content.get("Channel") == 'npc') or
-                        (not character["react_to_text_squadron_var"] and event.content.get("Channel") == 'squadron')):
-                        continue
-
-                if event.content.get("event") == "ProspectedAsteroid":
-                    chunks = [chunk.strip() for chunk in character["react_to_material"].split(",")]
-                    contains_material = False
-                    for chunk in chunks:
-                        for material in event.content.get("Materials"):
-                            if chunk.lower() in material["Name"].lower():
-                                contains_material = True
-                        if event.content.get("MotherlodeMaterial", False):
-                            if chunk.lower() in event.content['MotherlodeMaterial'].lower():
-                                contains_material = True
-
-                    if not contains_material:
-                        continue
-
-                if event.content.get("event") == "ScanOrganic":
-                    continue
-
+            if any(member.reacts_to(event, states) for member in crew):
                 return True
-
-            if isinstance(event, StatusEvent) and event.status.get("event") in self.enabled_game_events:
-                if event.status.get("event") in ["InDanger", "OutOfDanger"]:
-                    ship_info = get_state_dict(states, "ShipInfo")
-                    location = get_state_dict(states, "Location")
-                    current_status = get_state_dict(states, "CurrentStatus")
-                    nav_info = get_state_dict(states, "NavInfo", {"NavRoute": []})
-                    flags = current_status.get("flags", {}) if isinstance(current_status, dict) else {}
-                    flags2 = current_status.get("flags2", {}) if isinstance(current_status, dict) else {}
-                    nav_route = nav_info.get("NavRoute", []) if isinstance(nav_info, dict) else []
-
-                    if not character["react_to_danger_mining_var"]:
-                        if ship_info.get("IsMiningShip", False) and location.get("PlanetaryRing", False):
-                            continue
-                    if not character["react_to_danger_onfoot_var"]:
-                        if flags2 and flags2.get("OnFoot"):
-                            continue
-                    if not character["react_to_danger_supercruise_var"]:
-                        if flags.get("Supercruise") and len(nav_route):
-                            continue
-                return True
-
-            # if isinstance(event, ExternalEvent):
-            #     if event.content.get("event") == "ExternalTwitchMessage":
-            #         continue
-            #     return True
-
-            if isinstance(event, ProjectedEvent):
-                if event.content.get("event").startswith('ScanOrganic') and 'ScanOrganic' in self.enabled_game_events:
-                    return True
-                if event.content.get("event") in self.enabled_game_events:
-                    return True
-
-            if isinstance(event, QuestEvent):
-                if 'quest' in self.enabled_game_events:
-                    return True
 
             if isinstance(event, PluginEvent) and self.plugin_hooks.should_reply(event):
                 return True

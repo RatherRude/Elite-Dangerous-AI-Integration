@@ -39,7 +39,7 @@ describe("GeneralSettingsComponent Overview character card", () => {
             providers: [
                 { provide: ConfigService, useValue: {
                     config$, system$: of(null), screens$: of([]), keybinds$: of(null),
-                    plugin_model_providers$: of([]), pluginCharacters$: of([]), changeConfig: saveConfig,
+                    plugin_model_providers$: of([]), activePluginCharacters$: of([]), changeConfig: saveConfig,
                 } },
                 { provide: CharacterService, useValue: {
                     character$: of(primary), characterList$: of([primary, support]),

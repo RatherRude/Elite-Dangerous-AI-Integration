@@ -256,12 +256,12 @@ export class CharacterService {
 
         await this.tauriService.send_command(message);
     }
-    public async addDefaultCharacter(): Promise<void> {
+    public async addDefaultCharacter(setActive = true): Promise<void> {
         const message: CharacterOperationMessage = {
             type: "change_character",
             timestamp: new Date().toISOString(),
             operation: "add",
-            set_active: true,
+            set_active: setActive,
         };
 
         await this.tauriService.send_command(message);

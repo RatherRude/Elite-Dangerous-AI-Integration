@@ -2037,8 +2037,7 @@ def update_character(config: Config, data: UpdateCharacterRequest) -> Config:
                 print(f"Deleted character at index {index}: {deleted_name}")
                 # Adjust active index if needed
                 if config["active_character_index"] == index:
-                    config["active_character_index"] = -1
-                    print("Reset active character index to -1")
+                    config["active_character_index"] = next(iter(config.get('active_characters', [])), 0 if config['characters'] else -1)
                 elif config["active_character_index"] > index:
                     config["active_character_index"] -= 1
                     print(f"Adjusted active character index to {config['active_character_index']}")
@@ -2118,6 +2117,19 @@ def update_config(config: Config, data: dict) -> Config:
 
     # Now merge and save as before
     new_config = cast(Config, {**config, **data})
+    if 'active_character_index' in data or 'active_characters' in data:
+        primary = new_config.get('active_character_index', 0)
+        profiles = new_config.get('characters', [])
+        roster = new_config.get('active_characters') or []
+        if not isinstance(roster, list):
+            roster = []
+        # A solo selection replaces the old primary. Promoting a crew member keeps the team.
+        if primary != config.get('active_character_index') and primary not in roster and len(roster) <= 1:
+            roster = []
+        new_config['active_characters'] = list(dict.fromkeys(
+            i for i in [primary, *roster] if type(i) is int and 0 <= i < len(profiles)
+            and not profiles[i].get('plugin_guid') and not profiles[i].get('externally_voiced')
+        ))[:3]
     emit_message("config", config=new_config)
     save_config(new_config)
     return new_config

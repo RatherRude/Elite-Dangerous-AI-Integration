@@ -91,6 +91,55 @@ def test_attributed_lines_queue_in_order_and_use_each_speakers_voice():
     ]
 
 
+@pytest.mark.parametrize('streamed', [False, True])
+def test_speaker_tags_route_separate_conversation_items(streamed):
+    assistant = make_assistant([ConversationEvent(kind='user', content='Report')])
+    assistant.config.update(commander_name='Alex', active_characters=[0, 1], characters=[
+        {'name': 'Pilot', 'avatar': 'pilot.svg'}, {'name': 'Nav', 'avatar': 'nav.svg'}, {'name': 'Standby'},
+    ])
+    chunks = ['[Speaker: Pilot] Ready. [Spe', 'aker: Standby] No. [Speaker: nAv]', 'Course set.']
+    if streamed:
+        assistant.llmModel = CrewModel('crew')
+        assistant.llmModel.generate_reply = lambda context: (LLMResponse(text=text) for text in chunks)
+    else:
+        assistant.llmModel.generate.return_value = (''.join(chunks), None, ModelUsageStats())
+    assistant.reply_thread({})
+    calls = assistant.tts.say.call_args_list
+    assert [call.args[0] for call in calls] == ['Ready.', 'Course set.']
+    for call in calls:
+        call.kwargs['on_start']()
+    assert [(call.args[1], call.kwargs['character_name'], call.kwargs['avatar_url'])
+            for call in assistant.event_manager.add_conversation_event.call_args_list] == [
+        ('Ready.', 'Pilot', 'pilot.svg'), ('Course set.', 'Nav', 'nav.svg')]
+
+
+def test_crew_reactions_and_prompt_agree_on_per_character_filters():
+    from src.lib.PromptGenerator import PromptGenerator
+    from src.lib.projections.current_status import CurrentStatusState
+
+    event = StatusEvent(status={'event': 'InDanger'})
+    assistant = make_assistant([event])
+    assistant.config.update(active_characters=[0, 1], characters=[
+        {'name': 'Pilot', 'character': 'Fly for {commander_name}.', 'event_reactions': {'InDanger': 'hidden'}},
+        {'name': 'Nav', 'character': 'Guide {commander_name}.', 'event_reactions': {'InDanger': 'on'},
+         'react_to_danger_onfoot_var': False},
+        {'name': 'Standby', 'event_reactions': {'InDanger': 'on'}, 'react_to_danger_onfoot_var': True},
+    ])
+    assert assistant.characters.event_settings() == (['InDanger'], [])
+    assert not assistant.should_reply({'CurrentStatus': {'flags2': {'OnFoot': True}}})
+    states = {'CurrentStatus': CurrentStatusState()}
+    assert assistant.should_reply(states)
+    generator = PromptGenerator('Alex', assistant.characters, ['InDanger'])
+    prior = ConversationEvent(kind='assistant', character_name='Nav', content='Ready.')
+    prompt, _ = generator.generate_prompt([prior, event], states, [event], [])
+    assert 'Fly for Alex.' in prompt[0]['content'] and 'Guide Alex.' in prompt[0]['content']
+    assert '[Speaker: Pilot]' in prompt[0]['content']
+    assert prompt[-2]['content'] == '[Speaker: Nav] Ready.'
+    assert 'IMPORTANT for Nav:' in prompt[-1]['content']
+    assistant.config['characters'][1]['event_reaction_enabled_var'] = False
+    assert not assistant.should_reply(states)
+
+
 def test_memory_summary_receives_recorded_speaker_names():
     assistant = make_assistant([])
     assistant.embeddingModel = MagicMock()

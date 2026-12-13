@@ -7,13 +7,27 @@
                 class="character-management-section"
                 [class.focus-highlight]="highlightCharacterOverview"
                 tabindex="-1">
+                @if (!editMode) {
+                    <app-crew-roster [config]="config" [showManager]="modifyingCrewRoster"
+                        (rosterManagerChanged)="modifyingCrewRoster = $event"
+                        (primarySelected)="onCharacterSelect($event)" (characterPreviewed)="hoveredCharacterIndex = $event"
+                        (characterEditRequested)="editCharacter(undefined, $event)" (pluginCharacterEditRequested)="editCharacter($event)"
+                        (characterAddRequested)="addNewCharacter(false)" (characterDuplicateRequested)="duplicateSelectedCharacter($event)"
+                        (characterDeleteRequested)="deleteSelectedCharacter($event)" />
+                }
+                @if (!modifyingCrewRoster || editMode) {
                 <div class="character-selector">
                     @if (editingPlugin; as editor) {
                         <mat-form-field appearance="fill">
                             <mat-label>Character</mat-label>
                             <input matInput disabled [value]="editor.profile.character.name">
                         </mat-form-field>
-                    } @else {
+                    } @else if (editMode) {
+                        <mat-form-field appearance="fill">
+                            <mat-label>Character</mat-label>
+                            <input matInput disabled [value]="activeCharacter.name">
+                        </mat-form-field>
+                    } @else if (!hasMultipleActiveCrew) {
                         <mat-form-field appearance="fill">
                             <mat-label>Select Character</mat-label>
                             <mat-select [(value)]="selectedCharacterIndex" (selectionChange)="onCharacterSelect($event.value)" [disabled]="editMode">
@@ -35,67 +49,69 @@
                             </mat-select>
                         </mat-form-field>
                     }
-                    @if (!editMode) {
-                        <div class="character-display" [class.with-traits]="!isCustomPreset()">
+                    @if (!editMode && overviewCharacter; as preview) {
+                        <div class="character-display" [class.with-traits]="preview.personality_preset !== 'custom'">
+                            @if (!hasMultipleActiveCrew) {
                             <div class="character-avatar-preview">
                                 @if (avatarPreviewUsesInlineSvg) {
                                     <div class="avatar-preview-svg"
                                          #avatarPreviewSvg
                                          [ngClass]="avatarPreviewStateClass"
                                          [innerHTML]="sanitizedAvatarPreviewSvg"
-                                         [attr.aria-label]="activeCharacter.name + ' avatar'"
+                                         [attr.aria-label]="preview.name + ' avatar'"
                                          role="img"></div>
                                 } @else {
                                     <img [src]="getAvatarUrl()"
-                                         [alt]="activeCharacter.name + ' avatar'"
+                                         [alt]="preview.name + ' avatar'"
                                          class="avatar-preview-image"
                                          [ngClass]="avatarPreviewStateClass">
                                 }
                             </div>
+                            }
                             <div class="character-content">
-                                <span class="trait-label">{{activeCharacter.name}}:</span>
-                                {{!isCustomPreset() ? activeCharacter.personality_character_inspiration : activeCharacter.character}}
+                                <span class="trait-label">{{preview.name}}:</span>
+                                {{preview.personality_preset !== 'custom' ? preview.personality_character_inspiration : preview.character}}
                             </div>
-                            @if (!isCustomPreset()) {
+                            @if (preview.personality_preset !== 'custom') {
                                 <div class="character-traits">
                                     <div class="trait-item">
                                         <span class="trait-label">Verbosity:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_verbosity}}%</span>
+                                        <span class="trait-value">{{preview.personality_verbosity}}%</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Vulgarity:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_vulgarity}}%</span>
+                                        <span class="trait-value">{{preview.personality_vulgarity}}%</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Empathy:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_empathy}}%</span>
+                                        <span class="trait-value">{{preview.personality_empathy}}%</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Formality:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_formality}}%</span>
+                                        <span class="trait-value">{{preview.personality_formality}}%</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Confidence:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_confidence}}%</span>
+                                        <span class="trait-value">{{preview.personality_confidence}}%</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Tone:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_tone}}</span>
+                                        <span class="trait-value">{{preview.personality_tone}}</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Ethical Alignment:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_ethical_alignment}}</span>
+                                        <span class="trait-value">{{preview.personality_ethical_alignment}}</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Moral Alignment:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_moral_alignment}}</span>
+                                        <span class="trait-value">{{preview.personality_moral_alignment}}</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Knowledge:</span>
                                         <div class="trait-value">
-                                            <span [class.active]="activeCharacter.personality_knowledge_pop_culture">pop culture</span>
-                                            <span [class.active]="activeCharacter.personality_knowledge_scifi">sci-fi</span>
-                                            <span [class.active]="activeCharacter.personality_knowledge_history">history</span>
+                                            <span [class.active]="preview.personality_knowledge_pop_culture">pop culture</span>
+                                            <span [class.active]="preview.personality_knowledge_scifi">sci-fi</span>
+                                            <span [class.active]="preview.personality_knowledge_history">history</span>
                                         </div>
                                     </div>
                                 </div>
@@ -147,6 +163,7 @@
                         }
                     </div>
                 </div>
+                }
             </div>
 
             <!-- Character settings - only visible when editing -->
@@ -185,6 +202,9 @@
                                             <img class="avatar-full-image" [ngClass]="avatarPreviewStateClass"
                                                  [appCharacterAvatar]="editor.draft.avatar || editor.profile.default_avatar"
                                                  [alt]="editor.draft.name || 'Avatar'">
+                                        } @else if (editCharacterIndex !== selectedCharacterIndex) {
+                                            <img class="avatar-full-image" [ngClass]="avatarPreviewStateClass"
+                                                 [appCharacterAvatar]="activeCharacter.avatar" [alt]="activeCharacter.name">
                                         } @else if (avatarPreviewUsesInlineSvg) {
                                             <div class="avatar-preview-svg"
                                                  #avatarPreviewSvg
@@ -583,7 +603,7 @@
             </div>
         </div>
 
-        @if (!editMode && pluginCharacters.length) {
+        @if (!editMode && !modifyingCrewRoster && pluginCharacters.length) {
             <h2>Plugin Characters</h2>
             @for (profile of pluginCharacters; track profile.plugin_guid + ':' + profile.plugin_character_id) {
                 <section class="character-management-section character-selector" [attr.aria-label]="profile.character.name">

@@ -9,6 +9,7 @@ from .Config import (
     TTS_ENVIRONMENT_EFFECTS_ON_FOOT, TTS_ENVIRONMENT_EFFECTS_OVERHEATING,
 )
 from .PluginSettingDefinitions import resolve_voice_settings
+from .Event import Event, GameEvent, ProjectedEvent, QuestEvent, StatusEvent
 from .projections.loadout import VOICE_DAMAGE_THRESHOLD
 from .Projections import get_state_dict, ProjectedStates
 
@@ -27,6 +28,44 @@ class ResolvedCharacter:
     @property
     def prompt(self) -> str:
         return self.profile.get('character') or ''
+
+    @property
+    def reactions(self) -> dict[str, str]:
+        return self.profile.get('event_reactions', {}) if self.profile.get('event_reaction_enabled_var', True) else {}
+
+    def reacts_to(self, event: Event, states: ProjectedStates) -> bool:
+        if isinstance(event, QuestEvent):
+            return self.reactions.get('quest') == 'on'
+        if not isinstance(event, (GameEvent, StatusEvent, ProjectedEvent)):
+            return False
+        data = event.status if isinstance(event, StatusEvent) else event.content
+        key = data.get('event', '')
+        if isinstance(event, ProjectedEvent) and key.startswith('ScanOrganic') and self.reactions.get('ScanOrganic') == 'on':
+            return True
+        if self.reactions.get(key) != 'on':
+            return False
+        if isinstance(event, GameEvent):
+            if key == 'ScanOrganic':  # React to the enriched projection only.
+                return False
+            if key == 'ReceiveText':
+                channel = data.get('Channel')
+                if channel in ('local', 'starsystem', 'npc', 'squadron'):
+                    return self.profile.get(f'react_to_text_{channel}_var', False)
+            if key == 'ProspectedAsteroid':
+                materials = [m['Name'] for m in data.get('Materials', [])]
+                if data.get('MotherlodeMaterial'):
+                    materials.append(data['MotherlodeMaterial'])
+                return any(part.strip().casefold() in name.casefold()
+                           for part in self.profile.get('react_to_material', '').split(',') for name in materials)
+        if isinstance(event, StatusEvent) and key in ('InDanger', 'OutOfDanger'):
+            status = get_state_dict(states, 'CurrentStatus')
+            if not self.profile.get('react_to_danger_mining_var') and get_state_dict(states, 'ShipInfo').get('IsMiningShip') and get_state_dict(states, 'Location').get('PlanetaryRing'):
+                return False
+            if not self.profile.get('react_to_danger_onfoot_var') and (status.get('flags2') or {}).get('OnFoot'):
+                return False
+            if not self.profile.get('react_to_danger_supercruise_var') and (status.get('flags') or {}).get('Supercruise') and get_state_dict(states, 'NavInfo').get('NavRoute'):
+                return False
+        return True
 
 
 @dataclass(frozen=True)
@@ -95,6 +134,15 @@ class CharacterManager:
     @property
     def active_prompts(self) -> tuple[tuple[str | None, str], ...]:
         return tuple((member.name, member.prompt) for member in self.active_crew)
+
+    def event_settings(self) -> tuple[list[str], list[str]]:
+        reactions = [member.reactions for member in self.active_crew]
+        enabled = {key for prefs in reactions for key, value in prefs.items() if value == 'on'}
+        hidden = {key for key in reactions[0] if all(prefs.get(key) == 'hidden' for prefs in reactions)}
+        return sorted(enabled), sorted(hidden)
+
+    def responders(self, event: Event, states: ProjectedStates) -> list[str]:
+        return [member.name or 'Primary' for member in self.active_crew if member.reacts_to(event, states)]
 
     def resolve_model(self, name: str | None = None) -> ResolvedCharacter | None:
         """Only unnamed lines default to primary; explicit labels must be active."""
