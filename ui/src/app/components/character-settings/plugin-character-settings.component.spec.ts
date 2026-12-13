@@ -84,7 +84,7 @@ describe('Plugin character editor', () => {
     });
 
     it('uses the minimal editor with shared voice FX and commentary controls', () => {
-        component.editPluginCharacter(pluginCharacters$.value[0]);
+        component.editCharacter(pluginCharacters$.value[0]);
         fixture.detectChanges();
         const content = fixture.nativeElement.textContent;
         expect(content).toContain('Read out EDCoPilot commentary');
@@ -101,7 +101,7 @@ describe('Plugin character editor', () => {
     });
 
     it('saves avatar, color, voice, effects and commentary only to the plugin', async () => {
-        component.editPluginCharacter(pluginCharacters$.value[0]);
+        component.editCharacter(pluginCharacters$.value[0]);
         component.openAvatarCatalog();
         expect(dialog.open).toHaveBeenCalledWith(AvatarCatalogDialogComponent, jasmine.objectContaining({
             data: { currentAvatarPath: 'assets/EDCoPilot.png', defaultAvatarPath: 'assets/EDCoPilot.png' },
@@ -126,7 +126,7 @@ describe('Plugin character editor', () => {
     });
 
     it('saves provider-specific voices into plugin character state', async () => {
-        component.editPluginCharacter(pluginCharacters$.value[0]);
+        component.editCharacter(pluginCharacters$.value[0]);
         component.config!.tts_provider = 'plugin:tts-plugin:tts';
         component.pluginTTSProviders = [{ plugin_guid: 'tts-plugin', id: 'tts', kind: 'tts', label: 'Test TTS', is_builtin: false, settings_config: [], voice_settings_config: [] }];
         await component.setVoiceSettingValue('voice', 'own-voice');
@@ -135,7 +135,7 @@ describe('Plugin character editor', () => {
     });
 
     it('cancel restores plugin state without modifying the regular character', async () => {
-        component.editPluginCharacter(pluginCharacters$.value[0]);
+        component.editCharacter(pluginCharacters$.value[0]);
         await component.setCharacterProperty('color', '#ffffff');
         component.cancelEditMode();
         expect(configService.updatePluginCharacter.calls.mostRecent().args).toEqual(['edcp', plugin.character]);
@@ -145,7 +145,7 @@ describe('Plugin character editor', () => {
     });
 
     it('save exits plugin editing and disabled plugins disappear from the roster', () => {
-        component.editPluginCharacter(pluginCharacters$.value[0]);
+        component.editCharacter(pluginCharacters$.value[0]);
         component.saveCharacters();
         expect(component.editMode).toBeFalse();
         pluginCharacters$.next([{ ...plugin, active: false }]);

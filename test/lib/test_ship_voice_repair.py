@@ -2,7 +2,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.lib.Assistant import Assistant
+from src.lib.CharacterManager import CharacterManager
 from src.lib.Config import TTS_ENVIRONMENT_EFFECTS_OVERHEATING, default_event_reactions
 from src.lib.Event import GameEvent, ProjectedEvent
 from src.lib.PromptGenerator import PromptGenerator
@@ -50,25 +50,25 @@ def test_full_hull_reset_also_resets_voice(reset_event):
 
 
 def test_voice_effects_and_prompt_status_use_voice_health_not_hull_health():
-    assistant = Assistant.__new__(Assistant)
-    assistant.config = {"characters": [{}]}
+    characters = CharacterManager({"characters": [{}]})
+    speaker = characters.primary
     with patch("src.lib.PromptGenerator.QuestDatabase"):
         prompt = PromptGenerator("Jameson", "", [], MagicMock())
     loadout = Loadout()
     loadout.state = LoadoutState.model_validate({"HullHealth": 0.75})
     states = {"Loadout": loadout.state, "CurrentStatus": CurrentStatusState()}
 
-    assert len(assistant._get_environment_tts_postprocessing_layers(states)) == 1
+    assert len(characters._environment_layers(speaker, states)) == 1
     assert "Voice Module Damaged" in prompt.generate_status_message(states)
-    assistant.config["characters"][0]["tts_environment_damage_effects_var"] = False
-    assert assistant._get_environment_tts_postprocessing_layers(states) == []
-    assistant.config["characters"][0]["tts_environment_damage_effects_var"] = True
+    speaker.profile["tts_environment_damage_effects_var"] = False
+    assert characters._environment_layers(speaker, states) == []
+    speaker.profile["tts_environment_damage_effects_var"] = True
 
     apply_event(loadout, "RebootRepair")
-    assert assistant._get_environment_tts_postprocessing_layers(states) == []
+    assert characters._environment_layers(speaker, states) == []
     assert "Voice Module Damaged" not in prompt.generate_status_message(states)
-    assert assistant._get_environment_tts_postprocessing_layers(
-        {**states, "CurrentStatus": CurrentStatusState(flags={"OverHeating": True})}
+    assert characters._environment_layers(
+        speaker, {**states, "CurrentStatus": CurrentStatusState(flags={"OverHeating": True})}
     ) == [TTS_ENVIRONMENT_EFFECTS_OVERHEATING]
 
 

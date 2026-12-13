@@ -71,6 +71,10 @@ export interface CharacterTTSPostprocessingConfig {
 }
 
 export interface Character {
+    plugin_guid?: string;
+    plugin_character_id?: string;
+    plugin_settings?: Record<string, Record<string, any>>;
+    color?: string;
     name: string;
     character: string;
     personality_preset: string;

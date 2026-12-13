@@ -1,13 +1,15 @@
 from abc import ABC, abstractmethod
 import json
+from dataclasses import dataclass, field
 from typing import Any, ClassVar, cast
 
 
-from .PluginSettingDefinitions import PluginSettings, ModelProviderDefinition
+from .PluginSettingDefinitions import PluginSettings, ModelProviderDefinition, SettingsGrid
 
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
+    from .Config import Config
     from .PluginHelper import PluginHelper
     from .Models import LLMModel, STTModel, TTSModel, EmbeddingModel
 
@@ -23,6 +25,16 @@ class PluginManifest(object):
 
     def __init__(self, j: str) -> None:
         self.__dict__.update(cast(dict[str, str], json.loads(j)))
+
+
+@dataclass(kw_only=True)
+class PluginCharacter:
+    """Defaults and controls for one plugin-owned character."""
+    name: str
+    avatar: str = ''
+    color: str = ''
+    description: str = ''
+    settings_config: list[SettingsGrid] = field(default_factory=list)
 
 
 class PluginBase(ABC):
@@ -47,7 +59,38 @@ class PluginBase(ABC):
     """
     The current settings for this plugin.
     """
-    
+
+    character_config: PluginCharacter | dict[str, PluginCharacter] | None = None
+    """Declare one character, or a mapping of stable IDs to declarations."""
+
+    characters: dict[str, dict[str, Any]]
+    character: dict[str, Any] | None = None
+    """Resolved single character. For multiple characters use characters[id]."""
+
+    def get_character_settings(self, character_id: str) -> dict[str, Any]:
+        return self.characters[character_id]['plugin_settings'][self.plugin_manifest.guid]
+
+    @property
+    def character_settings(self) -> dict[str, Any]:
+        if self.character is None:
+            raise ValueError('Use get_character_settings(character_id) for a character mapping')
+        return self.get_character_settings('default')
+
+    def initial_character_profile(self, character_id: str, config: 'Config') -> dict[str, Any]:
+        """Supply initial presentation values only when the host creates a new profile."""
+        return {}
+
+    def is_character_active(self, character_id: str) -> bool:
+        """Return whether this character appears in the Characters tab.
+
+        The host checks after registration, settings changes, and chat start/stop.
+        Hidden profiles keep their saved settings.
+        """
+        return True
+
+    def on_character_changed(self, character_id: str) -> None:
+        """Called after the host saves edits to this character."""
+
     model_providers: list[ModelProviderDefinition] | None = None
     """
     Define model providers this plugin contributes. These appear in Advanced Settings
@@ -65,6 +108,7 @@ class PluginBase(ABC):
         """
 
         self.plugin_manifest = plugin_manifest
+        self.characters = {}
         
     def on_chat_start(self, helper: 'PluginHelper'):
         """
