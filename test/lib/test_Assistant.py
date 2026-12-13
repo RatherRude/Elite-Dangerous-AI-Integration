@@ -528,3 +528,19 @@ def test_legacy_provider_verifies_action_after_dispatch_with_original_system_pro
     first, verification = assistant.llmModel.generate.call_args_list
     assert verification.kwargs["messages"] == [first.kwargs["messages"][0], {"role": "user", "content": "Report"}]
     assert verification.kwargs["tools"] == first.kwargs["tools"]
+
+
+def test_silent_provider_wakes_chat_after_releasing_the_turn():
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+    assistant.config.update(commander_name="Alex", characters=[{"name": "Pilot"}])
+    assistant.get_status_context.return_value = StatusContext()
+    assistant.llmModel = CrewModel("crew")
+    assistant.llmModel.generate_reply = MagicMock(return_value=iter(()))
+    states = []
+    assistant.on_reply_finished = lambda: states.append(assistant.is_replying)
+
+    assistant.reply_thread({})
+
+    assistant.llmModel.generate_reply.assert_called_once()
+    assistant.tts.say.assert_not_called()
+    assert states == [False]

@@ -14,6 +14,7 @@ from .DatabaseWorker import DatabaseWorker
 from .Database import default_connection_provider, EventStore, KeyValueStore, VectorStore
 from .EDJournal import *
 from .Event import Event, EventClasses, GameEvent, ConversationEvent, MemoryEvent, PluginEvent, StatusEvent, ToolEvent, ToolProcessingEvent, ExternalEvent, ProjectedEvent, QuestEvent
+from .Runtime import NotifyingQueue
 from .Logger import bind_usage_recorder
 from .Logger import log, show_chat_message
 
@@ -143,7 +144,7 @@ class EventManager:
             memory_hook: Callable[[Any, list[Event]], None] = lambda manager, events: None,
             *, start_timer: bool = True, storage: DatabaseWorker | None = None,
         ):
-        self.incoming: Queue[Event] = Queue()
+        self.incoming = NotifyingQueue[Event]()
         self.pending: list[Event] = []
         self.processed: list[Event] = []
         self.game_events = game_events
@@ -160,7 +161,6 @@ class EventManager:
         self.long_term_memory = storage.store(VectorStore, 'memory') if storage else VectorStore('memory')
         self._processing_lock = threading.RLock()
         self._retry_batch: list[Event] = []
-        self._timer_interval = 10.0
         self._timer_stop_event = threading.Event()
         self._timer_thread = threading.Thread(target=bind_usage_recorder(self._run_projection_timer), daemon=True)
 
@@ -464,8 +464,10 @@ class EventManager:
             self.projection_store.set(projection_name, {"state": projection.state.model_dump(), "last_processed": projection.last_processed})
         return projected_events if projected_events else []
 
+    TIMER_INTERVAL = 10.0
+
     def _run_projection_timer(self):
-        while not self._timer_stop_event.wait(self._timer_interval):
+        while not self._timer_stop_event.wait(self.TIMER_INTERVAL):
             try:
                 self.process_timer_tick()
             except Exception as e:

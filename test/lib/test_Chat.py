@@ -1,5 +1,7 @@
 from pathlib import Path
-import queue
+import asyncio
+import io
+import threading
 import sys
 from unittest.mock import MagicMock, call
 
@@ -11,6 +13,7 @@ if str(SRC_DIR) not in sys.path:
 
 import Chat as ChatModule
 from lib.Event import ConversationEvent, PluginEvent
+from lib.Runtime import NotifyingQueue, SessionSignal
 from lib.projections.current_status import CurrentStatusState
 
 
@@ -120,7 +123,13 @@ def chat(monkeypatch):
         monkeypatch.setattr(ChatModule, name, MagicMock())
 
     chat = MagicMock()
-    chat._run_session = ChatModule.Chat._run_session.__get__(chat)
+    for method in ("_start_session", "run_async", "_consume", "_process_ready", "_shutdown", "stop"):
+        setattr(chat, method, getattr(ChatModule.Chat, method).__get__(chat))
+    chat._stopping = threading.Event()
+    chat._signal = None
+    chat.jn.events = NotifyingQueue()
+    chat.status_parser.status_queue = NotifyingQueue()
+    chat.event_manager.incoming = NotifyingQueue()
     chat.config = {
         "commander_name": "Test Commander",
         "ptt_var": "toggle",
@@ -135,7 +144,8 @@ def chat(monkeypatch):
     chat.stt.continuous_listening_paused = False
     chat.stt.continuous_listening_paused_for_response = False
     chat.stt.recording = False
-    chat.stt.resultQueue = queue.Queue()
+    chat.stt.resultQueue = NotifyingQueue()
+    chat.stt.resultQueue.on_ready = chat.stt._notify_state
     chat.stt.listen_continuous = MagicMock()
     chat.stt.listen_once_start = MagicMock()
     chat.stt.listen_once_end = MagicMock()
@@ -144,7 +154,7 @@ def chat(monkeypatch):
 
 
 def test_failed_session_start_stops_capture_and_playback(chat):
-    chat._run_session = MagicMock(side_effect=RuntimeError("startup failure"))
+    chat._start_session = MagicMock(side_effect=RuntimeError("startup failure"))
     with pytest.raises(RuntimeError, match="startup failure"):
         ChatModule.Chat.run(chat)
     chat.stt.quit.assert_called_once()
@@ -177,21 +187,12 @@ def test_speaking_interrupts_once_and_holds_playback_until_transcription(chat, m
     chat.config['mute_during_response_var'] = True
     chat.stt.recording = True
     chat.tts.get_is_playing.return_value = True
-    ticks = 0
-
-    def tick(_duration):
-        nonlocal ticks
-        ticks += 1
-        if ticks <= 2:
-            assert not chat.stt.continuous_listening_paused_for_response
-        if ticks == 2:
-            chat.stt.recording = False
-            chat.stt.resultQueue.put(MagicMock(text='New orders'))
-        if ticks == 3:
-            raise KeyboardInterrupt
-
-    monkeypatch.setattr(ChatModule, 'sleep', tick)
-    ChatModule.Chat.run(chat)
+    for _ in range(2):
+        chat._process_ready()
+        assert not chat.stt.continuous_listening_paused_for_response
+    chat.stt.recording = False
+    chat.stt.resultQueue.put(MagicMock(text="New orders"))
+    chat._process_ready()
     chat.tts.set_playback_paused.assert_has_calls([call(True), call(False)])
     chat.assistant.interrupt_response.assert_called_once_with()
     chat.event_manager.add_user_speaking.assert_called_once_with()
@@ -217,25 +218,18 @@ def test_toggle_listening_preserves_manual_state_during_responses(
     )
     playing_states = [False, True, True, False, False, False, True, False]
     observed_states = []
-    chat.tts.get_is_playing.return_value = playing_states[0]
-
-    def tick(_duration):
+    chat._start_session()
+    for index, playing in enumerate(playing_states):
+        chat.tts.get_is_playing.return_value = playing
+        chat._process_ready()
         observed_states.append((
             chat.stt.continuous_listening_paused,
             chat.stt.continuous_listening_paused_for_response,
         ))
-        tick_index = len(observed_states) - 1
-        if tick_index in (0, 2, 4):
+        if index in (0, 2, 4):
             on_press, on_release = chat.controller_manager.register_hotkey.call_args.args[1:]
             on_press(None)
             on_release(None)
-        if len(observed_states) == len(playing_states):
-            raise KeyboardInterrupt
-        chat.tts.get_is_playing.return_value = playing_states[len(observed_states)]
-
-    monkeypatch.setattr(ChatModule, "sleep", tick)
-
-    ChatModule.Chat.run(chat)
 
     assert startup_states == [start_muted]
     manual_states = [
@@ -255,22 +249,16 @@ def test_push_to_mute_stays_muted_until_release_during_responses(chat, monkeypat
     chat.tts.get_is_playing.return_value = False
     observed_states = []
 
-    def tick(_duration):
+    chat._start_session()
+    on_press, on_release = chat.controller_manager.register_hotkey.call_args.args[1:]
+    for index, playing in enumerate((False, True, False, False)):
+        chat.tts.get_is_playing.return_value = playing
+        chat._process_ready()
         observed_states.append(chat.stt.continuous_listening_paused)
-        on_press, on_release = chat.controller_manager.register_hotkey.call_args.args[1:]
-        if len(observed_states) == 1:
+        if index == 0:
             on_press(None)
-            chat.tts.get_is_playing.return_value = True
-        elif len(observed_states) == 2:
-            chat.tts.get_is_playing.return_value = False
-        elif len(observed_states) == 3:
+        if index == 2:
             on_release(None)
-        else:
-            raise KeyboardInterrupt
-
-    monkeypatch.setattr(ChatModule, "sleep", tick)
-
-    ChatModule.Chat.run(chat)
 
     assert observed_states == [False, True, True, False]
 
@@ -286,7 +274,8 @@ def test_direct_chat_records_initialization_and_run_in_session_database(tmp_path
     try:
         monkeypatch.setattr(ChatModule.Chat, "_initialize", record)
         chat = ChatModule.Chat({}, MagicMock(), storage=worker)
-        chat.stt, chat.tts = MagicMock(), MagicMock()
+        for name in ("assistant", "stt", "tts", "controller_manager", "jn", "status_parser", "ed_keys", "event_manager"):
+            setattr(chat, name, MagicMock())
 
         def stop(*args, **kwargs):
             record()
@@ -300,17 +289,17 @@ def test_direct_chat_records_initialization_and_run_in_session_database(tmp_path
         worker.close()
 
 
-def test_chat_retries_busy_checkpoints_only(monkeypatch):
+def test_chat_retries_busy_checkpoints_only():
     events = MagicMock()
-    pause = MagicMock()
-    monkeypatch.setattr(ChatModule, "sleep", pause)
+    stopping = MagicMock()
+    stopping.wait.return_value = False
     events.process.side_effect = [ChatModule.CheckpointBusy("locked"), None]
-    ChatModule._process_events(events)
+    ChatModule._process_events(events, stopping)
     assert events.process.call_count == 2
-    pause.assert_called_once_with(0.25)
+    stopping.wait.assert_called_once_with(0.25)
     events.process.side_effect = ValueError("invalid event")
     with pytest.raises(ValueError, match="invalid event"):
-        ChatModule._process_events(events)
+        ChatModule._process_events(events, stopping)
 
 
 def test_status_reads_cached_systems_once_and_leaves_location_intact(chat):
@@ -348,3 +337,144 @@ def test_missing_quest_definition_falls_back_to_id_only_in_ui(monkeypatch):
     states = [{"active": True, "quest_id": "missing", "stage_id": "start"}]
     assert catalog.active_quests(states) == []
     assert catalog.active_quests(states, include_unknown=True)[0]["title"] == "missing"
+
+
+def test_async_session_drains_startup_and_cross_thread_inputs_in_priority_order(chat):
+    seen = []
+    chat.status_parser.status_queue.put("status")
+    chat.stt.resultQueue.put(MagicMock(text="transcript"))
+    chat.jn.events.put("journal")
+    chat.event_manager.add_status_event.side_effect = seen.append
+    chat.event_manager.add_conversation_event.side_effect = lambda role, text: seen.append(text)
+    chat.event_manager.add_game_event.side_effect = seen.append
+
+    def process():
+        seen.append("checkpoint")
+        if len(seen) == 4:
+            # Notifications during a pass must schedule another pass even after a burst.
+            chat.jn.events.put("later")
+            chat.jn.events.put("last")
+        else:
+            chat.stop()
+
+    chat._start_session = MagicMock(side_effect=lambda: setattr(chat, "_plugins_started", True))
+    chat.event_manager.process.side_effect = process
+
+    async def session():
+        await asyncio.wait_for(chat.run_async(), 3)
+
+    asyncio.run(session())
+    assert seen == ["status", "transcript", "journal", "checkpoint", "later", "last", "checkpoint"]
+    assert chat.jn.events.on_ready is None and chat.event_manager.incoming.on_ready is None
+    assert chat.stt._state_callback is None and chat.assistant.on_reply_finished is None
+    chat.tts.set_state_callback.assert_called_with(None)
+    chat.plugin_manager.on_chat_stop.assert_called_once_with(chat.plugin_helper)
+
+
+@pytest.mark.parametrize("source", ["event", "status", "journal", "microphone", "transcript", "playback", "reply"])
+def test_idle_chat_wakes_on_each_source_without_polling(chat, source):
+    chat._start_session = MagicMock()
+    processed = threading.Event()
+    chat.assistant.is_replying = False
+    chat.tts.get_is_playing.return_value = False
+    chat.event_manager.get_current_state.return_value = ([], {"tick": 1})
+    chat.assistant.reply.side_effect = lambda states: chat.stop()
+    chat.event_manager.process.side_effect = processed.set
+
+    async def session():
+        task = asyncio.create_task(chat.run_async())
+        try:
+            assert await asyncio.to_thread(processed.wait, 2)
+            await asyncio.sleep(0.15)
+            chat.event_manager.process.assert_called_once()
+            chat.assistant.reply_pending = True
+            notify = {
+                "event": lambda: chat.event_manager.incoming.put("event"),
+                "status": lambda: chat.status_parser.status_queue.put("status"),
+                "journal": lambda: chat.jn.events.put("journal"),
+                "microphone": chat.stt._notify_state,
+                "transcript": lambda: chat.stt.resultQueue.put(MagicMock(text="Hello")),
+                "playback": chat.tts.set_state_callback.call_args.args[0],
+                "reply": chat.assistant.on_reply_finished,
+            }[source]
+            await asyncio.to_thread(notify)
+            await asyncio.wait_for(task, 2)
+        finally:
+            chat.stop()
+            await task
+
+    asyncio.run(session())
+    chat.assistant.reply.assert_called_once_with({"tick": 1})
+
+
+def test_signal_coalesces_bursts_and_accepts_late_notifications_after_close():
+    async def scenario():
+        signal = SessionSignal()
+        await asyncio.to_thread(lambda: [signal.notify() for _ in range(20)])
+        await asyncio.wait_for(signal.wait(), 1)
+        assert not signal.ready.is_set()
+        signal.close()
+        return signal
+
+    asyncio.run(scenario()).notify()
+
+
+def test_stdin_eof_stops_the_session(chat, monkeypatch):
+    monkeypatch.setattr(ChatModule.sys, "stdin", io.StringIO(""))
+    emit = MagicMock()
+    monkeypatch.setattr(ChatModule, "emit_message", emit)
+    ChatModule.read_stdin(chat)
+    emit.assert_any_call("running_config", config=chat.config)
+    assert chat._stopping.is_set()
+
+
+def test_projection_deadline_wakes_quiet_session_on_same_worker(chat, monkeypatch):
+    monkeypatch.setattr(ChatModule.EventManager, "TIMER_INTERVAL", 0.02)
+    calls = []
+
+    def record(name):
+        calls.append((name, threading.get_ident()))
+
+    chat._start_session = lambda: record("start")
+    chat.event_manager.process.side_effect = lambda: record("process")
+
+    def tick():
+        record("timer")
+        chat.stop()
+
+    chat.event_manager.process_timer_tick.side_effect = tick
+
+    async def session():
+        await asyncio.wait_for(chat.run_async(), 2)
+
+    asyncio.run(session())
+    assert [name for name, _ in calls] == ["start", "process", "timer"]
+    assert len({thread for _, thread in calls}) == 1
+    assert calls[0][1] != threading.get_ident()
+
+
+def test_async_cancellation_stops_checkpoint_retries_and_detaches_workers(chat):
+    started = threading.Event()
+    chat._start_session = MagicMock()
+
+    def busy():
+        started.set()
+        raise ChatModule.CheckpointBusy("locked")
+
+    chat.event_manager.process.side_effect = busy
+
+    async def session():
+        task = asyncio.create_task(chat.run_async())
+        assert await asyncio.to_thread(started.wait, 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+
+    asyncio.run(session())
+    assert chat._signal is None and chat.jn.events.on_ready is None
+    chat.jn.close.assert_called_once()
+    chat.status_parser.close.assert_called_once()
+    chat.ed_keys.close.assert_called_once()
+    chat.stt.quit.assert_called_once()
+    chat.tts.quit.assert_called_once()
+    chat.assistant.reply.assert_not_called()

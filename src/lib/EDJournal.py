@@ -1,9 +1,9 @@
+from .Runtime import NotifyingQueue
 import io
 import json
 from os import listdir
 import os
 from os.path import join, isfile, getmtime
-from queue import Queue
 import threading
 from time import sleep
 import traceback
@@ -18,15 +18,15 @@ class JournalEntry(TypedDict):
 
 class EDJournal:
     def __init__(self, logs_path: str):
-        self.events: Queue[JournalEntry] = Queue()
+        self.events = NotifyingQueue[JournalEntry]()
         self.logs_path: str = logs_path
         
         self.historic_events: list[JournalEntry] = []
         self.load_history()
         
-        thread = threading.Thread(target=self._reading_loop)
-        thread.daemon = True
-        thread.start()
+        self._stop = threading.Event()
+        self.watch_thread = threading.Thread(target=self._reading_thread, daemon=True)
+        self.watch_thread.start()
     
     def get_event_id(self, log: str, file_index: int) -> str:
         return log.replace('\\', '/').split('/')[-1] + '.' + str(file_index).zfill(6)
@@ -89,31 +89,35 @@ class EDJournal:
                     continue
             log("debug", f"Loaded {len(self.historic_events)} historicevents from {latest_log}")
                 
+    def close(self) -> None:
+        self._stop.set()
+        self.watch_thread.join()
+
     def _reading_thread(self):
         backoff = 1
-        while True:
+        while not self._stop.is_set():
             try: 
                 self._reading_loop()
             except Exception as e:
                 log('error', 'An error occurred during journal processing', e, traceback.format_exc())
-                sleep(backoff)
+                self._stop.wait(backoff)
                 log('info', 'Attempting to restart journal processing after failure')
                 backoff *= 2
     
     def _reading_loop(self):
-        while True:
+        while not self._stop.is_set():
             latest_log = self.get_latest_log()
             if latest_log is None:
-                sleep(1)
+                self._stop.wait(1)
                 continue
             with open(latest_log, 'r', encoding='utf-8') as f:
                 file_index = 0
-                while True:
+                while not self._stop.is_set():
                     line = f.readline() # this is blocking, so we need to check if the file has changed somehow
                     if not line:
                         if latest_log != self.get_latest_log():
                             break
-                        sleep(0.01)
+                        self._stop.wait(0.01)
                         continue
 
                     file_index += 1 
@@ -126,9 +130,9 @@ class EDJournal:
                             continue
                         self.events.put(entry)
                     except json.JSONDecodeError:
-                        sleep(0.1)
+                        self._stop.wait(0.1)
                         continue
-            sleep(0.01)
+            self._stop.wait(0.01)
 
     def get_latest_log(self):
         try:

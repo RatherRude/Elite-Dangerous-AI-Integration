@@ -44,6 +44,8 @@ FALLBACK_STAGE_ID = "__fallback__"
 
 @final
 class Assistant:
+    on_reply_finished: Callable[[], None] | None = None
+
     def __init__(
         self,
         config: Config,
@@ -990,6 +992,9 @@ class Assistant:
             with self._turn_lock:
                 if self._is_current(generation):
                     self.is_replying = False
+                    notify = self.on_reply_finished
+                    if notify is not None:
+                        notify()
 
     def should_reply(self, states:dict[str, Any]):
         character = self.characters.primary_profile

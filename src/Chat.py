@@ -1,5 +1,6 @@
 import sys
-from functools import wraps
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from time import sleep
 from typing import Any, cast, final
 import os
@@ -69,6 +70,7 @@ from lib.Logger import show_chat_message, configure_stdio, bind_usage_recorder, 
 from lib.Projections import ProjectedStates, get_state_dict, registerProjections
 from lib.PluginHooks import PluginHooks
 from lib.PromptGenerator import NAV_ROUTE_LIMIT, PromptGenerator, StatusContext
+from lib.Runtime import SessionSignal
 from lib.STT import STT
 from lib.TTS import TTS
 from lib.StatusParser import StatusParser
@@ -119,7 +121,7 @@ def get_model_usage_history_payload(
         return {"error": str(e)}
 
 
-def _process_events(events: EventManager) -> None:
+def _process_events(events: EventManager, stopping: threading.Event) -> None:
     """Keep the session alive without processing newer input ahead of a busy batch."""
     delay = 0.25
     while True:
@@ -128,21 +130,16 @@ def _process_events(events: EventManager) -> None:
             return
         except CheckpointBusy as error:
             log("warn", "Event checkpoint busy, retrying", error)
-            sleep(delay)
+            if stopping.wait(delay):
+                return
             delay = min(delay * 2, 2.0)
-
-
-def _with_session_usage(method):
-    @wraps(method)
-    def run(self, *args, **kwargs):
-        with use_usage_recorder(self.model_usage_store.insert):
-            return method(self, *args, **kwargs)
-    return run
 
 
 @final
 class Chat:
     def __init__(self, config: Config, plugin_manager: PluginManager, *, storage: DatabaseWorker | None = None):
+        self._stopping = threading.Event()
+        self._signal: SessionSignal | None = None
         self.model_usage_store = storage.store(ModelUsageStore) if storage else ModelUsageStore()
         with use_usage_recorder(self.model_usage_store.insert):
             self._initialize(config, plugin_manager, storage)
@@ -347,6 +344,7 @@ class Chat:
 
         log("debug", "Initializing event manager...")
         self.event_manager = EventManager(
+            start_timer=False,
             storage=storage,
             game_events=self.enabled_game_events,
         )
@@ -624,18 +622,49 @@ class Chat:
             log("error", traceback.format_exc())
             return {"error": str(e)}
 
-    @_with_session_usage
     def run(self):
-        try:
-            self._run_session()
-        finally:
-            try:
-                self.stt.quit()
-            finally:
-                self.tts.quit()
-        self.plugin_manager.on_chat_stop(self.plugin_helper)
+        """Blocking entry point for the desktop process and existing callers."""
+        asyncio.run(self.run_async())
 
-    def _run_session(self):
+    def stop(self):
+        self._stopping.set()
+        signal = self._signal
+        if signal is not None:
+            signal.notify()
+
+    async def run_async(self):
+        # Keep synchronous plugins, projections and checkpoints on one worker.
+        loop = asyncio.get_running_loop()
+        with (
+            use_usage_recorder(self.model_usage_store.insert),
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="chat") as worker,
+        ):
+            def submit(method):
+                return loop.run_in_executor(worker, bind_usage_recorder(method))
+
+            self._plugins_started = False
+            try:
+                await submit(self._start_session)
+                if not self._stopping.is_set():
+                    await self._consume(submit)
+            finally:
+                self._stopping.set()
+                await submit(self._shutdown)
+
+    def _shutdown(self):
+        for close in (
+            self.controller_manager.close, self.assistant.interrupt_response, self.stt.quit, self.tts.quit,
+            self.jn.close, self.status_parser.close, self.ed_keys.close, self.event_manager.close,
+        ):
+            try:
+                close()
+            except Exception:
+                log("error", "Session shutdown failed", traceback.format_exc())
+
+        if self._plugins_started:
+            self.plugin_manager.on_chat_stop(self.plugin_helper)
+
+    def _start_session(self):
         show_chat_message(
             "info",
             f"Initializing CMDR {self.config['commander_name']}'s personal AI...\n",
@@ -710,7 +739,9 @@ class Chat:
             self.character.get("bounty_scanned_min_bounty_var", 1),
         )
 
-        _process_events(self.event_manager)
+        _process_events(self.event_manager, self._stopping)
+        if self._stopping.is_set():
+            return
 
         log("info", "Register actions...")
         hud_color_matrix = load_hud_color_matrix(self.config)
@@ -753,66 +784,80 @@ class Chat:
         show_chat_message("info", "Actions ready.")
 
         # Execute plugin helper ready hooks
+        self._plugins_started = True
         self.plugin_manager.on_chat_start(self.plugin_helper)
         show_chat_message("info", "Plugins ready.")
 
         # Cue the user that we're ready to go.
         show_chat_message("info", "System Ready.")
 
-        while True:
-            try:
-                status = None
-                # check status file for updates
-                while not self.status_parser.status_queue.empty():
-                    status = self.status_parser.status_queue.get()
-                    self.event_manager.add_status_event(status)
+    async def _consume(self, submit):
+        signal = self._signal = SessionSignal()
+        queues = (self.status_parser.status_queue, self.jn.events, self.event_manager.incoming)
+        for source in queues:
+            source.on_ready = signal.notify
+        self.stt.set_state_callback(signal.notify)
+        self.tts.set_state_callback(signal.notify)
+        self.assistant.on_reply_finished = signal.notify
+        try:
+            loop = asyncio.get_running_loop()
+            next_tick = loop.time() + EventManager.TIMER_INTERVAL
+            signal.notify()  # Drain inputs that arrived during startup.
+            while not self._stopping.is_set():
+                try:
+                    async with asyncio.timeout_at(next_tick):
+                        await signal.wait()
+                except TimeoutError:
+                    pass
+                if self._stopping.is_set():
+                    break
+                if loop.time() >= next_tick:
+                    try:
+                        await submit(self.event_manager.process_timer_tick)
+                    except Exception as error:
+                        log("error", "Error running projection timer", error, traceback.format_exc())
+                    if self._stopping.is_set():
+                        break
+                    next_tick = loop.time() + EventManager.TIMER_INTERVAL
+                await submit(self._process_ready)
+        finally:
+            signal.close()
+            self._signal = None
+            for source in queues:
+                source.on_ready = None
+            self.stt.set_state_callback(None)
+            self.tts.set_state_callback(None)
+            self.assistant.on_reply_finished = None
 
-                recording = self.stt.recording
-                self.stt.pause_continuous_listening_for_response(
-                    bool(self.config.get("mute_during_response_var"))
-                    and not recording
-                    and self.tts.get_is_playing()
-                )
+    def _process_ready(self):
+        """Preserve input priority and make one reply decision per wakeup."""
+        for status in self.status_parser.status_queue.drain():
+            self.event_manager.add_status_event(status)
 
-                if recording and not self.listening:
-                    self.listening = True
-                    self.tts.set_playback_paused(True)
-                    self.assistant.interrupt_response()
-                    self.event_manager.add_user_speaking()
+        recording = self.stt.recording
+        self.stt.pause_continuous_listening_for_response(
+            bool(self.config.get("mute_during_response_var")) and not recording and self.tts.get_is_playing()
+        )
+        if recording and not self.listening:
+            self.listening = True
+            self.tts.set_playback_paused(True)
+            self.assistant.interrupt_response()
+            self.event_manager.add_user_speaking()
 
-                # check STT result queue
-                while not self.stt.resultQueue.empty():
-                    text = self.stt.resultQueue.get().text
-                    self.submit_input(text)
+        for result in self.stt.resultQueue.drain():
+            self.submit_input(result.text)
+        for event in self.jn.events.drain():
+            self.event_manager.add_game_event(event)
+        _process_events(self.event_manager, self._stopping)
 
-                # check EDJournal files for updates
-                while not self.jn.events.empty():
-                    event = self.jn.events.get()
-                    self.event_manager.add_game_event(event)
+        if self.listening and not recording:
+            self.listening = False
+            self.tts.set_playback_paused(False)
 
-                _process_events(self.event_manager)
-
-                if self.listening and not recording:
-                    self.listening = False
-                    self.tts.set_playback_paused(False)
-
-                if (
-                    self.assistant.reply_pending
-                    and not self.assistant.is_replying
-                    and not self.listening
-                    and not self.stt.recording
-                    and not self.tts.get_is_playing()
-                ):
-                    _events, projected_states = self.event_manager.get_current_state()
-                    self.assistant.reply(projected_states)
-
-                # Infinite loops are bad for processors, must sleep.
-                sleep(0.1)
-            except KeyboardInterrupt:
-                break
-            except Exception as e:
-                log("error", e, traceback.format_exc())
-                break
+        if (not self._stopping.is_set() and self.assistant.reply_pending and not self.assistant.is_replying
+                and not self.listening and not self.stt.recording and not self.tts.get_is_playing()):
+            _, projected_states = self.event_manager.get_current_state()
+            self.assistant.reply(projected_states)
 
     def web_search(self, query: str):
         """Perform a web search using the assistant's action manager"""
@@ -930,10 +975,13 @@ def change_character(config: Config, manager: PluginManager, data: dict) -> Conf
 def read_stdin(chat: Chat):
     log("debug", "Reading stdin...")
     emit_message("command_ready")
-    emit_message("running_config", config=config)
+    emit_message("running_config", config=chat.config)
     while True:
-        line = sys.stdin.readline().strip()
-        if line:
+        line = sys.stdin.readline()
+        if not line:
+            chat.stop()
+            return
+        if line.strip():
             data = json.loads(line)
             if data.get("type") == "change_config":
                 partial = data.get("config")
@@ -1095,11 +1143,10 @@ if __name__ == "__main__":
         startup_phase = "waiting_for_start_signal"
         emit_message("command_ready")
         while True:
-            # print(f"Waiting for command...")
-            line = sys.stdin.readline().strip()
-            # print(f"Received command: {line}")
+            line = sys.stdin.readline()
             if not line:
-                continue
+                ed_keys.close()
+                sys.exit(0)
 
             try:
                 data = json.loads(line)
@@ -1201,7 +1248,8 @@ if __name__ == "__main__":
             except json.JSONDecodeError:
                 continue
 
-        # Once start signal received, initialize and run chat
+        # The chat session owns its own bindings watcher.
+        ed_keys.close()
         save_config(config)
         plugin_manager.on_settings_changed(config)
         emit_message("start")
@@ -1211,7 +1259,6 @@ if __name__ == "__main__":
         try:
             chat = Chat(config, plugin_manager, storage=storage)
             with use_usage_recorder(chat.model_usage_store.insert):
-                # run chat in a thread
                 stdin_thread = threading.Thread(target=bind_usage_recorder(read_stdin), args=(chat,), daemon=True)
                 stdin_thread.start()
 
@@ -1223,10 +1270,7 @@ if __name__ == "__main__":
 
                 log("debug", "Running chat...")
                 startup_phase = "running"
-                try:
-                    chat.run()
-                finally:
-                    chat.event_manager.close()
+                chat.run()
         finally:
             storage.close()
     except Exception as e:
