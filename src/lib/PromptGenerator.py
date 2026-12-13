@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import timedelta, datetime, timezone
 from functools import lru_cache
 from typing import Any, Callable, cast, Dict, Union, List, Optional
@@ -51,6 +52,14 @@ from .Event import (
     ProjectedEvent,
     QuestEvent,
 )
+from .GenerationContext import (
+    CharacterPrompt,
+    ContextAssembler,
+    LLMRequest,
+    QuestSnapshot,
+    SystemSnapshot,
+    json_value,
+)
 from .Logger import log, observe, PromptUsageStats
 
 # Add these new type definitions along with the other existing types
@@ -91,54 +100,54 @@ class PromptGenerator:
         self.weapon_types: list[dict] = weapon_types if weapon_types is not None else []
         self.quest_db = quest_db if quest_db is not None else QuestDatabase()
 
-        # Pad map for station docking positions
-        self.pad_map = {
-            "1":  {"clock": 6, "depth": "very front"},
-            "2":  {"clock": 6, "depth": "front"},
-            "3":  {"clock": 6, "depth": "back"},
-            "4":  {"clock": 6, "depth": "very back"},
-            "5":  {"clock": 7, "depth": "very front"},
-            "6":  {"clock": 7, "depth": "front"},
-            "7":  {"clock": 7, "depth": "back"},
-            "8":  {"clock": 7, "depth": "very back"},
-            "9":  {"clock": 8, "depth": "front"},
-            "10": {"clock": 8, "depth": "back"},
-            "11": {"clock": 9, "depth": "very front"},
-            "12": {"clock": 9, "depth": "front"},
-            "13": {"clock": 9, "depth": "center"},
-            "14": {"clock": 9, "depth": "back"},
-            "15": {"clock": 9, "depth": "very back"},
-            "16": {"clock": 10, "depth": "very front"},
-            "17": {"clock": 10, "depth": "front"},
-            "18": {"clock": 10, "depth": "back"},
-            "19": {"clock": 10, "depth": "very back"},
-            "20": {"clock": 11, "depth": "very front"},
-            "21": {"clock": 11, "depth": "front"},
-            "22": {"clock": 11, "depth": "back"},
-            "23": {"clock": 11, "depth": "very back"},
-            "24": {"clock": 12, "depth": "front"},
-            "25": {"clock": 12, "depth": "back"},
-            "26": {"clock": 1, "depth": "very front"},
-            "27": {"clock": 1, "depth": "front"},
-            "28": {"clock": 1, "depth": "center"},
-            "29": {"clock": 1, "depth": "back"},
-            "30": {"clock": 1, "depth": "very back"},
-            "31": {"clock": 2, "depth": "very front"},
-            "32": {"clock": 2, "depth": "front"},
-            "33": {"clock": 2, "depth": "back"},
-            "34": {"clock": 2, "depth": "very back"},
-            "35": {"clock": 3, "depth": "very front"},
-            "36": {"clock": 3, "depth": "front"},
-            "37": {"clock": 3, "depth": "center"},
-            "38": {"clock": 3, "depth": "back"},
-            "39": {"clock": 4, "depth": "front"},
-            "40": {"clock": 4, "depth": "back"},
-            "41": {"clock": 5, "depth": "very front"},
-            "42": {"clock": 5, "depth": "front"},
-            "43": {"clock": 5, "depth": "center"},
-            "44": {"clock": 5, "depth": "back"},
-            "45": {"clock": 5, "depth": "very back"}
-        }
+    # Pad map for station docking positions
+    pad_map = {
+        "1":  {"clock": 6, "depth": "very front"},
+        "2":  {"clock": 6, "depth": "front"},
+        "3":  {"clock": 6, "depth": "back"},
+        "4":  {"clock": 6, "depth": "very back"},
+        "5":  {"clock": 7, "depth": "very front"},
+        "6":  {"clock": 7, "depth": "front"},
+        "7":  {"clock": 7, "depth": "back"},
+        "8":  {"clock": 7, "depth": "very back"},
+        "9":  {"clock": 8, "depth": "front"},
+        "10": {"clock": 8, "depth": "back"},
+        "11": {"clock": 9, "depth": "very front"},
+        "12": {"clock": 9, "depth": "front"},
+        "13": {"clock": 9, "depth": "center"},
+        "14": {"clock": 9, "depth": "back"},
+        "15": {"clock": 9, "depth": "very back"},
+        "16": {"clock": 10, "depth": "very front"},
+        "17": {"clock": 10, "depth": "front"},
+        "18": {"clock": 10, "depth": "back"},
+        "19": {"clock": 10, "depth": "very back"},
+        "20": {"clock": 11, "depth": "very front"},
+        "21": {"clock": 11, "depth": "front"},
+        "22": {"clock": 11, "depth": "back"},
+        "23": {"clock": 11, "depth": "very back"},
+        "24": {"clock": 12, "depth": "front"},
+        "25": {"clock": 12, "depth": "back"},
+        "26": {"clock": 1, "depth": "very front"},
+        "27": {"clock": 1, "depth": "front"},
+        "28": {"clock": 1, "depth": "center"},
+        "29": {"clock": 1, "depth": "back"},
+        "30": {"clock": 1, "depth": "very back"},
+        "31": {"clock": 2, "depth": "very front"},
+        "32": {"clock": 2, "depth": "front"},
+        "33": {"clock": 2, "depth": "back"},
+        "34": {"clock": 2, "depth": "very back"},
+        "35": {"clock": 3, "depth": "very front"},
+        "36": {"clock": 3, "depth": "front"},
+        "37": {"clock": 3, "depth": "center"},
+        "38": {"clock": 3, "depth": "back"},
+        "39": {"clock": 4, "depth": "front"},
+        "40": {"clock": 4, "depth": "back"},
+        "41": {"clock": 5, "depth": "very front"},
+        "42": {"clock": 5, "depth": "front"},
+        "43": {"clock": 5, "depth": "center"},
+        "44": {"clock": 5, "depth": "back"},
+        "45": {"clock": 5, "depth": "very back"}
+    }
 
     def announce_pad(self, pad_number):
         """Generate a detailed description of the landing pad location."""
@@ -2990,29 +2999,40 @@ class PromptGenerator:
 
         return active_mode, status_info
 
-    def _get_active_quest_entries(self) -> list[dict[str, Any]]:
+    def _read_active_quests(self) -> tuple[QuestSnapshot, ...]:
         quest_states = [state for state in self.quest_db.get_all() if state["active"]]
         if not quest_states:
-            return []
+            return ()
         catalog = self._load_quest_catalog()
-        entries: list[dict[str, Any]] = []
+        quests: list[QuestSnapshot] = []
         for state in quest_states:
-            quest_def = catalog.get(state["quest_id"])
-            if not quest_def:
+            quest_id = state["quest_id"]
+            stage_id = state["stage_id"]
+            definition = catalog.get(quest_id)
+            if not definition:
                 continue
-            stage_def = self._find_stage_def(quest_def, state["stage_id"])
-            quest_title = quest_def.get("title", state["quest_id"])
-            quest_description = quest_def.get("description")
-            stage_title = stage_def.get("description") if stage_def else state["stage_id"]
-            instructions = stage_def.get("instructions") if stage_def else None
+            stage = self._find_stage_def(definition, stage_id) or {}
+            quests.append(QuestSnapshot(
+                quest_id=quest_id,
+                stage_id=stage_id,
+                title=definition.get("title") or quest_id,
+                description=definition.get("description"),
+                stage_title=stage.get("description"),
+                instructions=stage.get("instructions"),
+            ))
+        return tuple(quests)
+
+    def _get_active_quest_entries(self, quests: tuple[QuestSnapshot, ...] | None = None) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = []
+        for quest in self._read_active_quests() if quests is None else quests:
             entry: dict[str, Any] = {
-                "Quest": quest_title,
-                "Stage": stage_title or state["stage_id"],
+                "Quest": quest.title,
+                "Stage": quest.stage_title or quest.stage_id,
             }
-            if quest_description:
-                entry["Description"] = quest_description
-            if instructions:
-                entry["Instructions"] = instructions
+            if quest.description:
+                entry["Description"] = quest.description
+            if quest.instructions:
+                entry["Instructions"] = quest.instructions
             entries.append(entry)
         return entries
 
@@ -3042,7 +3062,18 @@ class PromptGenerator:
         return quests
 
     def generate_status_message(self, projected_states: ProjectedStates, search_agent_context: bool = False):
+        return self._render_status_message(projected_states, search_agent_context)
+
+    def _render_status_message(
+        self,
+        projected_states: ProjectedStates,
+        search_agent_context: bool = False,
+        request: LLMRequest | None = None,
+    ):
         status_entries: list[tuple[str, Any]] = []
+        local_time = datetime.fromisoformat(request.captured_at) if request else datetime.now().astimezone()
+        current_time = local_time.astimezone(timezone.utc)
+        systems = {system.name: system for system in request.systems} if request else {}
 
         current_status = get_state_dict(projected_states, 'CurrentStatus')
         status_fuel = current_status.get('Fuel')
@@ -3094,7 +3125,6 @@ class PromptGenerator:
             ship_display.pop('Fighters', None)
         else:
             # Calculate remaining seconds for fighters being rebuilt
-            current_time = datetime.now(timezone.utc)
             processed_fighters = []
             
             for fighter in fighters:
@@ -3296,8 +3326,8 @@ class PromptGenerator:
                 # Add the loadout information to status entries
                 ship_display['Loadout'] = loadout_display
                 
-        ship_display["player_time"] = (datetime.now()).strftime('%Y-%m-%d %H:%M')
-        ship_display["elite_time"] = str(datetime.now().year + 1286) + (datetime.now()).strftime('-%m-%d %H:%M')
+        ship_display["player_time"] = local_time.strftime('%Y-%m-%d %H:%M')
+        ship_display["elite_time"] = str(local_time.year + 1286) + local_time.strftime('-%m-%d %H:%M')
 
         status_entries.append(("Main Ship", ship_display))
 
@@ -3316,17 +3346,27 @@ class PromptGenerator:
             # Direct lookup from system database instead of SystemInfo projection
             if system_name:
                 # Get system info from system database
-                raw_system_info = self.system_db.get_system_info(system_name, async_fetch=True)
+                system = systems.get(system_name)
+                raw_system_info = (
+                    (system.information if system else None) if request
+                    else self.system_db.get_system_info(system_name, async_fetch=True)
+                )
                 if raw_system_info and not isinstance(raw_system_info, str):
                     system_info = self.format_system_info(raw_system_info)
 
                 # Get stations from system database
                 if not search_agent_context:
-                    stations_data = self.system_db.get_stations(system_name)
+                    stations_data = (
+                        (system.stations if system else None) if request
+                        else self.system_db.get_stations(system_name)
+                    )
                     if stations_data:
                         stations_info = self.format_stations_data(stations_data)
 
-                    bodies_data = self.system_db.get_bodies(system_name)
+                    bodies_data = (
+                        (system.bodies if system else None) if request
+                        else self.system_db.get_bodies(system_name)
+                    )
                     if bodies_data:
                         bodies_info = self.format_bodies_data(bodies_data)
 
@@ -3403,7 +3443,11 @@ class PromptGenerator:
                 # Try to get additional info from system database
                 system_name = system_data.get("StarSystem") if isinstance(system_data, dict) else getattr(system, 'StarSystem', None)
                 if system_name:
-                    raw_system_info = self.system_db.get_system_info(system_name, async_fetch=True)
+                    resolved = systems.get(system_name)
+                    raw_system_info = (
+                        (resolved.information if resolved else None) if request
+                        else self.system_db.get_system_info(system_name, async_fetch=True)
+                    )
                     if raw_system_info and not isinstance(raw_system_info, str):
                         # Use the formatter which now returns display-ready data
                         formatted_info = self.format_system_info(raw_system_info)
@@ -3459,7 +3503,6 @@ class PromptGenerator:
         # Show modules in transit to current system
         if len(storedModules.get('ItemsInTransit', [])) > 0:
             current_system = location_info.get('StarSystem')
-            current_time = datetime.now(timezone.utc)
 
             def format_time_remaining(seconds):
                 """Format seconds into human-readable time"""
@@ -3505,7 +3548,6 @@ class PromptGenerator:
         storedShips = get_state_dict(projected_states, 'StoredShips')
         if len(storedShips.get('ShipsInTransit', [])) > 0:
             current_system = location_info.get('StarSystem')
-            current_time = datetime.now(timezone.utc)
 
             def format_time_remaining(seconds):
                 """Format seconds into human-readable time"""
@@ -3559,7 +3601,7 @@ class PromptGenerator:
         if missions_info and 'Active' in missions_info:
             status_entries.append(("Active missions", missions_info))
 
-        active_quest_entries = self._get_active_quest_entries()
+        active_quest_entries = self._get_active_quest_entries(request.quests if request else None)
         if active_quest_entries and len(active_quest_entries) > 0:
             if len(active_quest_entries) == 1:
                 status_entries.append(("Active quest", active_quest_entries[0]))
@@ -3670,11 +3712,14 @@ class PromptGenerator:
                 status_entries.append(("Available Engineers and their home system", available_engineers))
         
         # Process plugin status messages
-        for status_generator in self.registered_status_generators:
-            try:
-                status_entries += status_generator(projected_states)
-            except Exception as e:
-                log('error', f"Error executing status generator: {e}", traceback.format_exc())
+        if request:
+            status_entries.extend(
+                (contribution.key, contribution.content)
+                for contribution in request.contributions
+                if contribution.kind == "status"
+            )
+        else:
+            status_entries.extend(self._collect_status_contributions(projected_states))
 
         def float_representer(dumper, value):
             text = '{:.3f}'.format(value)
@@ -3694,14 +3739,110 @@ class PromptGenerator:
         # Format and return the final status message
         return "\n\n".join(['# '+entry[0]+'\n' + yaml.dump(entry[1], Dumper=CustomDumper, sort_keys=False) for entry in status_entries])
 
-    # TODO use events as passed from db, not in mem copy, pending (new not yet reated to), short_term (reacted to but not yet part of summary memory), memories (historc summaries of events)
+    def _collect_status_contributions(self, projected_states: ProjectedStates, *, detached: bool = False) -> list[tuple[str, Any]]:
+        entries: list[tuple[str, Any]] = []
+        for generator in self.registered_status_generators:
+            try:
+                entries.extend(generator(deepcopy(projected_states) if detached else projected_states))
+            except Exception as e:
+                log("error", f"Error executing status generator: {e}", traceback.format_exc())
+        return entries
+
+    def _collect_event_contributions(self, event: Event, *, detached: bool = False) -> list[str]:
+        contributions: list[str] = []
+        for handler in self.registered_prompt_event_handlers:
+            try:
+                result = handler(deepcopy(event) if detached else event)
+                if result:
+                    contributions.append(str(result))
+            except Exception as e:
+                log("error", f"Error executing prompt event handler for {event}: {e}", traceback.format_exc())
+        return contributions
+
+    def _read_systems(self, projected_states: ProjectedStates) -> tuple[SystemSnapshot, ...]:
+        local_system = get_state_dict(projected_states, "Location").get("StarSystem")
+        route = get_state_dict(projected_states, "NavInfo").get("NavRoute") or []
+        system_names = dict.fromkeys([local_system, *(system.get("StarSystem") for system in route[:20])])
+        systems = []
+        for name in system_names:
+            if not name:
+                continue
+            systems.append(SystemSnapshot(
+                name=name,
+                information=json_value(self.system_db.get_system_info(name, async_fetch=True)),
+                stations=json_value(self.system_db.get_stations(name)) if name == local_system else None,
+                bodies=json_value(self.system_db.get_bodies(name)) if name == local_system else None,
+            ))
+        return tuple(systems)
+
+    def _character_prompts(self) -> tuple[CharacterPrompt, ...]:
+        if isinstance(self.character_prompt, CharacterManager):
+            return tuple(CharacterPrompt(name=name, prompt=prompt)
+                         for name, prompt in self.character_prompt.active_prompts)
+        return (CharacterPrompt(prompt=self.character_prompt),)
+
+    def context_assembler(self) -> ContextAssembler:
+        return ContextAssembler(
+            commander_name=self.commander_name,
+            character_prompts=self._character_prompts,
+            important_game_events=self.important_game_events,
+            disabled_game_events=self.disabled_game_events,
+            weapon_types=self.weapon_types,
+            quests=self._read_active_quests,
+            systems=self._read_systems,
+            event_text=lambda event: self._collect_event_contributions(event, detached=True),
+            status_text=lambda states: self._collect_status_contributions(states, detached=True),
+        )
+
+    @classmethod
+    def format_request(cls, request: LLMRequest) -> tuple[list[dict[str, str]], PromptUsageStats]:
+        """Render a captured request without opening stores or calling plugins."""
+        request = request.model_copy(deep=True)
+        formatter = cls.__new__(cls)
+        formatter.commander_name = request.commander_name
+        formatter.character_prompt = request.characters[0].prompt
+        formatter.important_game_events = list(request.important_game_events)
+        formatter.disabled_game_events = list(request.disabled_game_events)
+        formatter.weapon_types = list(request.weapon_types)
+        events = [snapshot.to_legacy_event() for snapshot in request.events]
+        pending_ids = set(request.pending_event_ids)
+        pending = [event for event, snapshot in zip(events, request.events) if snapshot.id in pending_ids]
+        memories = [
+            MemoryEvent(content=memory.content, metadata=memory.metadata, embedding=[], timestamp=request.captured_at)
+            for memory in request.memories
+        ]
+        return formatter._render_prompt(events, cast(ProjectedStates, request.projected_states), pending, memories, request)
+
+    def render_request(self, request: LLMRequest) -> tuple[list[dict[str, str]], PromptUsageStats]:
+        messages, usage = self.format_request(request)
+        self._record_prompt_reuse(messages, usage)
+        return messages, usage
+
     @observe()
     def generate_prompt(self, events: list[Event], projected_states: ProjectedStates, pending_events: list[Event], memories: list[MemoryEvent]) -> tuple[list[dict[str, str]], PromptUsageStats]:
-        # Fine the most recent event
-        last_event = events[-1]
-        reference_time = datetime.fromisoformat(last_event.content.get('timestamp') if isinstance(last_event, GameEvent) else last_event.timestamp)
+        messages, usage = self._render_prompt(events, projected_states, pending_events, memories)
+        self._record_prompt_reuse(messages, usage)
+        return messages, usage
+
+    def _render_prompt(self, events: list[Event], projected_states: ProjectedStates, pending_events: list[Event], memories: list[MemoryEvent], request: LLMRequest | None = None) -> tuple[list[dict[str, str]], PromptUsageStats]:
+        def event_timestamp(event: Event) -> str:
+            if isinstance(event, GameEvent):
+                return event.content.get("timestamp") or event.timestamp
+            return event.timestamp
+
+        reference_timestamp = event_timestamp(events[-1]) if events else (
+            request.captured_at if request else datetime.now(timezone.utc).isoformat()
+        )
+        reference_time = datetime.fromisoformat(reference_timestamp)
         if not reference_time.tzinfo:
             reference_time = reference_time.astimezone()
+
+        event_contributions: dict[str, list[str]] = {}
+        pending_ids = {id(event) for event in pending_events}
+        if request:
+            for contribution in request.contributions:
+                if contribution.kind == "event":
+                    event_contributions.setdefault(contribution.key, []).append(str(contribution.content))
 
         # Collect the last 50 conversational pieces
         conversational_pieces: list = list()
@@ -3709,15 +3850,15 @@ class PromptGenerator:
         # Initialize usage stats
         usage_stats = PromptUsageStats()
 
-        for event in events[::-1]:
+        for index in reversed(range(len(events))):
             if len(conversational_pieces) >= 50:
                 break
+            event = events[index]
             if isinstance(event, PluginEvent) and event.has_conversation_line:
                 continue
 
-            is_pending = event in pending_events
-            event_time = datetime.fromisoformat(
-                event.content.get('timestamp') if isinstance(event, GameEvent) else event.timestamp)
+            is_pending = id(event) in pending_ids if request else event in pending_events
+            event_time = datetime.fromisoformat(event_timestamp(event))
             if not event_time.tzinfo:
                 event_time = event_time.astimezone()
 
@@ -3772,23 +3913,25 @@ class PromptGenerator:
                 tool_messages = self.tool_messages(event)
                 conversational_pieces += tool_messages
 
-            for handler in self.registered_prompt_event_handlers:
-                try:
-                    res = handler(event)
-                    if res:
-                        piece = {
-                            "role": "user",
-                            "content": f"[External Event, {time_offset}] {res}",
-                        }
-                        conversational_pieces += [piece]
-                except Exception as e:
-                    log('error', f"Error executing prompt event handler for {event}: {e}", traceback.format_exc())
+            contributions = (
+                event_contributions.get(request.events[index].id, [])
+                if request else self._collect_event_contributions(event)
+            )
+            for contribution in contributions:
+                piece = {
+                    "role": "user",
+                    "content": f"[External Event, {time_offset}] {contribution}",
+                }
+                conversational_pieces.append(piece)
             
             # If we added a single piece, add its length to history
             if piece:
                 usage_stats.conversation_chars += len(json.dumps(piece))
 
-        status_msg_content = self.generate_status_message(projected_states)
+        status_msg_content = (
+            self._render_status_message(projected_states, request=request)
+            if request else self.generate_status_message(projected_states)
+        )
         usage_stats.status_chars = len(status_msg_content)
         conversational_pieces.append(
             {
@@ -3847,9 +3990,10 @@ class PromptGenerator:
             log('error', 'Invalid character prompt, please keep the {commander_name} placeholder in the prompt.')
 
         conversational_pieces.reverse()  # Restore the original order
+        return conversational_pieces, usage_stats
 
-        #log('debug', 'states', json.dumps(projected_states))
-        prompt_json = json.dumps(conversational_pieces)
+    def _record_prompt_reuse(self, messages: list[dict[str, str]], usage_stats: PromptUsageStats) -> None:
+        prompt_json = json.dumps(messages)
         log('debug', 'conversation', prompt_json)
         if self.previous_prompt_json:
             # find first changed character position, debug log the previous and next 30 characters
@@ -3862,8 +4006,6 @@ class PromptGenerator:
                     break
         self.previous_prompt_json = prompt_json
 
-        return conversational_pieces, usage_stats
-    
     def register_prompt_event_handler(self, prompt_event_handler: Callable[[Event], str|None]):
         self.registered_prompt_event_handlers.append(prompt_event_handler)
     

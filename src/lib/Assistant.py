@@ -1,5 +1,6 @@
 import json
 import traceback
+from uuid import uuid4
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -7,6 +8,7 @@ from datetime import datetime
 from openai.types.chat import ChatCompletionMessageToolCall
 from time import time
 
+from .GenerationContext import ContextAssembler, ToolDefinition
 from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage, LLMResponse
 from .Logger import bind_usage_recorder
 from .Logger import (
@@ -54,6 +56,7 @@ class Assistant:
         characters: CharacterManager | None = None,
         *,
         quest_db: QuestDatabase | None = None,
+        context_assembler: ContextAssembler | None = None,
     ):
         self.characters = characters if characters is not None else CharacterManager(config)
         self.config = config
@@ -64,6 +67,7 @@ class Assistant:
         self.llmModel = llmModel
         self.tts = tts
         self.prompt_generator = prompt_generator
+        self.context_assembler = context_assembler if context_assembler is not None else prompt_generator.context_assembler()
         self.embeddingModel = embeddingModel
         self._turn_lock = event_manager.processing_lock
         self._generation = 0
@@ -924,7 +928,6 @@ class Assistant:
 
             log('debug', 'Starting reply...')
             max_conversation_processed = max([event.processed_at for event in events]+[0.0])
-            prompt, prompt_usage = self.prompt_generator.generate_prompt(events=events, projected_states=projected_states, pending_events=new_events, memories=memories)
 
             user_input: list[str] = [event.content for event in new_events if isinstance(event, ConversationEvent) and event.kind == 'user']
             tool_uses: int = len([event for event in new_events if event.kind == 'tool'])
@@ -990,6 +993,17 @@ class Assistant:
                     if not self._is_current(generation):
                         return
                 try:
+                    request = self.context_assembler.prepare_request(
+                        events=events, projected_states=projected_states, pending_events=new_events, memories=memories,
+                        generation_id=uuid4().hex,
+                        event_revision=max_conversation_processed,
+                        tools=tuple(ToolDefinition.model_validate(tool["function"]) for tool in tool_list),
+                        tool_choice="auto" if tool_list else "none",
+                    )
+                    prompt, prompt_usage = self.prompt_generator.render_request(request)
+                    with self._turn_lock:
+                        if not self._is_current(generation):
+                            return
                     response_text, response_actions, model_usage = self.llmModel.generate(
                         messages=prompt,
                         tools=tool_list,  # pyright: ignore[reportArgumentType]

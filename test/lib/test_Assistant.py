@@ -43,7 +43,8 @@ def make_assistant(events):
     assistant.action_manager = ActionManager()
     assistant.action_manager.registerAction("testAction", "Test", {}, lambda args, states: "done", "global")
     assistant.prompt_generator = MagicMock()
-    assistant.prompt_generator.generate_prompt.return_value = ([{"role": "user", "content": "context"}], PromptUsageStats())
+    assistant.context_assembler = MagicMock()
+    assistant.prompt_generator.render_request.return_value = ([{"role": "user", "content": "context"}], PromptUsageStats())
     assistant.llmModel = MagicMock()
     assistant.llmModel.generate.return_value = (None, None, ModelUsageStats())
     assistant.tts = MagicMock()
@@ -139,7 +140,21 @@ def test_user_requests_and_tool_followups_offer_enabled_tools(event):
 
     assistant.reply_thread({})
 
+    prepared = assistant.context_assembler.prepare_request.call_args.kwargs
+    assert [tool.name for tool in prepared["tools"]] == ["testAction"]
+    assert prepared["tool_choice"] == "auto"
+    assert prepared["generation_id"]
     assert [tool["function"]["name"] for tool in assistant.llmModel.generate.call_args.kwargs["tools"]] == ["testAction"]
+
+
+def test_interruption_during_context_capture_prevents_generation():
+    assistant = make_assistant([ConversationEvent(kind="user", content="Hello", responded_at=None)])
+    assistant.context_assembler.prepare_request.side_effect = lambda **kwargs: assistant.interrupt_response()
+
+    assistant.reply_thread({})
+
+    assistant.context_assembler.prepare_request.assert_called_once()
+    assistant.llmModel.generate.assert_not_called()
 
 
 def test_unavailable_model_tool_call_is_not_executed_or_turned_into_a_followup():
@@ -206,7 +221,8 @@ def test_replacement_starts_before_obsolete_request_releases_and_keeps_unanswere
         assert release_new.wait(3)
         return 'Updated reply', None, ModelUsageStats()
 
-    assistant.prompt_generator.generate_prompt.side_effect = prompt
+    assistant.context_assembler.prepare_request.side_effect = prompt
+    assistant.prompt_generator.render_request.side_effect = lambda prepared: prepared
     assistant.llmModel.generate.side_effect = generate
     old = assistant.reply({})
     assert old is not None

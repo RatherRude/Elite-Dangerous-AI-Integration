@@ -360,6 +360,7 @@ class Chat:
             llmModel=self.llmModel,
             tts=self.tts,
             prompt_generator=self.prompt_generator,
+            context_assembler=self.prompt_generator.context_assembler(),
             embeddingModel=self.embeddingModel,
             disabled_game_events=disabled_events,
             quest_db=self.quest_database,
