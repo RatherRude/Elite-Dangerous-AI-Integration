@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import timedelta, datetime, timezone
 from functools import lru_cache
-from typing import Any, Callable, cast, Dict, Union, List, Optional
+from typing import Any, cast, Dict, Union, List, Optional
 import random
 import math
 
@@ -14,6 +14,7 @@ import json
 from .Projections import get_state_dict, ProjectedStates
 from .projections.loadout import VOICE_DAMAGE_THRESHOLD
 from .CharacterManager import CharacterManager
+from .PluginHooks import PluginHooks
 
 from .EventModels import (
     ApproachBodyEvent, ApproachSettlementEvent, BookTaxiEvent, BountyEvent, BuyExplorationDataEvent, CommanderEvent, CommitCrimeEvent,
@@ -83,9 +84,9 @@ class PromptGenerator:
         important_game_events: list[str],
         weapon_types: list[dict] | None = None,
         disabled_game_events: list[str] | None = None,
+        *, plugin_hooks: PluginHooks | None = None,
     ):
-        self.registered_prompt_event_handlers: list[Callable[[Event], str|None]] = []
-        self.registered_status_generators: list[Callable[[ProjectedStates], list[tuple[str, Any]]]] = []
+        self.plugin_hooks = plugin_hooks if plugin_hooks is not None else PluginHooks()
         self.commander_name = commander_name
         self.character_prompt = character_prompt
         self.important_game_events = important_game_events
@@ -3610,12 +3611,7 @@ class PromptGenerator:
             if available_engineers:
                 status_entries.append(("Available Engineers and their home system", available_engineers))
         
-        # Process plugin status messages
-        for status_generator in self.registered_status_generators:
-            try:
-                status_entries += status_generator(projected_states)
-            except Exception as e:
-                log('error', f"Error executing status generator: {e}", traceback.format_exc())
+        status_entries.extend(self.plugin_hooks.status_entries(projected_states))
 
         def float_representer(dumper, value):
             text = '{:.3f}'.format(value)
@@ -3716,18 +3712,11 @@ class PromptGenerator:
                 tool_messages = self.tool_messages(event)
                 conversational_pieces += tool_messages
 
-            for handler in self.registered_prompt_event_handlers:
-                try:
-                    res = handler(event)
-                    if res:
-                        piece = {
-                            "role": "user",
-                            "content": f"[External Event, {time_offset}] {res}",
-                        }
-                        conversational_pieces += [piece]
-                except Exception as e:
-                    log('error', f"Error executing prompt event handler for {event}: {e}", traceback.format_exc())
-            
+            if isinstance(event, PluginEvent):
+                for text in self.plugin_hooks.event_prompts(event):
+                    piece = {"role": "user", "content": f"[External Event, {time_offset}] {text}"}
+                    conversational_pieces.append(piece)
+
             # If we added a single piece, add its length to history
             if piece:
                 usage_stats.conversation_chars += len(json.dumps(piece))
@@ -3808,12 +3797,6 @@ class PromptGenerator:
 
         return conversational_pieces, usage_stats
     
-    def register_prompt_event_handler(self, prompt_event_handler: Callable[[Event], str|None]):
-        self.registered_prompt_event_handlers.append(prompt_event_handler)
-    
-    def register_status_generator(self, status_generator: Callable[[dict[str, dict]], list[tuple [str, Any]]]):
-        self.registered_status_generators.append(status_generator)
-
     def format_system_info(self, system_info: dict) -> dict:
         """
         Format system info into a structured template suitable for direct display

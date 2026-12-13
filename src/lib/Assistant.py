@@ -24,6 +24,7 @@ from .Database import QuestDatabase, QuestState
 from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, PluginEvent, ProjectedEvent, MemoryEvent, QuestEvent
 from .EventManager import EventManager
 from .ActionManager import ActionManager
+from .PluginHooks import PluginHooks
 from .PromptGenerator import PromptGenerator, StatusContext
 from .TTS import TTS, TTSLine
 from typing import Any, Callable, TYPE_CHECKING, final
@@ -53,6 +54,7 @@ class Assistant:
         disabled_game_events: list[str] | None = None,
         characters: CharacterManager | None = None,
         *,
+        plugin_hooks: PluginHooks,
         get_status_context: Callable[[ProjectedStates], StatusContext],
         quest_db: QuestDatabase | None = None,
     ):
@@ -73,7 +75,7 @@ class Assistant:
         self.is_replying = False
         self.reply_pending = False
         self.pending: list[Event] = []
-        self.registered_should_reply_handlers: list[Callable[[Event, dict[str, Any]], bool | None]] = []
+        self.plugin_hooks = plugin_hooks
         self.is_summarizing = False
         self.short_term_memories = []
         self.quest_db = quest_db if quest_db is not None else QuestDatabase()
@@ -1130,20 +1132,10 @@ class Assistant:
                 if 'quest' in self.enabled_game_events:
                     return True
 
-            # run should_reply handlers for each plugin
-            for handler in self.registered_should_reply_handlers:
-                should_reply_according_to_plugins = handler(event, states)
-                if should_reply_according_to_plugins :
-                    return True
-                elif should_reply_according_to_plugins is False:
-                    pass
-                else:
-                    continue
+            if isinstance(event, PluginEvent) and self.plugin_hooks.should_reply(event):
+                return True
 
         return False
-    
-    def register_should_reply_handler(self, handler: Callable[[Event, ProjectedStates], bool | None]):
-        self.registered_should_reply_handlers.append(handler)
 
     @observe()
     def web_search(self, query: str, projected_states: ProjectedStates):

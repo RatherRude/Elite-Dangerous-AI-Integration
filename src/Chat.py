@@ -67,6 +67,7 @@ from lib.Event import (
 )
 from lib.Logger import show_chat_message, configure_stdio, bind_usage_recorder, use_usage_recorder
 from lib.Projections import ProjectedStates, get_state_dict, registerProjections
+from lib.PluginHooks import PluginHooks
 from lib.PromptGenerator import NAV_ROUTE_LIMIT, PromptGenerator, StatusContext
 from lib.STT import STT
 from lib.TTS import TTS
@@ -334,10 +335,12 @@ class Chat:
         log("debug", "Initializing status parser...")
         self.status_parser = StatusParser(get_ed_journals_path(config))
         log("debug", "Initializing prompt generator...")
+        plugin_hooks = PluginHooks()
         self.prompt_generator = PromptGenerator(
             self.config["commander_name"],
             self.characters,
             important_game_events=self.enabled_game_events,
+            plugin_hooks=plugin_hooks,
             weapon_types=cast(list[dict], self.config.get("weapon_types", [])),
             disabled_game_events=disabled_events,
         )
@@ -358,6 +361,7 @@ class Chat:
             tts=self.tts,
             prompt_generator=self.prompt_generator,
             get_status_context=self.get_status_context,
+            plugin_hooks=plugin_hooks,
             embeddingModel=self.embeddingModel,
             disabled_game_events=disabled_events,
             quest_db=self.quest_database,
@@ -376,7 +380,7 @@ class Chat:
 
         self.plugin_helper = PluginHelper(
             self.plugin_manager,
-            self.prompt_generator,
+            plugin_hooks,
             config,
             self.action_manager,
             self.event_manager,
