@@ -3,12 +3,12 @@ import time
 import urllib.parse
 import traceback
 import requests
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Protocol, TypeVar
 import asyncio
 import aiohttp
 import threading
 
-from .Database import get_connection
+from .Database import ConnectionProvider, default_connection_provider
 from .Event import Event, GameEvent
 from .Logger import log
 
@@ -16,31 +16,40 @@ from .Logger import log
 EDSM_USER_AGENT = "COVAS:NEXT"
 
 
-class SystemDatabase:
-    """A class for storing and retrieving system-specific data with EDSM integration"""
+_DatabaseResult = TypeVar("_DatabaseResult")
 
-    def __init__(self):
-        """Initialize the system database"""
-        self._initialize_store()
-        
+
+class DatabaseOperationRunner(Protocol):
+    def __call__(self, operation: Callable[[], _DatabaseResult], /) -> _DatabaseResult: ...
+
+
+class SystemDatabase:
+    """A local systems cache and the remote services used to populate it."""
+
+    def __init__(
+        self,
+        *,
+        connection_provider: ConnectionProvider = default_connection_provider,
+        run_database_operation: DatabaseOperationRunner | None = None,
+    ):
+        self.connection_provider = connection_provider
+        self._run_database_operation = run_database_operation
+        self.table_name = "systems_v2"
+        self._run_local(self._initialize_store)
+
         # Add a lock for concurrent fetches
         self._fetching: set[str] = set()
         self._merge_lock = threading.Lock()
         self._fetch_locks_lock = threading.Lock()
 
-        # Register a background timer to periodically check and dump database contents
-        from threading import Timer
-        self.check_timer = Timer(60.0, self.periodic_check)
-        self.check_timer.daemon = True  # Allow the timer to be terminated when the program exits
-        self.check_timer.start()
+    def _run_local(self, operation: Callable[[], _DatabaseResult]) -> _DatabaseResult:
+        if self._run_database_operation is not None:
+            return self._run_database_operation(operation)
+        return operation()
 
     def _initialize_store(self) -> None:
-        """Initialize the systems key-value store"""
-        try:
-            self.table_name = "systems_v2"
-            conn = get_connection()
-            cursor = conn.cursor()
-            cursor.execute(f'''
+        with self.connection_provider.write() as conn:
+            conn.execute(f'''
                 CREATE TABLE IF NOT EXISTS {self.table_name} (
                     name TEXT PRIMARY KEY,
                     star_address INTEGER,
@@ -50,14 +59,10 @@ class SystemDatabase:
                     inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
-            cursor.execute(f'''
+            conn.execute(f'''
                 CREATE INDEX IF NOT EXISTS {self.table_name}_star_address_idx
                 ON {self.table_name} (star_address)
             ''')
-            conn.commit()
-        except Exception as e:
-            log('error', f"Error creating systems store: {e}")
-            traceback.print_exc()
 
     def _serialize_value(self, value: Any) -> Optional[str]:
         if value is None:
@@ -72,15 +77,14 @@ class SystemDatabase:
         except json.JSONDecodeError:
             return None
 
-    def _get_system_record(self, system_name: str) -> Optional[Dict[str, Any]]:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
+    def _read_system_record(self, key: str, value: str | int) -> Optional[Dict[str, Any]]:
+        conn = self.connection_provider.get_connection()
+        row = conn.execute(f'''
             SELECT name, star_address, system_info, fetch_attempted, last_updated
             FROM {self.table_name}
-            WHERE name = ?
-        ''', (system_name,))
-        row = cursor.fetchone()
+            WHERE {key} = ?
+            LIMIT 1
+        ''', (value,)).fetchone()
         if not row:
             return None
         return {
@@ -88,55 +92,37 @@ class SystemDatabase:
             'star_address': row[1],
             'system_info': self._deserialize_value(row[2]),
             'fetch_attempted': row[3] or 0,
-            'last_updated': row[4] or 0
+            'last_updated': row[4] or 0,
         }
 
-    def _upsert_system_fields(self, system_name: str, fields: Dict[str, Any]) -> None:
-        if not fields:
-            return
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            INSERT INTO {self.table_name} (name)
-            VALUES (?)
-            ON CONFLICT(name) DO NOTHING
-        ''', (system_name,))
-
-        normalized_fields: Dict[str, Any] = {}
-        for key, value in fields.items():
-            if key == 'system_info':
-                normalized_fields[key] = self._serialize_value(value)
-            else:
-                normalized_fields[key] = value
-
-        set_clause = ", ".join([f"{key} = ?" for key in normalized_fields.keys()])
-        values = list(normalized_fields.values())
-        cursor.execute(f'''
-            UPDATE {self.table_name}
-            SET {set_clause}
-            WHERE name = ?
-        ''', (*values, system_name))
-        conn.commit()
+    def _get_system_record(self, system_name: str) -> Optional[Dict[str, Any]]:
+        return self._run_local(lambda: self._read_system_record("name", system_name))
 
     def _get_system_record_by_address(self, star_address: int) -> Optional[Dict[str, Any]]:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            SELECT name, star_address, system_info, fetch_attempted, last_updated
-            FROM {self.table_name}
-            WHERE star_address = ?
-            LIMIT 1
-        ''', (star_address,))
-        row = cursor.fetchone()
-        if not row:
-            return None
-        return {
-            'name': row[0],
-            'star_address': row[1],
-            'system_info': self._deserialize_value(row[2]),
-            'fetch_attempted': row[3] or 0,
-            'last_updated': row[4] or 0
+        return self._run_local(lambda: self._read_system_record("star_address", star_address))
+
+    def _write_system_fields(self, system_name: str, fields: Dict[str, Any]) -> None:
+        if not fields:
+            return
+        normalized_fields = {
+            key: self._serialize_value(value) if key == 'system_info' else value
+            for key, value in fields.items()
         }
+        set_clause = ", ".join(f"{key} = ?" for key in normalized_fields)
+        with self.connection_provider.write() as conn:
+            conn.execute(f'''
+                INSERT INTO {self.table_name} (name)
+                VALUES (?)
+                ON CONFLICT(name) DO NOTHING
+            ''', (system_name,))
+            conn.execute(f'''
+                UPDATE {self.table_name}
+                SET {set_clause}
+                WHERE name = ?
+            ''', (*normalized_fields.values(), system_name))
+
+    def _upsert_system_fields(self, system_name: str, fields: Dict[str, Any]) -> None:
+        self._run_local(lambda: self._write_system_fields(system_name, fields))
 
     def _with_system_info(
         self,
@@ -144,29 +130,37 @@ class SystemDatabase:
         star_address: Optional[int],
         updater: Callable[[Dict[str, Any]], None]
     ) -> None:
-        if not system_name and star_address is not None:
-            record_by_address = self._get_system_record_by_address(star_address)
-            if record_by_address:
-                system_name = record_by_address.get('name')
-            else:
-                system_name = f"Unknown-{star_address}"
-                self._init_system_record(system_name)
-                self._upsert_system_fields(system_name, {'star_address': star_address})
-        if not system_name:
-            return
+        self._run_local(lambda: self._update_system_info(system_name, star_address, updater))
+
+    def _update_system_info(
+        self,
+        system_name: Optional[str],
+        star_address: Optional[int],
+        updater: Callable[[Dict[str, Any]], None],
+    ) -> None:
+        with self.connection_provider.write():
+            if not system_name and star_address is not None:
+                record_by_address = self._read_system_record("star_address", star_address)
+                system_name = record_by_address["name"] if record_by_address else f"Unknown-{star_address}"
+            if not system_name:
+                return
+
+            record = self._read_system_record("name", system_name)
+            existing_info = record.get("system_info") if record else None
+            system_info = dict(existing_info) if isinstance(existing_info, dict) else {}
+            updater(system_info)
+            update_fields: Dict[str, Any] = {"system_info": system_info}
+            if record is None:
+                update_fields["last_updated"] = time.time()
+            if star_address is not None:
+                update_fields["star_address"] = star_address
+            self._write_system_fields(system_name, update_fields)
+
+    def get_cached_system_info(self, system_name: str) -> Dict[str, Any]:
+        """Read the local cache without starting a remote fetch."""
         record = self._get_system_record(system_name)
-        if not record:
-            self._init_system_record(system_name)
-            record = self._get_system_record(system_name) or {'name': system_name}
-        system_info = record.get('system_info')
-        if not isinstance(system_info, dict):
-            system_info = {}
-        system_info = dict(system_info)
-        updater(system_info)
-        update_fields: Dict[str, Any] = {'system_info': system_info}
-        if star_address is not None:
-            update_fields['star_address'] = star_address
-        self._upsert_system_fields(system_name, update_fields)
+        system_info = record.get("system_info") if record else None
+        return system_info if isinstance(system_info, dict) else {}
 
     def get_system_info(self, system_name: str, async_fetch: bool = False) -> Dict[str, Any]:
         """Get system information (including EDSM data if available)"""
@@ -812,28 +806,14 @@ class SystemDatabase:
             error_msg = str(e)
             log('error', f"Error fetching Spansh bodies for {system_name}: {error_msg}", traceback.format_exc())
 
-    def periodic_check(self):
-        """Periodically check database"""
-        try:
-            # Re-schedule the check
-            from threading import Timer
-            self.check_timer = Timer(60.0, self.periodic_check)
-            self.check_timer.daemon = True
-            self.check_timer.start()
-        except Exception as e:
-            log('error', f"Error in periodic check: {e}")
+    def _list_system_info(self) -> list[tuple[str, str | None]]:
+        conn = self.connection_provider.get_connection()
+        return conn.execute(f"SELECT name, system_info FROM {self.table_name}").fetchall()
 
     def dump_database_contents(self) -> None:
         """Log a summary of the systems stored in the database"""
         try:
-            # Get all systems
-            conn = get_connection()
-            cursor = conn.cursor()
-            cursor.execute(f'''
-                SELECT name, system_info
-                FROM {self.table_name}
-            ''')
-            rows = cursor.fetchall()
+            rows = self._run_local(self._list_system_info)
             total_systems = len(rows)
 
             # Count systems with info, stations, and bodies

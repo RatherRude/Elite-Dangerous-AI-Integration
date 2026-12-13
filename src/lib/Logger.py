@@ -1,6 +1,9 @@
 import sys
 import traceback
-from typing import Any, Literal, cast
+from typing import Any, Literal, Mapping, Protocol, cast
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 import io
 import datetime
 import logging
@@ -368,15 +371,54 @@ def _resolve_usage_identity(
     )
 
 
+class UsageRecorder(Protocol):
+    def __call__(
+        self, *, timestamp: str, usage_kind: str, payload: Mapping[str, Any]
+    ) -> object: ...
+
+
+_usage_recorder: ContextVar[UsageRecorder | None] = ContextVar("usage_recorder", default=None)
+
+
+@contextmanager
+def use_usage_recorder(recorder: UsageRecorder) -> Iterator[None]:
+    """Provide persistence for usage reported by calls in this context."""
+    token = _usage_recorder.set(recorder)
+    try:
+        yield
+    finally:
+        _usage_recorder.reset(token)
+
+
+def bind_usage_recorder(target):
+    """Capture only the caller's usage sink when starting a session thread."""
+    recorder = _usage_recorder.get()
+    if recorder is None:
+        return target
+
+    @wraps(target)
+    def run(*args, **kwargs):
+        with use_usage_recorder(recorder):
+            return target(*args, **kwargs)
+    return run
+
+
+def _default_usage_recorder() -> UsageRecorder:
+    from .Database import ModelUsageStore
+
+    return ModelUsageStore().insert
+
+
 def _persist_and_send_usage(
     *,
     usage_kind: str,
     message: dict[str, Any],
 ) -> None:
     try:
-        from .Database import ModelUsageStore
-
-        ModelUsageStore().insert(
+        recorder = _usage_recorder.get()
+        if recorder is None:
+            recorder = _default_usage_recorder()
+        recorder(
             timestamp=message["timestamp"],
             usage_kind=usage_kind,
             payload=message,

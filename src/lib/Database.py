@@ -1,8 +1,9 @@
 import json
 import math
 import os
-from numpy import insert
 import pysqlite3 as sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Mapping, TypedDict, final
@@ -25,18 +26,109 @@ def sanitize_fts5_query(query: str) -> str:
     # Wrap in double quotes to treat as literal phrase
     return f'"{escaped}"'
 
-# Thread-local storage for connections
-_thread_local = threading.local()
+class ConnectionProvider:
+    """Own a SQLite connection on the thread that first opens it."""
 
-def get_connection():
-    # Check if this thread already has a connection
-    if not hasattr(_thread_local, 'conn'):
-        _thread_local.conn = sqlite3.connect(get_db_path(), timeout=3) # Added timeout
-        _thread_local.conn.execute("PRAGMA journal_mode=WAL;") # Enable WAL mode
-        _thread_local.conn.enable_load_extension(True)
-        sqlite_vec.load(_thread_local.conn)
-        _thread_local.conn.enable_load_extension(False)
-    return _thread_local.conn
+    def __init__(self, path: str | os.PathLike[str] | None = None, *, thread_local: bool = False):
+        self._path = path
+        self._state = threading.local() if thread_local else None
+        self._owner: threading.Thread | None = None
+        self._owner_lock = threading.Lock()
+        self._connection: sqlite3.Connection | None = None
+        self._closed = False
+
+    def _check_owner(self) -> None:
+        if self._state is not None:
+            return
+        current = threading.current_thread()
+        with self._owner_lock:
+            if self._owner is None:
+                self._owner = current
+            elif self._owner is not current:
+                raise RuntimeError("SQLite connection must be used on its owning thread")
+            if self._closed:
+                raise RuntimeError("SQLite connection provider is closed")
+
+    def get_connection(self) -> sqlite3.Connection:
+        self._check_owner()
+        if self._state is not None:
+            conn = getattr(self._state, "connection", None)
+        else:
+            conn = self._connection
+        if conn is None:
+            conn = sqlite3.connect(self._path if self._path is not None else get_db_path(), timeout=3)
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.enable_load_extension(True)
+                sqlite_vec.load(conn)
+                conn.enable_load_extension(False)
+            except BaseException:
+                conn.close()
+                raise
+            if self._state is not None:
+                self._state.connection = conn
+            else:
+                self._connection = conn
+        return conn
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Commit one caller-owned group of writes or roll it back as a unit."""
+        conn = self.get_connection()
+        if conn.in_transaction:
+            raise RuntimeError("A SQLite transaction is already active")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+    @contextmanager
+    def write(self) -> Iterator[sqlite3.Connection]:
+        """Run one store operation, joining a caller-owned transaction when active."""
+        conn = self.get_connection()
+        if not conn.in_transaction:
+            with self.transaction() as conn:
+                yield conn
+            return
+
+        conn.execute("SAVEPOINT store_write")
+        try:
+            yield conn
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK TO store_write")
+                conn.execute("RELEASE store_write")
+            raise
+        else:
+            conn.execute("RELEASE store_write")
+
+    def close(self) -> None:
+        """Close the current thread's connection and roll back outstanding writes."""
+        if self._state is not None:
+            conn = getattr(self._state, "connection", None)
+            if conn is not None:
+                conn.close()
+                del self._state.connection
+            return
+
+        with self._owner_lock:
+            if self._owner is not None and self._owner is not threading.current_thread():
+                raise RuntimeError("SQLite connection must be closed on its owning thread")
+            if self._connection is not None:
+                self._connection.close()
+                self._connection = None
+            self._closed = True
+
+
+default_connection_provider = ConnectionProvider(thread_local=True)
+
+
+def get_connection() -> sqlite3.Connection:
+    """Return the default connection for a legacy synchronous caller."""
+    return default_connection_provider.get_connection()
 
 
 def instantiate_class_by_name(classes: list[Any], class_name: str, data: dict[str, Any]) -> Any:
@@ -46,11 +138,6 @@ def instantiate_class_by_name(classes: list[Any], class_name: str, data: dict[st
                 data.pop('character_index', None)
             return cls(**data)
     return None
-
-# For testing purposes only
-def set_connection_for_testing(conn):
-    _thread_local.conn = conn
-
 
 @dataclass
 class _HybridEntry:
@@ -107,39 +194,38 @@ class CodeEntry:
 
 @final
 class ModelUsageStore():
-    def __init__(self, store_name: str = "model_usage"):
+    def __init__(self, store_name: str = "model_usage", *, connection_provider: ConnectionProvider = default_connection_provider):
+        self.connection_provider = connection_provider
         self.store_name = store_name
         self.table_name = f'{store_name}_v1'
 
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            CREATE TABLE IF NOT EXISTS {self.table_name} (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                usage_kind TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        cursor.execute(f'''
-            CREATE INDEX IF NOT EXISTS {self.table_name}_timestamp_idx
-            ON {self.table_name} (timestamp)
-        ''')
-        cursor.execute(f'''
-            CREATE INDEX IF NOT EXISTS {self.table_name}_kind_timestamp_idx
-            ON {self.table_name} (usage_kind, timestamp)
-        ''')
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'''
+                CREATE TABLE IF NOT EXISTS {self.table_name} (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    usage_kind TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
+            cursor.execute(f'''
+                CREATE INDEX IF NOT EXISTS {self.table_name}_timestamp_idx
+                ON {self.table_name} (timestamp)
+            ''')
+            cursor.execute(f'''
+                CREATE INDEX IF NOT EXISTS {self.table_name}_kind_timestamp_idx
+                ON {self.table_name} (usage_kind, timestamp)
+            ''')
 
     def insert(self, timestamp: str, usage_kind: str, payload: Mapping[str, Any]) -> int:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            INSERT INTO {self.table_name} (timestamp, usage_kind, payload_json)
-            VALUES (?, ?, ?)
-        ''', (timestamp, usage_kind, json.dumps(dict(payload))))
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'''
+                INSERT INTO {self.table_name} (timestamp, usage_kind, payload_json)
+                VALUES (?, ?, ?)
+            ''', (timestamp, usage_kind, json.dumps(dict(payload))))
         return int(cursor.lastrowid)
 
     def get_history(
@@ -150,7 +236,7 @@ class ModelUsageStore():
         limit: int = 100,
         offset: int = 0,
     ) -> tuple[list[ModelUsageEntry], int]:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
 
         where_clauses: list[str] = []
@@ -202,67 +288,87 @@ class ModelUsageStore():
         return (entries, total)
 
     def delete_all(self) -> None:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            DELETE FROM {self.table_name}
-        ''')
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'''
+                DELETE FROM {self.table_name}
+            ''')
 
 @final
 class EventStore():
-    def __init__(self, store_name: str, event_classes: list[Any]):
+    def __init__(self, store_name: str, event_classes: list[Any], *, connection_provider: ConnectionProvider = default_connection_provider):
+        self.connection_provider = connection_provider
         self.store_name = store_name
         self.table_name = f'{store_name}_v1'
         self.event_classes = event_classes
+        self._pending = threading.local()
         
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            CREATE TABLE IF NOT EXISTS {self.table_name} (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                class TEXT,
-                data TEXT,
-                processed_at FLOAT,
-                inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        
-        """Alter table to add deleted column if it doesn't exist yet"""
-        cursor.execute(f'''
-            PRAGMA table_info({self.table_name})
-        ''')
-        columns = cursor.fetchall()
-        if not any(col[1] == 'responded_at' for col in columns):
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
             cursor.execute(f'''
-                ALTER TABLE {self.table_name}
-                ADD COLUMN responded_at FLOAT DEFAULT 0.0
+                CREATE TABLE IF NOT EXISTS {self.table_name} (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    class TEXT,
+                    data TEXT,
+                    processed_at FLOAT,
+                    inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
             ''')
-        if not any(col[1] == 'memorized_at' for col in columns):
+
+            """Alter table to add deleted column if it doesn't exist yet"""
             cursor.execute(f'''
-                ALTER TABLE {self.table_name}
-                ADD COLUMN memorized_at FLOAT DEFAULT null
+                PRAGMA table_info({self.table_name})
             ''')
-            
-        conn.commit()
-        
+            columns = cursor.fetchall()
+            if not any(col[1] == 'responded_at' for col in columns):
+                cursor.execute(f'''
+                    ALTER TABLE {self.table_name}
+                    ADD COLUMN responded_at FLOAT DEFAULT 0.0
+                ''')
+            if not any(col[1] == 'memorized_at' for col in columns):
+                cursor.execute(f'''
+                    ALTER TABLE {self.table_name}
+                    ADD COLUMN memorized_at FLOAT DEFAULT null
+                ''')
+
     def commit(self) -> None:
-        get_connection().commit()
-    
+        """Write this thread's staged events in one transaction."""
+        self.connection_provider.get_connection()
+        rows = self._pending_rows()
+        if rows:
+            self._insert_rows(rows)
+            rows.clear()
+
+    def rollback(self) -> None:
+        """Discard staged rows from this thread's batch."""
+        self.connection_provider.get_connection()
+        self._pending_rows().clear()
+
+    def _pending_rows(self) -> list[tuple[str, str, float]]:
+        rows = getattr(self._pending, "rows", None)
+        if rows is None:
+            rows = []
+            self._pending.rows = rows
+        return rows
+
     def insert_event(self, event: Any, processed_at: float, commit: bool = True) -> None:
-        conn = get_connection()
-        cursor = conn.cursor()
-        event_data = json.dumps(event.__dict__)
-        event_class = event.__class__.__name__
-        _ = cursor.execute(f'''
-            INSERT INTO {self.table_name} (class, data, processed_at, memorized_at, responded_at)
-            VALUES (?, ?, ?, ?, ?)
-        ''', (event_class, event_data, processed_at, None, None))
+        """Write immediately or stage a serialized event until commit is called."""
+        row = (event.__class__.__name__, json.dumps(event.__dict__), processed_at)
         if commit:
-            conn.commit()
+            self._insert_rows([row])
+        else:
+            self.connection_provider.get_connection()
+            self._pending_rows().append(row)
+
+    def _insert_rows(self, rows: list[tuple[str, str, float]]) -> None:
+        with self.connection_provider.write() as conn:
+            conn.executemany(f'''
+                INSERT INTO {self.table_name} (class, data, processed_at, memorized_at, responded_at)
+                VALUES (?, ?, ?, NULL, NULL)
+            ''', rows)
 
     def get_latest(self, limit: int = 100) -> list[Any]:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(f'''
             SELECT class, data, processed_at, memorized_at, responded_at
@@ -286,58 +392,56 @@ class EventStore():
 
     def replied_before(self, processed_at: float) -> None:
         """Mark events as responded before a certain processed_at timestamp"""
-        conn = get_connection()
-        cursor = conn.cursor()
-        _ = cursor.execute(f'''
-            UPDATE {self.table_name}
-            SET responded_at = ?
-            WHERE processed_at <= ? and responded_at is NULL
-        ''', (processed_at,processed_at,))
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            _ = cursor.execute(f'''
+                UPDATE {self.table_name}
+                SET responded_at = ?
+                WHERE processed_at <= ? and responded_at is NULL
+            ''', (processed_at,processed_at,))
 
     def memorize_before(self, processed_at: float) -> None:
         """Mark events as memorized before a certain processed_at timestamp"""
-        conn = get_connection()
-        cursor = conn.cursor()
-        _ = cursor.execute(f'''
-            UPDATE {self.table_name}
-            SET memorized_at = ?
-            WHERE processed_at <= ? and memorized_at is NULL
-        ''', (processed_at,processed_at,))
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            _ = cursor.execute(f'''
+                UPDATE {self.table_name}
+                SET memorized_at = ?
+                WHERE processed_at <= ? and memorized_at is NULL
+            ''', (processed_at,processed_at,))
 
     def delete_all(self) -> None:
-        conn = get_connection()
-        cursor = conn.cursor()
-        _ = cursor.execute(f'''
-            DELETE FROM {self.table_name}
-        ''')
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            _ = cursor.execute(f'''
+                DELETE FROM {self.table_name}
+            ''')
+        self._pending_rows().clear()
 
     def delete_classes(self, class_names: list[str]) -> None:
         if not class_names:
             return
-        conn = get_connection()
-        cursor = conn.cursor()
-        placeholders = ",".join("?" for _ in class_names)
-        _ = cursor.execute(f'''
-            DELETE FROM {self.table_name}
-            WHERE class IN ({placeholders})
-        ''', class_names)
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            placeholders = ",".join("?" for _ in class_names)
+            _ = cursor.execute(f'''
+                DELETE FROM {self.table_name}
+                WHERE class IN ({placeholders})
+            ''', class_names)
+        pending = self._pending_rows()
+        pending[:] = [row for row in pending if row[0] not in class_names]
 
 @final
 class VectorStore():
     RRF_K = 0
 
-    def __init__(self, store_name: str):
+    def __init__(self, store_name: str, *, connection_provider: ConnectionProvider = default_connection_provider):
+        self.connection_provider = connection_provider
         self.store_name = store_name
         self.table_name = f'{store_name}_v1'
         self.vector_table = f'{store_name}_vec_v1'
         self.meta_table = f'{store_name}_vec_meta_v1'
         self.keyword_table = f'{store_name}_vec_keywords_v1'
-        self.initialized = False
-        self.keywords_enabled = False
     
     @staticmethod
     def _load_metadata(raw: str | None) -> dict[str, object]:
@@ -349,7 +453,7 @@ class VectorStore():
         return {}
 
     def _table_exists(self, table_name: str) -> bool:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
@@ -358,7 +462,7 @@ class VectorStore():
         return cursor.fetchone() is not None
 
     def get_current_embedding_dim(self) -> int | None:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(f'''
             PRAGMA table_info({self.vector_table})
@@ -383,98 +487,107 @@ class VectorStore():
                         return None
         return None
     
+    @property
+    def initialized(self) -> bool:
+        # Transactional DDL can be rolled back, so inspect this store's actual schema.
+        return all(self._table_exists(name) for name in (self.table_name, self.vector_table, self.meta_table))
+
+    @property
+    def keywords_enabled(self) -> bool:
+        return self._table_exists(self.keyword_table)
+
+    def _matches_model(self, model_name: str, dimension: int) -> bool:
+        if not self.initialized:
+            return False
+        conn = self.connection_provider.get_connection()
+        metadata = dict(conn.execute(f"SELECT key, value FROM {self.meta_table}"))
+        return metadata.get("model_name") == model_name and metadata.get("embedding_dim") == str(dimension)
+
     def initialize(self, model_name: str, embedding_dim: int) -> None:
-        # check if vector table exists and has correct dimension and model name
-        current_dim = self.get_current_embedding_dim()
-        conn = get_connection()
-        cursor = conn.cursor()
+        with self.connection_provider.write() as conn:
+            current_dim = self.get_current_embedding_dim()
+            cursor = conn.cursor()
 
-        # Attempt to read existing model name metadata
-        stored_model_name: str | None = None
-        cursor.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-            (self.meta_table,),
-        )
-        if cursor.fetchone():
+            # Attempt to read existing model name metadata
+            stored_model_name: str | None = None
             cursor.execute(
-                f"SELECT value FROM {self.meta_table} WHERE key='model_name'"
+                "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+                (self.meta_table,),
             )
-            row = cursor.fetchone()
-            if row:
-                stored_model_name = row[0]
+            if cursor.fetchone():
+                cursor.execute(
+                    f"SELECT value FROM {self.meta_table} WHERE key='model_name'"
+                )
+                row = cursor.fetchone()
+                if row:
+                    stored_model_name = row[0]
 
-        # Determine mismatch conditions
-        mismatches: list[str] = []
-        if current_dim is not None and current_dim != embedding_dim:
-            mismatches.append(f"dimension {current_dim} (expected {embedding_dim})")
-        if stored_model_name is not None and stored_model_name != model_name:
-            mismatches.append(f"model '{stored_model_name}' (expected '{model_name}')")
+            # Determine mismatch conditions
+            mismatches: list[str] = []
+            if current_dim is not None and current_dim != embedding_dim:
+                mismatches.append(f"dimension {current_dim} (expected {embedding_dim})")
+            if stored_model_name is not None and stored_model_name != model_name:
+                mismatches.append(f"model '{stored_model_name}' (expected '{model_name}')")
 
-        # On any mismatch, drop existing tables to recreate them fresh
-        if mismatches:
-            log('warn', f"VectorStore '{self.store_name}' already initialized with {' and '.join(mismatches)}, dropping existing data.")
-            # Tables created before sqlite-vec 0.1.6 lack the _info shadow
-            # table, which newer versions unconditionally delete during DROP.
-            info_table = f'{self.vector_table}_info'
-            if self._table_exists(self.vector_table) and not self._table_exists(info_table):
-                cursor.execute(f'CREATE TABLE "{info_table}" (key TEXT PRIMARY KEY, value ANY)')
-            cursor.execute(f'DROP TABLE IF EXISTS {self.vector_table}')
-            cursor.execute(f'DROP TABLE IF EXISTS {self.table_name}')
-            cursor.execute(f'DROP TABLE IF EXISTS {self.meta_table}')
-            cursor.execute(f'DROP TABLE IF EXISTS {self.keyword_table}')
-            
+            # On any mismatch, drop existing tables to recreate them fresh
+            if mismatches:
+                log('warn', f"VectorStore '{self.store_name}' already initialized with {' and '.join(mismatches)}, dropping existing data.")
+                # Tables created before sqlite-vec 0.1.6 lack the _info shadow
+                # table, which newer versions unconditionally delete during DROP.
+                info_table = f'{self.vector_table}_info'
+                if self._table_exists(self.vector_table) and not self._table_exists(info_table):
+                    cursor.execute(f'CREATE TABLE "{info_table}" (key TEXT PRIMARY KEY, value ANY)')
+                cursor.execute(f'DROP TABLE IF EXISTS {self.vector_table}')
+                cursor.execute(f'DROP TABLE IF EXISTS {self.table_name}')
+                cursor.execute(f'DROP TABLE IF EXISTS {self.meta_table}')
+                cursor.execute(f'DROP TABLE IF EXISTS {self.keyword_table}')
 
-        # Always ensure required tables exist (recreate after drop or create if missing)
-        # Create table for metadata/content
-        cursor.execute(f'''
-            CREATE TABLE IF NOT EXISTS {self.table_name} (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                content TEXT,
-                metadata TEXT,
-                inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
 
-        # Create virtual table for vector storage using sqlite-vec
-        cursor.execute(f'''
-            CREATE VIRTUAL TABLE IF NOT EXISTS {self.vector_table} USING vec0(
-                embedding FLOAT[{embedding_dim}],
-            )
-        ''')
-        
-        # Create table for store-level metadata and persist parameters
-        cursor.execute(f'''
-            CREATE TABLE IF NOT EXISTS {self.meta_table} (
-                key TEXT PRIMARY KEY,
-                value TEXT
-            )
-        ''')
-        self.keywords_enabled = False
-        try:
+            # Always ensure required tables exist (recreate after drop or create if missing)
+            # Create table for metadata/content
             cursor.execute(f'''
-                CREATE VIRTUAL TABLE IF NOT EXISTS {self.keyword_table} USING fts5(
-                    content,
-                    tokenize='porter'
+                CREATE TABLE IF NOT EXISTS {self.table_name} (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    content TEXT,
+                    metadata TEXT,
+                    inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
-            self.keywords_enabled = True
-        except Exception as exc:
-            self.keywords_enabled = False
-            log('warn', f"VectorStore '{self.store_name}' keyword index unavailable: {exc}")
-        cursor.execute(f'''
-            INSERT INTO {self.meta_table} (key, value)
-            VALUES ('model_name', ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
-        ''', (model_name,))
-        cursor.execute(f'''
-            INSERT INTO {self.meta_table} (key, value)
-            VALUES ('embedding_dim', ?)
-            ON CONFLICT(key) DO UPDATE SET value = excluded.value
-        ''', (str(embedding_dim),))
-        conn.commit()
-        
-        self.initialized = True
 
+            # Create virtual table for vector storage using sqlite-vec
+            cursor.execute(f'''
+                CREATE VIRTUAL TABLE IF NOT EXISTS {self.vector_table} USING vec0(
+                    embedding FLOAT[{embedding_dim}],
+                )
+            ''')
+
+            # Create table for store-level metadata and persist parameters
+            cursor.execute(f'''
+                CREATE TABLE IF NOT EXISTS {self.meta_table} (
+                    key TEXT PRIMARY KEY,
+                    value TEXT
+                )
+            ''')
+            try:
+                cursor.execute(f'''
+                    CREATE VIRTUAL TABLE IF NOT EXISTS {self.keyword_table} USING fts5(
+                        content,
+                        tokenize='porter'
+                    )
+                ''')
+            except Exception as exc:
+                log('warn', f"VectorStore '{self.store_name}' keyword index unavailable: {exc}")
+            cursor.execute(f'''
+                INSERT INTO {self.meta_table} (key, value)
+                VALUES ('model_name', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            ''', (model_name,))
+            cursor.execute(f'''
+                INSERT INTO {self.meta_table} (key, value)
+                VALUES ('embedding_dim', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            ''', (str(embedding_dim),))
+        
 
     def store(self, model_name: str, content: str, embedding: list[float], metadata: Mapping[str, object]) -> None:
         """
@@ -487,36 +600,35 @@ class VectorStore():
             embedding: List of floats representing the embedding vector
             metadata: Dictionary of metadata to store with the embedding
         """
-        if not self.initialized:
+        if not self._matches_model(model_name, len(embedding)):
             self.initialize(model_name, len(embedding))
-        conn = get_connection()
-        cursor = conn.cursor()
-        # Store metadata in the main table
-        metadata_payload = dict(metadata)
-        cursor.execute(f'''
-            INSERT OR REPLACE INTO {self.table_name} (content, metadata)
-            VALUES (?, ?)
-        ''', (content, json.dumps(metadata_payload)))
-
-        # Get the AUTOINCREMENT primary key for the just inserted row
-        row_id = cursor.lastrowid
-
-        # Convert embedding to JSON format for the vec table
-        embedding_json = json.dumps(embedding)
-
-        # Store the embedding in the vector table, using the id as rowid
-        cursor.execute(f'''
-            INSERT OR REPLACE INTO {self.vector_table} (rowid, embedding)
-            VALUES (?, ?)
-        ''', (row_id, embedding_json))
-
-        if self.keywords_enabled:
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            # Store metadata in the main table
+            metadata_payload = dict(metadata)
             cursor.execute(f'''
-                INSERT OR REPLACE INTO {self.keyword_table} (rowid, content)
+                INSERT OR REPLACE INTO {self.table_name} (content, metadata)
                 VALUES (?, ?)
-            ''', (row_id, content))
+            ''', (content, json.dumps(metadata_payload)))
 
-        conn.commit()
+            # Get the AUTOINCREMENT primary key for the just inserted row
+            row_id = cursor.lastrowid
+
+            # Convert embedding to JSON format for the vec table
+            embedding_json = json.dumps(embedding)
+
+            # Store the embedding in the vector table, using the id as rowid
+            cursor.execute(f'''
+                INSERT OR REPLACE INTO {self.vector_table} (rowid, embedding)
+                VALUES (?, ?)
+            ''', (row_id, embedding_json))
+
+            if self.keywords_enabled:
+                cursor.execute(f'''
+                    INSERT OR REPLACE INTO {self.keyword_table} (rowid, content)
+                    VALUES (?, ?)
+                ''', (row_id, content))
+
 
     def search(self, query: str, model_name: str, query_embedding: list[float], n: int = 5) -> list[VectorSearchResult]:
         """
@@ -529,10 +641,9 @@ class VectorStore():
         Returns:
             List of tuples containing (id, metadata, similarity_score)
         """
-        if not self.initialized:
+        if not self._matches_model(model_name, len(query_embedding)):
             self.initialize(model_name, len(query_embedding))
-            return []
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         # Convert query embedding to JSON for the match query
         query_json = json.dumps(query_embedding)
@@ -686,58 +797,56 @@ class VectorStore():
 
     def delete(self, id: str) -> None:
         """Delete an embedding by id"""
-        if not self.initialized:
+        if not self._table_exists(self.vector_table):
             log('error', f"VectorStore '{self.store_name}' not initialized. Call 'initialize' first.")
             return
-        conn = get_connection()
-        cursor = conn.cursor()
-        # Delete from metadata table
-        cursor.execute(f'''
-            DELETE FROM {self.table_name}
-            WHERE id = ?
-        ''', (id,))
-
-        # Delete from vector table
-        cursor.execute(f'''
-            DELETE FROM {self.vector_table}
-            WHERE rowid = ?
-        ''', (id,))
-
-        if self.keywords_enabled:
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            # Delete from metadata table
             cursor.execute(f'''
-                DELETE FROM {self.keyword_table}
+                DELETE FROM {self.table_name}
+                WHERE id = ?
+            ''', (id,))
+
+            # Delete from vector table
+            cursor.execute(f'''
+                DELETE FROM {self.vector_table}
                 WHERE rowid = ?
             ''', (id,))
 
-        conn.commit()
+            if self.keywords_enabled:
+                cursor.execute(f'''
+                    DELETE FROM {self.keyword_table}
+                    WHERE rowid = ?
+                ''', (id,))
+
 
     def delete_all(self) -> None:
         """Delete all embeddings"""
-        conn = get_connection()
-        cursor = conn.cursor()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
 
-        if self._table_exists(self.table_name):
-            cursor.execute(f'''
-                DELETE FROM {self.table_name}
-            ''')
+            if self._table_exists(self.table_name):
+                cursor.execute(f'''
+                    DELETE FROM {self.table_name}
+                ''')
 
-        if self._table_exists(self.vector_table):
-            cursor.execute(f'''
-                DELETE FROM {self.vector_table}
-            ''')
+            if self._table_exists(self.vector_table):
+                cursor.execute(f'''
+                    DELETE FROM {self.vector_table}
+                ''')
 
-        if self.keywords_enabled or self._table_exists(self.keyword_table):
-            cursor.execute(f'''
-                DELETE FROM {self.keyword_table}
-            ''')
+            if self.keywords_enabled:
+                cursor.execute(f'''
+                    DELETE FROM {self.keyword_table}
+                ''')
 
-        conn.commit()
     
     def get_most_recent_entries(self, limit: int = 10) -> list[VectorStoreEntry]:
         """Return the most recently stored entries."""
         if not self._table_exists(self.table_name):
             return []
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(
             f'''
@@ -766,7 +875,7 @@ class VectorStore():
         date_value = target_date.isoformat() if isinstance(target_date, date) else target_date
         if not self._table_exists(self.table_name):
             return []
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(
             f'''
@@ -794,7 +903,7 @@ class VectorStore():
         """Return the most recent dates that contain stored entries."""
         if not self._table_exists(self.table_name):
             return []
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(
             f'''
@@ -820,24 +929,24 @@ class VectorStore():
 
 @final
 class KeyValueStore():
-    def __init__(self, store_name: str):
+    def __init__(self, store_name: str, *, connection_provider: ConnectionProvider = default_connection_provider):
+        self.connection_provider = connection_provider
         self.store_name = store_name
         self.table_name = f'{store_name}_v1'
         
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            CREATE TABLE IF NOT EXISTS {self.table_name} (
-                key TEXT PRIMARY KEY,
-                version TEXT,
-                value TEXT,
-                inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'''
+                CREATE TABLE IF NOT EXISTS {self.table_name} (
+                    key TEXT PRIMARY KEY,
+                    version TEXT,
+                    value TEXT,
+                    inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
                         
     def get_version(self, key: str) -> str | None:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(f'''
             SELECT version
@@ -850,71 +959,68 @@ class KeyValueStore():
         return None
     
     def init(self, key: str, version: str, value: Any) -> Any:
-        conn = get_connection()
-        cursor = conn.cursor()
-        
-        # Check if the key already exists
-        cursor.execute(f'''
-            SELECT version, value
-            FROM {self.table_name}
-            WHERE key = ?
-        ''', (key,))
-        row = cursor.fetchone()
-        
-        if row is None:
-            # Key doesn't exist, create it
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+
+            # Check if the key already exists
             cursor.execute(f'''
-                INSERT INTO {self.table_name} (key, version, value)
-                VALUES (?, ?, ?)
-            ''', (key, version, json.dumps(value)))
-            conn.commit()
-            return value
-        
-        existing_version, existing_value = row
-        
-        if existing_version != version:
-            # Version is different, update it
-            cursor.execute(f'''
-                UPDATE {self.table_name}
-                SET version = ?, value = ?
+                SELECT version, value
+                FROM {self.table_name}
                 WHERE key = ?
-            ''', (version, json.dumps(value), key))
-            conn.commit()
-            return value
-            
-        # Version is the same, return existing value without changing it
-        return json.loads(existing_value)
+            ''', (key,))
+            row = cursor.fetchone()
+
+            if row is None:
+                # Key doesn't exist, create it
+                cursor.execute(f'''
+                    INSERT INTO {self.table_name} (key, version, value)
+                    VALUES (?, ?, ?)
+                ''', (key, version, json.dumps(value)))
+                return value
+
+            existing_version, existing_value = row
+
+            if existing_version != version:
+                # Version is different, update it
+                cursor.execute(f'''
+                    UPDATE {self.table_name}
+                    SET version = ?, value = ?
+                    WHERE key = ?
+                ''', (version, json.dumps(value), key))
+                return value
+
+            # Version is the same, return existing value without changing it
+            return json.loads(existing_value)
     
     def set(self, key: str, value: Any) -> None:
-        conn = get_connection()
-        cursor = conn.cursor()
-        
-        # Check if the key exists
-        cursor.execute(f'''
-            SELECT COUNT(*)
-            FROM {self.table_name}
-            WHERE key = ?
-        ''', (key,))
-        row = cursor.fetchone()
-        
-        if row and row[0] > 0:
-            # Key exists, update it
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+
+            # Check if the key exists
             cursor.execute(f'''
-                UPDATE {self.table_name}
-                SET value = ?
+                SELECT COUNT(*)
+                FROM {self.table_name}
                 WHERE key = ?
-            ''', (json.dumps(value), key))
-        else:
-            # Key doesn't exist, insert it with a default version
-            cursor.execute(f'''
-                INSERT INTO {self.table_name} (key, version, value)
-                VALUES (?, ?, ?)
-            ''', (key, "1.0", json.dumps(value)))
-        
-        conn.commit()
+            ''', (key,))
+            row = cursor.fetchone()
+
+            if row and row[0] > 0:
+                # Key exists, update it
+                cursor.execute(f'''
+                    UPDATE {self.table_name}
+                    SET value = ?
+                    WHERE key = ?
+                ''', (json.dumps(value), key))
+            else:
+                # Key doesn't exist, insert it with a default version
+                cursor.execute(f'''
+                    INSERT INTO {self.table_name} (key, version, value)
+                    VALUES (?, ?, ?)
+                ''', (key, "1.0", json.dumps(value)))
+
     
     def get(self, key: str, default: Any = None) -> Any:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(f'''
             SELECT value
@@ -927,7 +1033,7 @@ class KeyValueStore():
         return default
 
     def get_all(self) -> dict[str, Any]:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(f'''
             SELECT key, value
@@ -937,51 +1043,49 @@ class KeyValueStore():
         return {row[0]: json.loads(row[1]) for row in rows}
     
     def delete(self, key: str) -> None:
-        conn = get_connection()
-        cursor = conn.cursor()
-        _ = cursor.execute(f'''
-            DELETE FROM {self.table_name}
-            WHERE key = ?
-        ''', (key,))
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            _ = cursor.execute(f'''
+                DELETE FROM {self.table_name}
+                WHERE key = ?
+            ''', (key,))
     
     def delete_all(self) -> None:
-        conn = get_connection()
-        cursor = conn.cursor()
-        _ = cursor.execute(f'''
-            DELETE FROM {self.table_name}
-        ''')
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            _ = cursor.execute(f'''
+                DELETE FROM {self.table_name}
+            ''')
 
 
 @final
 class QuestDatabase():
-    def __init__(self) -> None:
+    def __init__(self, *, connection_provider: ConnectionProvider = default_connection_provider) -> None:
+        self.connection_provider = connection_provider
         self.table_name = 'quests_v1'
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            CREATE TABLE IF NOT EXISTS {self.table_name} (
-                quest_id TEXT PRIMARY KEY,
-                stage_id TEXT,
-                active INTEGER,
-                version TEXT,
-                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        cursor.execute(f'''
-            PRAGMA table_info({self.table_name})
-        ''')
-        columns = cursor.fetchall()
-        if not any(col[1] == 'version' for col in columns):
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
             cursor.execute(f'''
-                ALTER TABLE {self.table_name}
-                ADD COLUMN version TEXT
+                CREATE TABLE IF NOT EXISTS {self.table_name} (
+                    quest_id TEXT PRIMARY KEY,
+                    stage_id TEXT,
+                    active INTEGER,
+                    version TEXT,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
             ''')
-        conn.commit()
+            cursor.execute(f'''
+                PRAGMA table_info({self.table_name})
+            ''')
+            columns = cursor.fetchall()
+            if not any(col[1] == 'version' for col in columns):
+                cursor.execute(f'''
+                    ALTER TABLE {self.table_name}
+                    ADD COLUMN version TEXT
+                ''')
 
     def exists(self, quest_id: str) -> bool:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(f'''
             SELECT 1
@@ -992,7 +1096,7 @@ class QuestDatabase():
         return cursor.fetchone() is not None
 
     def get(self, quest_id: str) -> QuestState | None:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(f'''
             SELECT quest_id, stage_id, active, unixepoch(updated_at), version
@@ -1011,7 +1115,7 @@ class QuestDatabase():
         )
 
     def get_all(self) -> list[QuestState]:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(f'''
             SELECT quest_id, stage_id, active, unixepoch(updated_at), version
@@ -1035,87 +1139,82 @@ class QuestDatabase():
         self.set(quest_id, stage_id, active, version)
 
     def set(self, quest_id: str, stage_id: str, active: bool, version: str | None) -> None:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            INSERT INTO {self.table_name} (quest_id, stage_id, active, version)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(quest_id) DO UPDATE SET
-                stage_id = excluded.stage_id,
-                active = excluded.active,
-                version = excluded.version,
-                updated_at = CURRENT_TIMESTAMP
-        ''', (quest_id, stage_id, int(active), version))
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'''
+                INSERT INTO {self.table_name} (quest_id, stage_id, active, version)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(quest_id) DO UPDATE SET
+                    stage_id = excluded.stage_id,
+                    active = excluded.active,
+                    version = excluded.version,
+                    updated_at = CURRENT_TIMESTAMP
+            ''', (quest_id, stage_id, int(active), version))
 
     def set_active(self, quest_id: str, active: bool) -> None:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            UPDATE {self.table_name}
-            SET active = ?, updated_at = CURRENT_TIMESTAMP
-            WHERE quest_id = ?
-        ''', (int(active), quest_id))
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'''
+                UPDATE {self.table_name}
+                SET active = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE quest_id = ?
+            ''', (int(active), quest_id))
 
     def delete(self, quest_id: str) -> None:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            DELETE FROM {self.table_name}
-            WHERE quest_id = ?
-        ''', (quest_id,))
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'''
+                DELETE FROM {self.table_name}
+                WHERE quest_id = ?
+            ''', (quest_id,))
 
     def delete_all(self) -> None:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            DELETE FROM {self.table_name}
-        ''')
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'''
+                DELETE FROM {self.table_name}
+            ''')
 
 @final
 class CodeStore():
-    def __init__(self, store_name: str):
+    def __init__(self, store_name: str, *, connection_provider: ConnectionProvider = default_connection_provider):
+        self.connection_provider = connection_provider
         self.store_name = store_name
         self.table_name = f'{store_name}_code_v1'
         
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            CREATE TABLE IF NOT EXISTS {self.table_name} (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                key TEXT,
-                code TEXT,
-                commit_message TEXT,
-                version TEXT,
-                inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
-            )
-        ''')
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'''
+                CREATE TABLE IF NOT EXISTS {self.table_name} (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    key TEXT,
+                    code TEXT,
+                    commit_message TEXT,
+                    version TEXT,
+                    inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            ''')
 
     def init(self, key: str, default_code: str, default_commit_message: str, version: str = "1.0") -> CodeEntry:
-        conn = get_connection()
-        cursor = conn.cursor()
-        
-        cursor.execute(f'''
-            SELECT code, commit_message, version, unixepoch(inserted_at)
-            FROM {self.table_name}
-            WHERE key = ?
-            ORDER BY id DESC
-            LIMIT 1
-        ''', (key,))
-        row = cursor.fetchone()
-        
-        if row:
-            return CodeEntry(code=row[0], commit_message=row[1], version=row[2], inserted_at=row[3])
-        
-        cursor.execute(f'''
-            INSERT INTO {self.table_name} (key, code, commit_message, version)
-            VALUES (?, ?, ?, ?)
-        ''', (key, default_code, default_commit_message, version))
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+
+            cursor.execute(f'''
+                SELECT code, commit_message, version, unixepoch(inserted_at)
+                FROM {self.table_name}
+                WHERE key = ?
+                ORDER BY id DESC
+                LIMIT 1
+            ''', (key,))
+            row = cursor.fetchone()
+
+            if row:
+                return CodeEntry(code=row[0], commit_message=row[1], version=row[2], inserted_at=row[3])
+
+            cursor.execute(f'''
+                INSERT INTO {self.table_name} (key, code, commit_message, version)
+                VALUES (?, ?, ?, ?)
+            ''', (key, default_code, default_commit_message, version))
         
         cursor.execute(f'''
             SELECT code, commit_message, version, unixepoch(inserted_at)
@@ -1128,16 +1227,15 @@ class CodeStore():
         return CodeEntry(code=row[0], commit_message=row[1], version=row[2], inserted_at=row[3])
 
     def commit(self, key: str, code: str, commit_message: str, version: str) -> None:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            INSERT INTO {self.table_name} (key, code, commit_message, version)
-            VALUES (?, ?, ?, ?)
-        ''', (key, code, commit_message, version))
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'''
+                INSERT INTO {self.table_name} (key, code, commit_message, version)
+                VALUES (?, ?, ?, ?)
+            ''', (key, code, commit_message, version))
 
     def get_latest(self, key: str) -> CodeEntry | None:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(f'''
             SELECT code, commit_message, version, unixepoch(inserted_at)
@@ -1152,7 +1250,7 @@ class CodeStore():
         return None
 
     def get_history(self, key: str, limit: int = 100) -> list[CodeEntry]:
-        conn = get_connection()
+        conn = self.connection_provider.get_connection()
         cursor = conn.cursor()
         cursor.execute(f'''
             SELECT code, commit_message, version, unixepoch(inserted_at)
@@ -1165,17 +1263,16 @@ class CodeStore():
         return [CodeEntry(code=r[0], commit_message=r[1], version=r[2], inserted_at=r[3]) for r in rows]
 
     def delete_latest(self, key: str) -> bool:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(f'''
-            DELETE FROM {self.table_name}
-            WHERE id = (
-                SELECT id
-                FROM {self.table_name}
-                WHERE key = ?
-                ORDER BY id DESC
-                LIMIT 1
-            )
-        ''', (key,))
-        conn.commit()
+        with self.connection_provider.write() as conn:
+            cursor = conn.cursor()
+            cursor.execute(f'''
+                DELETE FROM {self.table_name}
+                WHERE id = (
+                    SELECT id
+                    FROM {self.table_name}
+                    WHERE key = ?
+                    ORDER BY id DESC
+                    LIMIT 1
+                )
+            ''', (key,))
         return cursor.rowcount > 0

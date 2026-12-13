@@ -2,7 +2,7 @@ from hashlib import md5
 from collections.abc import Iterator
 import json
 import random
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, Protocol
 
 from openai.types.chat import ChatCompletionMessageFunctionToolCall
 from pydantic import BaseModel
@@ -16,16 +16,26 @@ import traceback
 ProjectedStates = dict[str, BaseModel]
 
 
+class ActionCache(Protocol):
+    def get(self, key: str, /) -> dict[str, Any] | None: ...
+
+    def set(self, key: str, value: dict[str, Any], /) -> None: ...
+
+    def delete(self, key: str, /) -> None: ...
+
+    def delete_all(self) -> None: ...
+
+
 class ActionManager:
     @staticmethod
-    def clear_action_cache():
-        """clear action cache"""
-        action_cache: KeyValueStore = KeyValueStore("action_cache")
-        action_cache.delete_all()
-    
-    def __init__(self):
+    def clear_action_cache(action_cache: ActionCache | None = None) -> None:
+        """Clear the supplied store, defaulting to the legacy persistent cache."""
+        cache = action_cache if action_cache is not None else KeyValueStore("action_cache")
+        cache.delete_all()
+
+    def __init__(self, action_cache: ActionCache | None = None):
         self.actions: dict[str, dict[str, Any]] = {}
-        self.action_cache = KeyValueStore("action_cache")
+        self.action_cache: ActionCache = action_cache if action_cache is not None else KeyValueStore("action_cache")
         self.allowed_actions: dict[str, bool] = {}
 
     def set_allowed_actions(self, allowed_actions: dict[str, bool] | None):
@@ -319,7 +329,12 @@ class ActionManager:
             return False
 
         input_hash = self.hash_action_input(user_input, tool)
-        if self.action_cache.get(input_hash) is not None:
-            return self.action_cache.get(input_hash).get("status")
+        prediction = self.action_cache.get(input_hash)
+        if prediction is not None:
+            status = prediction.get("status")
+            if status == "pending":
+                return "suggested"
+            if status == "confirmed" or status == "suggested":
+                return status
         log("debug", "Cache: No suggested action found in cache")
         return False

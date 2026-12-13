@@ -8,6 +8,7 @@ from openai.types.chat import ChatCompletionMessageToolCall
 from time import time
 
 from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage, LLMResponse
+from .Logger import bind_usage_recorder
 from .Logger import (
     CacheUsageStats,
     PromptUsageStats,
@@ -39,7 +40,21 @@ FALLBACK_STAGE_ID = "__fallback__"
 
 @final
 class Assistant:
-    def __init__(self, config: Config, enabled_game_events: list[str], event_manager: EventManager, action_manager: ActionManager, llmModel: LLMModel, tts: TTS, prompt_generator: PromptGenerator, embeddingModel: EmbeddingModel | None = None, disabled_game_events: list[str] | None = None, characters: CharacterManager | None = None):
+    def __init__(
+        self,
+        config: Config,
+        enabled_game_events: list[str],
+        event_manager: EventManager,
+        action_manager: ActionManager,
+        llmModel: LLMModel,
+        tts: TTS,
+        prompt_generator: PromptGenerator,
+        embeddingModel: EmbeddingModel | None = None,
+        disabled_game_events: list[str] | None = None,
+        characters: CharacterManager | None = None,
+        *,
+        quest_db: QuestDatabase | None = None,
+    ):
         self.characters = characters if characters is not None else CharacterManager(config)
         self.config = config
         self.enabled_game_events = enabled_game_events
@@ -59,7 +74,7 @@ class Assistant:
         self.registered_should_reply_handlers: list[Callable[[Event, dict[str, Any]], bool | None]] = []
         self.is_summarizing = False
         self.short_term_memories = []
-        self.quest_db = QuestDatabase()
+        self.quest_db = quest_db if quest_db is not None else QuestDatabase()
         self.quest_catalog: dict[str, dict[str, Any]] = {}
         self.quest_actors: dict[str, dict[str, Any]] = {}
         self.quests_loaded = False
@@ -140,7 +155,7 @@ class Assistant:
             if (len(conversational_messages) > 40 or len(short_term) > 120) and not self.is_summarizing and (time() - last_memory_time) >= 300:
                 log('info', f'Starting summarization of {len(short_term[30:])} events into long-term memory')
                 self.is_summarizing = True
-                Thread(target=self.summarize_memory, args=(short_term[30:],), daemon=True).start()
+                Thread(target=bind_usage_recorder(self.summarize_memory), args=(short_term[30:],), daemon=True).start()
 
         if (isinstance(event, GameEvent) and event.content.get('event') == 'LoadGame'):
             self._load_quests()
@@ -888,7 +903,7 @@ class Assistant:
         turn = self._reserve_reply()
         if turn is None:
             return None
-        thread = Thread(target=self._run_reply, args=(projected_states, *turn), daemon=True)
+        thread = Thread(target=bind_usage_recorder(self._run_reply), args=(projected_states, *turn), daemon=True)
         thread.start()
         return thread
 

@@ -1,5 +1,6 @@
 import copy
 import sys
+from functools import wraps
 from time import sleep
 from typing import Any, cast, final
 import os
@@ -72,7 +73,7 @@ from lib.Event import (
     ToolEvent,
     PluginEvent,
 )
-from lib.Logger import show_chat_message, configure_stdio
+from lib.Logger import show_chat_message, configure_stdio, bind_usage_recorder, use_usage_recorder
 from lib.Projections import registerProjections
 from lib.PromptGenerator import PromptGenerator
 from lib.STT import STT
@@ -83,7 +84,8 @@ from lib.EventManager import EventManager
 from lib.UI import send_message, emit_message
 from lib.QuestCatalogManager import QuestCatalogManager
 from lib.SystemDatabase import SystemDatabase
-from lib.Database import ModelUsageStore, QuestDatabase, VectorStore
+from lib.DatabaseWorker import DatabaseWorker
+from lib.Database import KeyValueStore, ModelUsageStore, QuestDatabase, VectorStore
 from lib.Assistant import Assistant
 
 
@@ -124,9 +126,22 @@ def get_model_usage_history_payload(
         return {"error": str(e)}
 
 
+def _with_session_usage(method):
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        with use_usage_recorder(self.model_usage_store.insert):
+            return method(self, *args, **kwargs)
+    return run
+
+
 @final
 class Chat:
-    def __init__(self, config: Config, plugin_manager: PluginManager):
+    def __init__(self, config: Config, plugin_manager: PluginManager, *, storage: DatabaseWorker | None = None):
+        self.model_usage_store = storage.store(ModelUsageStore) if storage else ModelUsageStore()
+        with use_usage_recorder(self.model_usage_store.insert):
+            self._initialize(config, plugin_manager, storage)
+
+    def _initialize(self, config: Config, plugin_manager: PluginManager, storage: DatabaseWorker | None):
         self.config = config  # todo: remove
         self.plugin_manager = plugin_manager
         if self.config["api_key"] == "":
@@ -152,7 +167,8 @@ class Chat:
         self.controller_manager = ControllerManager()
 
         log("debug", "Initializing Action Manager...")
-        self.action_manager = ActionManager()
+        cache = storage.store(KeyValueStore, "action_cache") if storage else KeyValueStore("action_cache")
+        self.action_manager = ActionManager(action_cache=cache)
         # Set enabled action permissions from config. Missing keys are disabled.
         try:
             self.action_manager.set_allowed_actions(
@@ -300,11 +316,11 @@ class Chat:
         )
 
         log("debug", "Initializing SystemDatabase...")
-        self.system_database = SystemDatabase()
+        self.system_database = SystemDatabase(
+            connection_provider=storage.provider, run_database_operation=storage.call
+        ) if storage else SystemDatabase()
         log("debug", "Initializing QuestDatabase...")
-        self.quest_database = QuestDatabase()
-        log("debug", "Initializing ModelUsageStore...")
-        self.model_usage_store = ModelUsageStore()
+        self.quest_database = storage.store(QuestDatabase) if storage else QuestDatabase()
         log("debug", "Initializing EDKeys...")
         self.ed_keys = EDKeys(
             get_ed_appdata_path(config),
@@ -320,6 +336,7 @@ class Chat:
             system_db=self.system_database,
             weapon_types=cast(list[dict], self.config.get("weapon_types", [])),
             disabled_game_events=disabled_events,
+            quest_db=self.quest_database,
         )
 
         log("debug", "Initializing event manager...")
@@ -338,6 +355,7 @@ class Chat:
             prompt_generator=self.prompt_generator,
             embeddingModel=self.embeddingModel,
             disabled_game_events=disabled_events,
+            quest_db=self.quest_database,
             characters=self.characters,
         )
         self.quest_catalog_manager = QuestCatalogManager(
@@ -728,6 +746,7 @@ class Chat:
             log("error", traceback.format_exc())
             return {"error": str(e)}
 
+    @_with_session_usage
     def run(self):
         show_chat_message(
             "info",
@@ -1306,20 +1325,25 @@ if __name__ == "__main__":
         emit_message("start")
 
         startup_phase = "assistant_initialization"
-        chat = Chat(config, plugin_manager)
-        # run chat in a thread
-        stdin_thread = threading.Thread(target=read_stdin, args=(chat,), daemon=True)
-        stdin_thread.start()
+        storage = DatabaseWorker()
+        try:
+            chat = Chat(config, plugin_manager, storage=storage)
+            with use_usage_recorder(chat.model_usage_store.insert):
+                # run chat in a thread
+                stdin_thread = threading.Thread(target=bind_usage_recorder(read_stdin), args=(chat,), daemon=True)
+                stdin_thread.start()
 
-        if sys.platform.startswith(("linux", "darwin")):
-            zombie_check_thread = threading.Thread(
-                target=check_zombie_status, daemon=True
-            )
-            zombie_check_thread.start()
+                if sys.platform.startswith(("linux", "darwin")):
+                    zombie_check_thread = threading.Thread(
+                        target=check_zombie_status, daemon=True
+                    )
+                    zombie_check_thread.start()
 
-        log("debug", "Running chat...")
-        startup_phase = "running"
-        chat.run()
+                log("debug", "Running chat...")
+                startup_phase = "running"
+                chat.run()
+        finally:
+            storage.close()
     except Exception as e:
         details = traceback.format_exc()
         if startup_phase != "running":

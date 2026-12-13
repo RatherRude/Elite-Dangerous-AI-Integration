@@ -70,7 +70,17 @@ class PromptGenerator:
         lower = min(80, math.floor(health * 5) * 20)
         return f"between {lower}% and {lower + 20}% (journal updates in 20% steps; exact current value unavailable)"
     
-    def __init__(self, commander_name: str, character_prompt: str | CharacterManager, important_game_events: list[str], system_db: SystemDatabase, weapon_types: list[dict] | None = None, disabled_game_events: list[str] | None = None):
+    def __init__(
+        self,
+        commander_name: str,
+        character_prompt: str | CharacterManager,
+        important_game_events: list[str],
+        system_db: SystemDatabase,
+        weapon_types: list[dict] | None = None,
+        disabled_game_events: list[str] | None = None,
+        *,
+        quest_db: QuestDatabase | None = None,
+    ):
         self.registered_prompt_event_handlers: list[Callable[[Event], str|None]] = []
         self.registered_status_generators: list[Callable[[ProjectedStates], list[tuple[str, Any]]]] = []
         self.commander_name = commander_name
@@ -79,7 +89,7 @@ class PromptGenerator:
         self.disabled_game_events = disabled_game_events if disabled_game_events is not None else []
         self.system_db = system_db
         self.weapon_types: list[dict] = weapon_types if weapon_types is not None else []
-        self.quest_db = QuestDatabase()
+        self.quest_db = quest_db if quest_db is not None else QuestDatabase()
 
         # Pad map for station docking positions
         self.pad_map = {
