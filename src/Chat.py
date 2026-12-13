@@ -1,4 +1,3 @@
-import copy
 import sys
 from functools import wraps
 from time import sleep
@@ -61,17 +60,11 @@ def parse_plugin_provider(provider: str) -> tuple[str, str] | None:
 from lib.actions.Actions import register_actions
 from lib.ControllerManager import ControllerManager
 from lib.EDKeys import EDKeys
+from lib.ElectronPresenter import ElectronPresenter
 from lib.Event import (
-    ConversationEvent,
     Event,
-    ExternalEvent,
     GameEvent,
-    MemoryEvent,
     QuestEvent,
-    ProjectedEvent,
-    StatusEvent,
-    ToolEvent,
-    PluginEvent,
 )
 from lib.Logger import show_chat_message, configure_stdio, bind_usage_recorder, use_usage_recorder
 from lib.Projections import registerProjections
@@ -378,6 +371,8 @@ class Chat:
         self.listening = False
 
         log("debug", "Registering side effect...")
+        self.presenter = ElectronPresenter(send=send_message, chat=show_chat_message)
+        self.event_manager.register_sideeffect(self.presenter.on_event)
         self.event_manager.register_sideeffect(self.on_event)
         self.event_manager.register_sideeffect(self.assistant.on_event)
 
@@ -395,108 +390,20 @@ class Chat:
         )
         log("debug", "Plugin helper is ready...")
 
-        self.previous_states = {}
-
     def emit_runtime_state(self):
         _, projected_states = self.event_manager.get_current_state()
         self.plugin_manager.broadcast_model_providers()
         emit_message("running_config", config=self.config)
         emit_message("system", system=get_system_info())
-        emit_message("states", states=projected_states)
-        self.previous_states = copy.deepcopy(projected_states)
+        self.presenter.snapshot(projected_states)
 
     def on_event(self, event: Event, projected_states: dict[str, Any]):
-        for key, value in projected_states.items():
-            if self.previous_states.get(key, None) != value:
-                send_message(
-                    {
-                        "type": "states",
-                        "states": {key: value},
-                    }
-                )
-        self.previous_states = copy.deepcopy(projected_states)
-        send_message(
-            {
-                "type": "event",
-                "event": event,
-            }
-        )
-        if event.kind == "assistant":
-            event = cast(ConversationEvent, event)
-            if event.plugin_guid or event.character_name:
-                presentation = {
-                    key: value for key, value in {
-                        "display_name": event.character_name, "display_color": event.character_color,
-                        "avatar_url": event.avatar_url, "plugin_guid": event.plugin_guid,
-                        "plugin_character_id": event.plugin_character_id,
-                        "plugin_event_name": event.plugin_event_name,
-                    }.items() if isinstance(value, str) and value.strip()
-                }
-                show_chat_message("plugin" if event.plugin_guid else "covas", event.content, **presentation)
-            else:
-                show_chat_message("covas", event.content)
-        if event.kind == "user":
-            event = cast(ConversationEvent, event)
-            if not self.listening:
-                self.assistant.interrupt_response()
-            show_chat_message("cmdr", event.content)
-        if event.kind == "tool":
-            event = cast(ToolEvent, event)
-            show_chat_message(
-                "action",
-                "\n".join(
-                    event.text
-                    if event.text
-                    else [
-                        r.get("function", {}).get("name", "Unknown")
-                        for r in event.request
-                    ]
-                ),
-            )
-        if event.kind == "game":
-            event = cast(GameEvent, event)
-            show_chat_message("event", event.content.get("event", "Unknown"))
-        if event.kind == "status":
-            event = cast(StatusEvent, event)
-            if event.status.get("event", "Unknown") != "Status":
-                show_chat_message("event", event.status.get("event", "Unknown"))
-        if event.kind == "external":
-            event = cast(ExternalEvent, event)
-            show_chat_message("event", event.content.get("event", "Unknown"))
-        if event.kind == "projected":
-            event = cast(ProjectedEvent, event)
-            show_chat_message("event", event.content.get("event", "Unknown"))
-        if event.kind == "memory":
-            event = cast(MemoryEvent, event)
-            show_chat_message("memory", event.content)
-        if isinstance(event, PluginEvent) and not event.has_conversation_line:
-            event = cast(PluginEvent, event)
-            plugin_content = event.plugin_event_content if isinstance(event.plugin_event_content, dict) else {}
-            plugin_message = plugin_content.get("text")
-            avatar_url = plugin_content.get("avatar_url")
-            presentation = {
-                key: value for key in ("display_name", "display_color")
-                if isinstance(value := plugin_content.get(key), str) and value.strip()
-            }
-            show_chat_message(
-                "plugin",
-                plugin_message if isinstance(plugin_message, str) and plugin_message.strip() else event.plugin_event_name,
-                plugin_event_name=event.plugin_event_name,
-                avatar_url=avatar_url if isinstance(avatar_url, str) and avatar_url else None,
-                **presentation,
-            )
-        if event.kind == "quest":
-            event = cast(QuestEvent, event)
-            action_value = event.content.get("action") if isinstance(event.content, dict) else None
-            action_name = (
-                action_value
-                if isinstance(action_value, str) and action_value in ["play_sound", "npc_message"]
-                else None
-            )
-            is_audio_quest_action = action_name is not None
-            if not is_audio_quest_action:
-                show_chat_message("quest", event.content)
-            if is_audio_quest_action:
+        if event.kind == "user" and not self.listening:
+            self.assistant.interrupt_response()
+
+        if isinstance(event, QuestEvent):
+            action_name = event.audio_action
+            if action_name is not None:
                 self._schedule_quest_audio_event(action_name, cast(dict[str, Any], event.content))
 
         if isinstance(event, GameEvent) and event.content.get("event") == "FSDTarget":
@@ -1138,7 +1045,7 @@ def read_stdin(chat: Chat):
                 with chat.event_manager.processing_lock:
                     chat.assistant.reset_runtime_state()
                     chat.event_manager.reset_state_machine()
-                    chat.previous_states = {}
+                    chat.presenter.reset()
                 emit_message("history_cleared", scope="state_machine")
             if data.get("type") == "delete_current_logbook":
                 try:

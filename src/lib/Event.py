@@ -86,6 +86,13 @@ class QuestEvent(Event[Literal['quest']]):
     content: dict[str, object]
     kind: Literal['quest'] = 'quest'
 
+    @property
+    def audio_action(self) -> str | None:
+        action = self.content.get("action") if isinstance(self.content, dict) else None
+        if isinstance(action, str) and action in ("play_sound", "npc_message"):
+            return action
+        return None
+
 
 @dataclass(kw_only=True)
 class PluginEvent(Event[Literal['plugin']]):
