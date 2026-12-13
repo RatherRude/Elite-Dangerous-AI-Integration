@@ -176,9 +176,16 @@
                                     <mat-label>Character Name</mat-label>
                                     <input matInput [ngModel]="editedCharacter?.name"
                                            [ngModelOptions]="{updateOn: editingPlugin ? 'change' : 'blur'}"
-                                           (ngModelChange)="setCharacterPropertyAndUpdatePrompt('name', $event)">
+                                            (ngModelChange)="setCharacterPropertyAndUpdatePrompt('name', $event)">
                                 </mat-form-field>
                             </div>
+                            <label class="chat-name-color">
+                                Chat name color
+                                <input #nameColor type="color"
+                                       [value]="editedCharacter?.color || (editingPlugin ? '#9c27b0' : '#2196f3')"
+                                       (change)="setCharacterProperty('color', nameColor.value)">
+                                <strong [style.color]="nameColor.value">{{ editedCharacter?.name }}</strong>
+                            </label>
                             @if (!editingPlugin) {
                                 <div class="trait-input">
                                     <!-- Character Language -->

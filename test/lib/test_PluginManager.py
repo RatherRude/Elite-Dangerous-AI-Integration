@@ -110,7 +110,7 @@ def test_characters_persist_by_owner_and_id_across_rename_and_reorder(character_
     config = load_config()
     assert config['characters'][1] == plugin.characters['tower']
     assert plugin.characters['tower']['tts_environment_srv_effects_var'] is True
-    assert plugin.characters['tower']['color'] == ''
+    assert plugin.characters['tower']['color'] == '#abcdef'
     assert config['characters'][1]['plugin_settings'] == {'radio': {'name': 'ATC', 'announce': True}}
     config['characters'][1:] = reversed(config['characters'][1:])
     config['plugin_settings']['radio']['enabled'] = True
