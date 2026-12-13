@@ -358,6 +358,14 @@ Normal exhaustion flushes remaining text. Interruptions and failures discard
 unfinished fragments. Use `finally` or a context manager to release network streams
 when the host closes the iterator. Each spoken segment enters history when playback starts.
 
+#### Streaming with the built-in prompt
+
+Providers that want the existing message format can subclass `StreamingLLMModel`
+from `lib.PluginHelper`. Implement `generate_stream(messages, tools)` as a synchronous
+generator that yields `LLMTextDelta` fragments, then returns `(actions, usage)` using
+the same tool call and usage types as `generate`. The built-in OpenAI provider uses
+this path for conversation turns. Auxiliary calls still use `generate`.
+
 ### Voice settings namespace and conditions
 
 Voice inputs and conditions read a merged settings namespace: the owning plugin's

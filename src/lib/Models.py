@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Generator
 from dataclasses import dataclass
 from typing import Any, List, Optional, Iterable
 import io
@@ -50,6 +51,18 @@ class LLMModel(ABC):
     @abstractmethod
     def generate(self, messages: List[dict], tools: Optional[List[dict]] = None, tool_choice: Optional[Any] = None) -> tuple[str | None, List[Any] | None, ModelUsageStats]:
         pass
+
+
+class StreamingLLMModel(LLMModel):
+    """Streaming conversation turns using the host's built-in message formatter."""
+
+    @abstractmethod
+    def generate_stream(
+        self, messages: list[dict], tools: list[dict],
+    ) -> Generator[LLMTextDelta, None, tuple[list[ChatCompletionMessageFunctionToolCall] | None, ModelUsageStats]]:
+        """Yield text and return the final action batch and usage for this request."""
+        ...
+
 
 class EmbeddingModel(ABC):
     model_name: str
@@ -594,8 +607,7 @@ class OpenAIResponsesLLMModel(LLMModel):
         """Allow providers to enforce their model's parameter compatibility."""
         return params
 
-    def generate(self, messages: List[dict], tools: Optional[List[dict]] = None, tool_choice: Optional[Any] = None) -> tuple[str | None, List[Any] | None, ModelUsageStats]:
-        started_at = time()
+    def _response_params(self, messages: list[dict], tools: list[dict] | None, tool_choice: Any = None) -> dict[str, Any]:
         params: dict[str, Any] = {
             "model": self.model_name,
             "input": self._convert_messages(messages),
@@ -619,8 +631,13 @@ class OpenAIResponsesLLMModel(LLMModel):
         if self.extra_headers:
             params["extra_headers"] = self.extra_headers
 
+        return self._prepare_request_params(params)
+
+    def generate(self, messages: List[dict], tools: Optional[List[dict]] = None, tool_choice: Optional[Any] = None) -> tuple[str | None, List[Any] | None, ModelUsageStats]:
+        started_at = time()
         try:
-            raw_response = self.client.responses.with_raw_response.create(**self._prepare_request_params(params))
+            params = self._response_params(messages, tools, tool_choice)
+            raw_response = self.client.responses.with_raw_response.create(**params)
             response = raw_response.parse()
             retry_attempts = raw_response.retries_taken
         except APIStatusError as e:
@@ -638,6 +655,9 @@ class OpenAIResponsesLLMModel(LLMModel):
         except Exception as e:
             raise LLMError(f'LLM Error: {str(e)}', e)
 
+        return self._response_result(response, started_at, retry_attempts)
+
+    def _response_result(self, response: Any, started_at: float, retry_attempts: int):
         if getattr(response, "error", None):
             log("debug", "LLM response error:", response)
             raise LLMError("LLM error: No valid response received")

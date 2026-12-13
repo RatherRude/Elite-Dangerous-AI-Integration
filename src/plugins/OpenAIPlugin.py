@@ -1,7 +1,9 @@
 from dataclasses import dataclass
+from time import time
 from typing import Any, override
 
 from lib.Models import (
+    LLMError, LLMTextDelta, StreamingLLMModel,
     OpenAIEmbeddingModel,
     OpenAIResponsesLLMModel,
     OpenAISTTModel,
@@ -147,11 +149,42 @@ def language_fields(prefix: str, model: str, effort: str) -> list[dict[str, Any]
     return fields
 
 
-class OpenAIProviderLLMModel(OpenAIResponsesLLMModel):
+class OpenAIProviderLLMModel(OpenAIResponsesLLMModel, StreamingLLMModel):
     def __init__(self, *args: Any, verbosity: str = "low", service_tier: str = "default", **kwargs: Any):
         super().__init__(*args, **kwargs)
         self.verbosity = verbosity
         self.service_tier = service_tier
+
+    @override
+    def generate_stream(self, messages: list[dict], tools: list[dict]):
+        started = time()
+        first_token_ms = None
+        try:
+            params = self._response_params(messages, tools)
+            raw = self.client.responses.with_raw_response.create(**params, stream=True)
+            with raw.parse() as stream:
+                for event in stream:
+                    if event.type == "response.output_text.delta" and event.delta:
+                        if first_token_ms is None:
+                            first_token_ms = (time() - started) * 1000
+                        yield LLMTextDelta(text=event.delta)
+                    elif event.type == "response.completed":
+                        text, actions, usage = self._response_result(event.response, started, raw.retries_taken)
+                        usage.time_to_first_token_ms = first_token_ms
+                        # The completed response repeats the text already delivered as deltas.
+                        if first_token_ms is None:
+                            yield LLMTextDelta(text=text or ("" if actions else "..."), end_of_line=True)
+                        else:
+                            yield LLMTextDelta(text="", end_of_line=True)
+                        return actions, usage
+                    elif event.type in ("response.failed", "response.incomplete", "error"):
+                        error = getattr(getattr(event, "response", None), "error", None)
+                        raise LLMError(getattr(error, "message", None) or getattr(event, "message", None) or event.type)
+        except LLMError:
+            raise
+        except Exception as exc:
+            raise LLMError(f"LLM stream failed: {exc}", exc) from exc
+        raise LLMError("LLM stream ended before response.completed")
 
     @override
     def _prepare_request_params(self, params: dict[str, Any]) -> dict[str, Any]:

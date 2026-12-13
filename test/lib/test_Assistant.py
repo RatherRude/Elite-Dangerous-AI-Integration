@@ -548,3 +548,35 @@ def test_unfinished_fragment_is_discarded_on_interruption_or_failure(interrupt, 
     assert error.called is not interrupt
     assistant.tts.say.assert_not_called()
     assistant.event_manager.add_conversation_event.assert_not_called()
+
+
+def test_streamed_builtin_prompt_records_usage_and_rechecks_actions(monkeypatch):
+    from src.lib.PluginHelper import StreamingLLMModel
+
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+    assistant.queue_model_line = MagicMock()
+    assistant.action_manager.runAction = MagicMock()
+    reported = MagicMock()
+    monkeypatch.setattr("src.lib.Assistant.log_llm_usage", reported)
+    usage = ModelUsageStats(total_tokens=23)
+
+    class Stream(StreamingLLMModel):
+        def generate(self, messages, tools=None, tool_choice=None):
+            pytest.fail("Used blocking generation for a streaming reply")
+
+        def generate_stream(self, messages, tools):
+            assert messages == [{"role": "user", "content": "context"}]
+            assert tools[0]["function"]["name"] == "testAction"
+            yield LLMTextDelta(text="Checking. Stand")
+            assistant.queue_model_line.assert_called_once()
+            assistant.config["game_actions_var"] = False
+            yield LLMTextDelta(text=" by.", end_of_line=True)
+            return [ChatCompletionMessageFunctionToolCall(
+                id="lookup", type="function", function={"name": "testAction", "arguments": "{}"},
+            )], usage
+
+    assistant.llmModel = Stream("demo")
+    assistant.reply_thread({})
+    assert [call.args[0].text for call in assistant.queue_model_line.call_args_list] == ["Checking.", "Stand by."]
+    assistant.action_manager.runAction.assert_not_called()
+    reported.assert_called_once_with("assistant", model_usage=usage, prompt_usage=PromptUsageStats(), llm_model=assistant.llmModel)

@@ -9,7 +9,7 @@ from datetime import datetime
 from openai.types.chat import ChatCompletionMessageFunctionToolCall, ChatCompletionMessageToolCall
 from time import time
 
-from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage, LLMResponse, LLMTextDelta
+from .Models import LLMModel, StreamingLLMModel, EmbeddingModel, LLMError, create_embedding_with_usage, LLMResponse, LLMTextDelta
 from .Logger import bind_usage_recorder
 from .Logger import (
     CacheUsageStats,
@@ -976,15 +976,21 @@ class Assistant:
             if not self._is_current(generation):
                 return
         start = time()
-        text, actions, usage = self.llmModel.generate(messages=prompt, tools=tools)
+        line = None
+        if isinstance(self.llmModel, StreamingLLMModel):
+            actions, usage = yield from self.llmModel.generate_stream(messages=prompt, tools=tools)
+        else:
+            text, actions, usage = self.llmModel.generate(messages=prompt, tools=tools)
+            if not actions:
+                line = LLMResponse(text=text or "...")
         log_llm_usage("assistant", model_usage=usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
         log('debug', 'Response time LLM', time() - start)
+        if line is not None:
+            yield line
         if actions:
             yield actions
             if use_cache and len(actions) == 1:
                 self.verify_action(user_input[-1], actions[0], prompt, tools, generation=generation)
-        else:
-            yield LLMResponse(text=text or "...")
 
     @observe()
     def _run_reply(self, projected_states: ProjectedStates, generation: int, events: list[Event]):

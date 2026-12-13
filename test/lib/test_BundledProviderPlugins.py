@@ -529,3 +529,72 @@ def test_openai_transcribe_uses_plural_languages() -> None:
     params = model.client.audio.transcriptions.create.call_args.kwargs
     assert params["model"] == "gpt-transcribe" and params["languages"] == ["en", "de"]
     assert "language" not in params and params["prompt"] == "Elite Dangerous"
+
+
+def openai_reply_stream(events):
+    plugin = OpenAIPlugin(manifest(OPENAI_PLUGIN_GUID, "OpenAI"))
+    model = plugin.create_model("llm", {"llm_model": "gpt-6-luna", "llm_verbosity": "high"})
+    closed = []
+
+    class Body(httpx.SyncByteStream):
+        def __iter__(self):
+            for event in events:
+                yield f"data: {json.dumps(event)}\n\n".encode()
+
+        def close(self):
+            closed.append(True)
+
+    def serve(request):
+        body = json.loads(request.content)
+        assert body["stream"] is True
+        assert body["text"]["verbosity"] == "high"
+        assert body["tools"][0]["name"] == "find"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Body())
+
+    model.client.close()
+    model.client = OpenAI(api_key="test-key", http_client=httpx.Client(transport=httpx.MockTransport(serve)))
+    return model.generate_stream(
+        [{"role": "user", "content": "Report"}],
+        [{"type": "function", "function": {"name": "find", "parameters": {"type": "object"}}}],
+    ), closed
+
+
+def test_openai_reply_stream_delivers_text_before_completion_without_repeating_it():
+    events = [
+        {"type": "response.output_text.delta", "delta": "Ready. "},
+        {"type": "response.output_text.delta", "delta": "Go."},
+        {"type": "response.completed", "response": {
+            "output": [
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Ready. Go."}]},
+                {"type": "function_call", "name": "find", "call_id": "lookup", "arguments": "{}"},
+            ],
+            "usage": {"input_tokens": 10, "output_tokens": 4, "total_tokens": 14},
+        }},
+    ]
+    stream, closed = openai_reply_stream(events)
+    assert next(stream).text == "Ready. "
+    assert not closed
+    assert next(stream).text == "Go."
+    final = next(stream)
+    assert final.end_of_line and final.text == ""
+    with pytest.raises(StopIteration) as done:
+        next(stream)
+    actions, usage = done.value.value
+    assert [action.id for action in actions] == ["lookup"]
+    assert usage.total_tokens == 14 and usage.output_chars == len("Ready. Go.")
+    assert usage.time_to_first_token_ms is not None
+    assert closed
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_openai_reply_stream_closes_on_interruption_or_truncation(interrupt):
+    from lib.Models import LLMError
+
+    stream, closed = openai_reply_stream([{"type": "response.output_text.delta", "delta": "partial"}])
+    assert next(stream).text == "partial"
+    if interrupt:
+        stream.close()
+    else:
+        with pytest.raises(LLMError, match="ended before"):
+            next(stream)
+    assert closed
