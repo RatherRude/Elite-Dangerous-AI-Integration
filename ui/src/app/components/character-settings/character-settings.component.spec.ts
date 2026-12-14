@@ -121,7 +121,7 @@ describe("CharacterSettingsComponent crew overview", () => {
             expect(fixture.nativeElement.querySelector("#character-creation")).toBeNull();
             expect(fixture.nativeElement.querySelector(".clear_history button").textContent).toContain("Clear Conversation");
 
-            fixture.nativeElement.querySelector(".crew-header button").click();
+            fixture.nativeElement.querySelector(".crew-header > button").click();
             fixture.detectChanges();
             expect(component.modifyingCrewRoster).toBeFalse();
             expect(fixture.nativeElement.querySelector("#standby-roster")).toBeNull();
