@@ -16,11 +16,11 @@ def reply_provider(model: LLMModel, formatter: PromptGenerator, actions: ActionM
                    use_cache: bool, lock: RLock, is_current: Callable[[], bool]):
     if isinstance(model, ContextLLMModel):
         return model
-    return LegacyLLMAdapter(model, formatter, actions, use_cache, lock, is_current)
+    return OpenAICompatibleLLMAdapter(model, formatter, actions, use_cache, lock, is_current)
 
 
 @dataclass
-class LegacyLLMAdapter:
+class OpenAICompatibleLLMAdapter:
     model: LLMModel
     formatter: PromptGenerator
     actions: ActionManager

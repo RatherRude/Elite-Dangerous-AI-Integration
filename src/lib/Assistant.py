@@ -27,7 +27,7 @@ from .EventManager import EventManager
 from .ActionManager import ActionManager
 from .PluginHooks import PluginHooks
 from .Reply import ReplyContext, StatusContext, ToolCall
-from .LegacyLLMAdapter import reply_provider
+from .OpenAICompatibleLLMAdapter import reply_provider
 from .PromptGenerator import PromptGenerator
 from .TTS import TTS, TTSLine
 from typing import Any, Callable, TYPE_CHECKING, final
