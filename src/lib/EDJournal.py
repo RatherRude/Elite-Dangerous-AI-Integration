@@ -5,7 +5,7 @@ from os import listdir
 import os
 from os.path import join, isfile, getmtime
 import threading
-from time import sleep
+from time import monotonic, sleep
 import traceback
 from typing import TypedDict
 
@@ -112,11 +112,14 @@ class EDJournal:
                 continue
             with open(latest_log, 'r', encoding='utf-8') as f:
                 file_index = 0
+                next_rotation_check = monotonic() + 0.5
                 while not self._stop.is_set():
                     line = f.readline() # this is blocking, so we need to check if the file has changed somehow
                     if not line:
-                        if latest_log != self.get_latest_log():
-                            break
+                        if monotonic() >= next_rotation_check:
+                            if latest_log != self.get_latest_log():
+                                break
+                            next_rotation_check = monotonic() + 0.5
                         self._stop.wait(0.01)
                         continue
 
