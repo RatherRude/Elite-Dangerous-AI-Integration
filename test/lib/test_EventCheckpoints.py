@@ -2,7 +2,7 @@ import pytest
 
 from src.lib.DatabaseWorker import DatabaseWorker
 from src.lib.Event import ProjectedEvent
-from src.lib.EventManager import EventManager
+from src.lib.EventManager import CheckpointBusy, EventManager
 from src.lib.projections.event_counter import EventCounter
 
 
@@ -106,6 +106,8 @@ def test_retry_busy_checkpoint_without_processing_twice(manager, monkeypatch):
 
     monkeypatch.setattr(manager, "save_projections", busy_once)
     manager.add_conversation_event("user", "Once")
+    with pytest.raises(CheckpointBusy):
+        manager.process()
     manager.process()
     assert len(attempts) == 2
     assert counter.state.count == 1
@@ -220,3 +222,35 @@ def test_plugin_dialogue_keeps_attribution_and_does_not_answer_commander(manager
         "Tower", "traffic", "tower", "Arrival",
     )
     assert original.responded_at is None
+
+
+def test_sqlite_contention_releases_worker_and_retries_only_transaction(manager, tmp_path, monkeypatch):
+    import pysqlite3 as sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import MagicMock
+    from src.lib.SystemDatabase import SystemDatabase
+
+    worker = manager.storage
+    cache = SystemDatabase(connection_provider=worker.provider, run_database_operation=worker.call)
+    cache._merge_metadata("Sol", {"name": "Sol"})
+    counter = EventCounter()
+    manager.register_projection(counter)
+    project = MagicMock(wraps=manager.update_projections)
+    monkeypatch.setattr(manager, "update_projections", project)
+    manager.add_conversation_event("user", "Once")
+    lock = sqlite3.connect(str(tmp_path / "events.db"))
+    with ThreadPoolExecutor(max_workers=1) as session:
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+            with pytest.raises(CheckpointBusy):
+                session.submit(manager.process).result(timeout=1)
+            assert counter.state.count == 0
+            assert session.submit(cache.get_cached_system_info, "Sol").result(timeout=1) == {"name": "Sol"}
+        finally:
+            lock.rollback()
+            lock.close()
+        session.submit(cache._merge_metadata, "Sol", {"id64": 42}).result(timeout=1)
+        session.submit(manager.process).result(timeout=1)
+    assert project.call_count == 1
+    assert counter.state.count == 1
+    assert cache.get_cached_system_info("Sol")["id64"] == 42

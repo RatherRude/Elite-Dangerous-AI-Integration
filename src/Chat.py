@@ -125,7 +125,7 @@ def get_model_usage_history_payload(
 
 async def _process_events(events: EventManager, submit, stopped: asyncio.Event) -> None:
     """Retry the same checkpoint without occupying the session worker during backoff."""
-    delay = 0.25
+    delay = 0.05
     while not stopped.is_set():
         try:
             await submit(events.process)
