@@ -1,7 +1,7 @@
 from pydantic import ValidationError
 import hashlib
 import pysqlite3 as sqlite3
-from time import monotonic, sleep
+from time import monotonic
 import inspect
 import traceback
 from abc import ABC, abstractmethod
@@ -14,6 +14,7 @@ from .DatabaseWorker import DatabaseWorker
 from .Database import default_connection_provider, EventStore, KeyValueStore, VectorStore
 from .EDJournal import *
 from .Event import Event, EventClasses, GameEvent, ConversationEvent, MemoryEvent, PluginEvent, StatusEvent, ToolEvent, ToolProcessingEvent, ExternalEvent, ProjectedEvent, QuestEvent
+from .Runtime import NotifyingQueue
 from .Logger import bind_usage_recorder
 from .Logger import log, show_chat_message
 
@@ -106,6 +107,7 @@ class EventManager:
     def clear_conversation_history(self):
         with self._processing_lock:
             self.short_term_memory.delete_classes(["ConversationEvent", "ToolEvent", "ToolProcessingEvent"])
+            self._prepared = None
             self._retry_batch = [e for e in self._retry_batch if not self._is_conversation_history_event(e)]
             self.pending = [
                 event for event in self.pending
@@ -127,6 +129,7 @@ class EventManager:
         with self._processing_lock:
             self.short_term_memory.delete_all()
             self.projection_store.delete_all()
+            self._prepared = None
             self._retry_batch.clear()
             self.pending = []
             self.processed = []
@@ -143,7 +146,7 @@ class EventManager:
             memory_hook: Callable[[Any, list[Event]], None] = lambda manager, events: None,
             *, start_timer: bool = True, storage: DatabaseWorker | None = None,
         ):
-        self.incoming: Queue[Event] = Queue()
+        self.incoming = NotifyingQueue[Event]()
         self.pending: list[Event] = []
         self.processed: list[Event] = []
         self.game_events = game_events
@@ -160,7 +163,7 @@ class EventManager:
         self.long_term_memory = storage.store(VectorStore, 'memory') if storage else VectorStore('memory')
         self._processing_lock = threading.RLock()
         self._retry_batch: list[Event] = []
-        self._timer_interval = 10.0
+        self._prepared = None
         self._timer_stop_event = threading.Event()
         self._timer_thread = threading.Thread(target=bind_usage_recorder(self._run_projection_timer), daemon=True)
 
@@ -335,31 +338,37 @@ class EventManager:
         mems = self.long_term_memory.get_most_recent_entries(limit=limit)
         return [MemoryEvent(content=mem['content'], metadata=mem['metadata'], embedding=[]) for mem in mems]
 
-    def _checkpoint(self, events: list[Event]) -> None:
+    def _checkpoint(self, events: list[Event], *, retry_async: bool = False) -> None:
         """Commit the event batch and corresponding projection versions together."""
         provider = self.storage.provider if self.storage else default_connection_provider
 
-        def write():
+        def persist():
             with provider.transaction():
                 for event in events:
                     self.short_term_memory.insert_event(event, event.processed_at)
                 self.save_projections()
 
-        # Retry only the transaction. Re-running projections can repeat external work.
-        for attempt in range(3):
+        def write():
+            if not retry_async:
+                return persist()
+            conn = provider.get_connection()
+            timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+            conn.execute("PRAGMA busy_timeout = 0")
             try:
-                if self.storage:
-                    self.storage.call(write)
-                else:
-                    write()
-                return
-            except sqlite3.OperationalError as error:
-                code = getattr(error, "sqlite_errorcode", 0) & 0xff
-                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                    raise
-                if attempt == 2:
-                    raise CheckpointBusy(str(error)) from error
-                sleep(0.05 * (attempt + 1))
+                persist()
+            finally:
+                conn.execute(f"PRAGMA busy_timeout = {timeout}")
+
+        try:
+            if self.storage:
+                self.storage.call(write)
+            else:
+                write()
+        except sqlite3.OperationalError as error:
+            code = getattr(error, "sqlite_errorcode", 0) & 0xff
+            if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            raise CheckpointBusy(str(error)) from error
 
     def process(self):
         with self._processing_lock:
@@ -373,17 +382,30 @@ class EventManager:
             rows = []
             pending_start = len(self.pending)
             try:
-                for event in batch:
-                    event.processed_at = datetime.now(timezone.utc).timestamp()
-                    projected = self.update_projections(event, save_later=True)
-                    rows.extend((event, *projected))
-                    self.pending.append(event)
-                    if isinstance(event, GameEvent) and event.historic:
-                        continue
-                    states = {p.__class__.__name__: p.state.model_copy(deep=True) for p in self.projections}
-                    notifications.append((event, projected, states))
-                self._checkpoint(rows)
-            except Exception:
+                if self._prepared is not None:
+                    rows, notifications, pending, after = self._prepared
+                    self.pending.extend(pending)
+                    for projection, state, timestamp in after:
+                        projection.state = state
+                        projection.last_processed = timestamp
+                else:
+                    for event in batch:
+                        event.processed_at = datetime.now(timezone.utc).timestamp()
+                        projected = self.update_projections(event, save_later=True)
+                        rows.extend((event, *projected))
+                        self.pending.append(event)
+                        if isinstance(event, GameEvent) and event.historic:
+                            continue
+                        states = {p.__class__.__name__: p.state.model_copy(deep=True) for p in self.projections}
+                        notifications.append((event, projected, states))
+                self._checkpoint(rows, retry_async=True)
+            except Exception as error:
+                # Restore the committed view during async backoff. Only retry
+                # the transaction, since projecting events can have side effects.
+                self._prepared = None
+                if isinstance(error, CheckpointBusy):
+                    after = [(p, p.state, p.last_processed) for p in self.projections]
+                    self._prepared = rows, notifications, self.pending[pending_start:], after
                 for projection, state, timestamp in before:
                     projection.state = state
                     projection.last_processed = timestamp
@@ -391,6 +413,7 @@ class EventManager:
                 del self.pending[pending_start:]
                 raise
 
+            self._prepared = None
             self._retry_batch = []
             self.processed.extend(self.pending)
             self.pending.clear()
@@ -464,8 +487,10 @@ class EventManager:
             self.projection_store.set(projection_name, {"state": projection.state.model_dump(), "last_processed": projection.last_processed})
         return projected_events if projected_events else []
 
+    TIMER_INTERVAL = 10.0
+
     def _run_projection_timer(self):
-        while not self._timer_stop_event.wait(self._timer_interval):
+        while not self._timer_stop_event.wait(self.TIMER_INTERVAL):
             try:
                 self.process_timer_tick()
             except Exception as e:

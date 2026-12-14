@@ -97,49 +97,28 @@ class NavInfo(Projection[NavInfoStateModel]):
 
         return sorted(materials), states
 
-    _HIGH_VALUE_LANDMARK_THRESHOLD = 9_000_000
-
-    def _get_bodies_with_high_value_landmarks(
-        self, system_name: str
-    ) -> list[dict[str, Any]]:
-        """Return bodies that have at least one landmark with value > threshold (e.g. 9M)."""
-        bodies = self.system_db.get_bodies(system_name)
-        if not isinstance(bodies, list):
-            return []
-        result: list[dict[str, Any]] = []
+    @staticmethod
+    def landmark_events(system: str, address: object, bodies: list[dict[str, Any]]) -> list[ProjectedEvent]:
+        events = []
         for body in bodies:
-            if not isinstance(body, dict):
+            landmarks = body.get("landmarks") if isinstance(body, dict) else None
+            if not isinstance(landmarks, list) or not isinstance(body.get("name"), str):
                 continue
-            landmarks = body.get("landmarks")
-            if not isinstance(landmarks, list):
-                continue
-            total_value = 0
-            max_value = 0
-            has_high = False
-            for lm in landmarks:
-                if not isinstance(lm, dict):
-                    continue
-                v = lm.get("value")
-                if v is None:
-                    continue
-                try:
-                    val = int(v) if isinstance(v, (int, float)) else 0
-                except (TypeError, ValueError):
-                    continue
-                total_value += val
-                if val > max_value:
-                    max_value = val
-                if val > self._HIGH_VALUE_LANDMARK_THRESHOLD:
-                    has_high = True
-            if has_high:
-                body_name = body.get("name")
-                if isinstance(body_name, str):
-                    result.append({
-                        "bodyName": body_name,
-                        "value": max_value,
-                        "totalValue": total_value,
-                    })
-        return result
+            values = []
+            for landmark in landmarks:
+                value = landmark.get("value") if isinstance(landmark, dict) else None
+                if isinstance(value, (int, float)):
+                    try:
+                        values.append(int(value))
+                    except (ValueError, OverflowError):
+                        continue
+            highest = max(values, default=0)
+            if highest > 9_000_000:
+                events.append(ProjectedEvent(content={
+                    "event": "HighValueLandmarksBody", "StarSystem": system, "SystemAddress": address,
+                    "BodyName": body["name"], "Value": highest, "TotalValue": sum(values),
+                }))
+        return events
 
     @override
     def process(self, event: Event) -> list[ProjectedEvent]:
@@ -151,13 +130,10 @@ class NavInfo(Projection[NavInfoStateModel]):
             route_entries = payload.get("Route")
             if isinstance(route_entries, list) and route_entries:
                 self.state.NavRoute = []
-                systems_to_lookup = []
 
-                # Process all systems in a single loop
-                is_first_system = True
-                for entry in route_entries:
-                    if not isinstance(entry, dict):
-                        continue
+                systems = (entry for entry in route_entries if isinstance(entry, dict))
+                next(systems, None)  # The first entry is the current system.
+                for entry in systems:
                     star_system = entry.get("StarSystem", "Unknown")
                     if not isinstance(star_system, str):
                         star_system = "Unknown"
@@ -168,26 +144,13 @@ class NavInfo(Projection[NavInfoStateModel]):
                     system_address = entry.get("SystemAddress")
                     star_pos = entry.get("StarPos")
 
-                    # Add all systems to the lookup list
-                    systems_to_lookup.append(star_system)
-
-                    # Add to projection state (skip the first one)
-                    if not is_first_system:
-                        self.state.NavRoute.append(NavRouteItem(
-                            StarSystem=star_system,
-                            Scoopable=is_scoopable,
-                            StarClass=star_class or None,
-                            SystemAddress=system_address if isinstance(system_address, int) else None,
-                            StarPos=star_pos if isinstance(star_pos, list) else None,
-                        ))
-                    else:
-                        # No longer the first system after the first iteration
-                        is_first_system = False
-
-                # Fetch system data for systems in the route asynchronously
-                if len(systems_to_lookup) > 1:
-                    systems_to_lookup.pop(0)
-                    self.system_db.fetch_multiple_systems_nonblocking(systems_to_lookup)
+                    self.state.NavRoute.append(NavRouteItem(
+                        StarSystem=star_system,
+                        Scoopable=is_scoopable,
+                        StarClass=star_class or None,
+                        SystemAddress=system_address if isinstance(system_address, int) else None,
+                        StarPos=star_pos if isinstance(star_pos, list) else None,
+                    ))
 
         # Process NavRouteClear
         if isinstance(event, GameEvent) and event.content.get("event") == "NavRouteClear":
@@ -240,16 +203,10 @@ class NavInfo(Projection[NavInfoStateModel]):
             # Check system DB for bodies with high-value landmarks (> 9M)
             star_system = payload.get("StarSystem")
             if isinstance(star_system, str):
-                high_value_bodies = self._get_bodies_with_high_value_landmarks(star_system)
-                for item in high_value_bodies:
-                    projected_events.append(ProjectedEvent(content={
-                        "event": "HighValueLandmarksBody",
-                        "StarSystem": star_system,
-                        "SystemAddress": event.content.get("SystemAddress"),
-                        "BodyName": item["bodyName"],
-                        "Value": item["value"],
-                        "TotalValue": item["totalValue"],
-                    }))
+                # Rebuilding projections from stored jumps must never schedule network work.
+                bodies = self.system_db.get_cached_system_info(star_system).get("bodies")
+                if isinstance(bodies, list):
+                    projected_events.extend(self.landmark_events(star_system, event.content.get("SystemAddress"), bodies))
 
         # Process FSDTarget
         if isinstance(event, GameEvent) and event.content.get("event") == "FSDTarget":

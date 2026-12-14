@@ -1,7 +1,8 @@
 from pathlib import Path
 import sys
+import asyncio
 from threading import Event as ThreadEvent, RLock
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -34,7 +35,7 @@ def make_assistant(events):
     assistant.event_manager = MagicMock()
     assistant._turn_lock = RLock()
     assistant._generation = assistant._last_reset = 0
-    assistant.is_replying = False
+    assistant.background = []
     assistant.reply_pending = bool(events)
     assistant.pending = list(events)
     assistant.disabled_game_events = []
@@ -45,13 +46,14 @@ def make_assistant(events):
     assistant.event_manager.get_latest_memories.return_value = []
     assistant.action_manager = ActionManager()
     assistant.action_manager.registerAction("testAction", "Test", {}, lambda args, states: "done", "global")
-    assistant.get_status_context = MagicMock(return_value=StatusContext())
+    assistant.get_status_context = AsyncMock(return_value=StatusContext())
     assistant.prompt_generator = PromptGenerator("Alex", "Fly.", [], plugin_hooks=assistant.plugin_hooks)
     assistant.prompt_generator.generate_prompt = MagicMock()
     assistant.prompt_generator.generate_prompt.return_value = ([{"role": "user", "content": "context"}], PromptUsageStats())
     assistant.llmModel = MagicMock()
     assistant.llmModel.generate.return_value = (None, None, ModelUsageStats())
     assistant.tts = MagicMock()
+    assistant.tts.say.return_value.wait_completed = AsyncMock()
     assistant.characters = CharacterManager(assistant.config)
     return assistant
 
@@ -95,10 +97,10 @@ def test_memory_summary_receives_recorded_speaker_names():
     assistant = make_assistant([])
     assistant.embeddingModel = MagicMock()
     assistant.embeddingModel.create_embedding.return_value = ('model', [])
-    assistant.summarize_memory([
+    asyncio.run(assistant.summarize_memory([
         ConversationEvent(kind='assistant', character_name='Pilot', content='Standing by.'),
         ConversationEvent(kind='assistant', character_name='Tower', plugin_guid='tower', content='Pad clear.'),
-    ])
+    ], assistant._memory_generation))
     transcript = assistant.llmModel.generate.call_args.kwargs['messages'][1]['content']
     assert 'Pilot: Standing by.' in transcript
     assert '[Character dialogue] Tower said: Pad clear.' in transcript
@@ -112,6 +114,8 @@ def test_screenshot_uses_selected_primary_reaction(monkeypatch):
     describe = MagicMock(return_value='View of a station')
     monkeypatch.setattr('src.lib.Assistant.get_visuals', describe)
     assistant.on_event(GameEvent(content={'event': 'Screenshot'}, historic=False), {})
+    describe.assert_not_called()
+    asyncio.run(assistant.background.pop()())
     describe.assert_called_once()
 
 
@@ -130,7 +134,7 @@ def test_event_replies_do_not_offer_tools_even_with_older_user_history(event):
         event,
     ])
 
-    assistant.reply_thread({})
+    asyncio.run(assistant.reply({}))
 
     assert assistant.llmModel.generate.call_args.kwargs["tools"] == []
 
@@ -142,7 +146,7 @@ def test_event_replies_do_not_offer_tools_even_with_older_user_history(event):
 def test_user_requests_and_tool_followups_offer_enabled_tools(event):
     assistant = make_assistant([event])
 
-    assistant.reply_thread({})
+    asyncio.run(assistant.reply({}))
 
     assert [tool["function"]["name"] for tool in assistant.llmModel.generate.call_args.kwargs["tools"]] == ["testAction"]
 
@@ -181,7 +185,7 @@ def test_toggle_disabled_during_model_request_prevents_execution(action_type, to
 
     assistant.llmModel.generate.side_effect = generate
 
-    assistant.reply_thread({})
+    asyncio.run(assistant.reply({}))
 
     method.assert_not_called()
     assistant.event_manager.add_tool_call.assert_not_called()
@@ -213,28 +217,30 @@ def test_replacement_starts_before_obsolete_request_releases_and_keeps_unanswere
 
     assistant.prompt_generator.generate_prompt.side_effect = prompt
     assistant.llmModel.generate.side_effect = generate
-    old = assistant.reply({})
-    assert old is not None
-    try:
-        assert old_entered.wait(3)
-        assistant.interrupt_response()
-        assistant.tts.abort.assert_called_once_with(preserve_retained=True)
-        assert not assistant.is_replying and assistant.reply({}) is None
-        assistant.event_manager.get_short_term_memory.return_value = [replacement, original]
-        assistant.on_event(replacement, {})
-        new = assistant.reply({})
-        assert new is not None and new_entered.wait(3)
-        assert assistant.reply({}) is None
-        release_old.set()
-        old.join(3)
-        assert not old.is_alive() and assistant.is_replying
-        assistant.tts.say.assert_not_called()
-        assistant.event_manager.add_conversation_event.assert_not_called()
-    finally:
-        release_old.set()
-        release_new.set()
-    new.join(3)
-    assert not new.is_alive() and not assistant.is_replying
+    async def scenario():
+        old = asyncio.create_task(assistant.reply({}))
+        try:
+            assert await asyncio.to_thread(old_entered.wait, 3)
+            assistant.interrupt_response()
+            assistant.tts.abort.assert_called_once_with(preserve_retained=True)
+            assert not assistant.is_replying and await assistant.reply({}) is None
+            assistant.event_manager.get_short_term_memory.return_value = [replacement, original]
+            assistant.on_event(replacement, {})
+            new = asyncio.create_task(assistant.reply({}))
+            assert await asyncio.to_thread(new_entered.wait, 3)
+            assert await assistant.reply({}) is None
+            release_old.set()
+            await asyncio.wait_for(old, 3)
+            assert assistant.is_replying
+            assistant.tts.say.assert_not_called()
+            assistant.event_manager.add_conversation_event.assert_not_called()
+        finally:
+            release_old.set()
+            release_new.set()
+        await asyncio.wait_for(new, 3)
+        assert not assistant.is_replying
+
+    asyncio.run(scenario())
     assert prompts == [['Original request'], ['Original request', 'Correction']]
     assert assistant.tts.say.call_args.args == ('Updated reply',)
     assistant.tts.say.call_args.kwargs['on_start']()
@@ -271,17 +277,18 @@ def test_invalidation_drops_late_model_tools(invalidate):
 
     assistant.action_manager.runAction = MagicMock()
     assistant.llmModel.generate.side_effect = generate
-    worker = assistant.reply({})
-    assert worker is not None
-    try:
-        assert entered.wait(3)
-        getattr(assistant, invalidate)()
-        assistant.tts.abort.assert_called_once_with(preserve_retained=invalidate == 'interrupt_response')
-        assert not assistant.is_replying and assistant.reply({}) is None
-    finally:
-        release.set()
-        worker.join(3)
-    assert not worker.is_alive()
+    async def scenario():
+        worker = asyncio.create_task(assistant.reply({}))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            getattr(assistant, invalidate)()
+            assistant.tts.abort.assert_called_once_with(preserve_retained=invalidate == 'interrupt_response')
+            assert not assistant.is_replying and await assistant.reply({}) is None
+        finally:
+            release.set()
+            await asyncio.wait_for(worker, 3)
+
+    asyncio.run(scenario())
     assistant.action_manager.runAction.assert_not_called()
     assistant.event_manager.add_assistant_acting.assert_not_called()
     assistant.event_manager.add_tool_call.assert_not_called()
@@ -302,15 +309,16 @@ def test_tool_batch_drops_progress_and_results_from_inflight_tool_and_skips_rema
 
     assistant.action_manager.runAction = MagicMock(side_effect=run_action)
     assistant.llmModel.generate.return_value = (None, [first, second], ModelUsageStats())
-    worker = assistant.reply({})
-    assert worker is not None
-    try:
-        assert entered.wait(3)
-        assistant.interrupt_response()
-    finally:
-        release.set()
-        worker.join(3)
-    assert not worker.is_alive()
+    async def scenario():
+        worker = asyncio.create_task(assistant.reply({}))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            assistant.interrupt_response()
+        finally:
+            release.set()
+            await asyncio.wait_for(worker, 3)
+
+    asyncio.run(scenario())
     assert [call.args[0].id for call in assistant.action_manager.runAction.call_args_list] == ['first']
     assistant.event_manager.add_assistant_acting.assert_called_once_with()
     assistant.event_manager.add_tool_processing.assert_not_called()
@@ -332,15 +340,16 @@ def test_tool_is_not_admitted_if_interrupted_while_preparing_its_description():
     assistant.action_manager.getActionDesc = MagicMock(side_effect=describe)
     assistant.action_manager.runAction = MagicMock()
     assistant.llmModel.generate.return_value = (None, [action], ModelUsageStats())
-    worker = assistant.reply({})
-    assert worker is not None
-    try:
-        assert entered.wait(3)
-        assistant.interrupt_response()
-    finally:
-        release.set()
-        worker.join(3)
-    assert not worker.is_alive()
+    async def scenario():
+        worker = asyncio.create_task(assistant.reply({}))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            assistant.interrupt_response()
+        finally:
+            release.set()
+            await asyncio.wait_for(worker, 3)
+
+    asyncio.run(scenario())
     assistant.tts.say.assert_not_called()
     assistant.action_manager.runAction.assert_not_called()
     assistant.event_manager.add_assistant_acting.assert_not_called()
@@ -358,7 +367,7 @@ def test_plugin_retention_is_opt_in_and_only_interrupting_audible_lines_invalida
             self.character = {'name': 'Commentary', 'avatar': 'commentary.png'}
 
     plugin = CommentaryPlugin()
-    assistant.is_replying = True
+    assistant._reply_task = MagicMock()
 
     helper.queue_utterance(plugin, LLMResponse(text='Silent'), speak=False, interrupt=True)
     helper.queue_utterance(plugin, LLMResponse(text='Ordinary'))
@@ -371,7 +380,7 @@ def test_plugin_retention_is_opt_in_and_only_interrupting_audible_lines_invalida
 
     helper.queue_utterance(plugin, LLMResponse(text='Interrupting'), interrupt=True)
     assistant.tts.abort.assert_called_once_with(preserve_retained=True)
-    assert not assistant.is_replying and assistant.reply({}) is None
+    assert not assistant.is_replying and asyncio.run(assistant.reply({})) is None
     assert ordinary['drop_if']() and not retained['drop_if']()
     ordinary['on_start']()
     retained['on_start']()
@@ -412,7 +421,7 @@ def test_context_provider_builds_its_own_reply_and_interleaves_usage_and_actions
     assistant.action_manager.predict_action = MagicMock()
     states = {"Location": {"StarSystem": "Sol"}}
     order = []
-    lines = [MagicMock(), MagicMock()]
+    lines = [MagicMock(wait_completed=AsyncMock()), MagicMock(wait_completed=AsyncMock())]
 
     def queue(response, states, **kwargs):
         order.append(response.character_name)
@@ -421,10 +430,10 @@ def test_context_provider_builds_its_own_reply_and_interleaves_usage_and_actions
     assistant.queue_model_line = queue
     assistant.action_manager.registerAction("testAction", "Test", {}, lambda args, states: order.append(args["system"]), "global")
     monkeypatch.setattr("src.lib.Assistant.log_llm_usage", lambda key, **kw: order.append(kw["model_usage"].total_tokens))
-    assistant.reply_thread(states)
+    asyncio.run(assistant.reply(states))
 
     assert order == ["Pilot", 12, "Sol", "Nav", 7]
-    lines[1].wait_for_completion.assert_called_once()
+    lines[1].wait_completed.assert_awaited_once()
     assistant.prompt_generator.generate_prompt.assert_not_called()
     assistant.action_manager.predict_action.assert_not_called()
     assistant.event_manager.add_tool_call.assert_called_once()
@@ -461,8 +470,8 @@ def test_interrupted_context_provider_is_closed_and_late_results_are_discarded()
             closed.set()
 
     assistant.llmModel.generate_reply = reply
-    assistant.reply_thread({})
-    assert closed.is_set()
+    asyncio.run(assistant.reply({}))
+    assert closed.wait(2)
     assistant.event_manager.add_tool_call.assert_not_called()
     assistant.tts.say.assert_not_called()
 
@@ -474,7 +483,7 @@ def test_legacy_cached_action_runs_without_formatting_a_prompt():
         id="cached", type="function", function={"name": "testAction", "arguments": "{}"},
     )
     assistant.action_manager.predict_action = MagicMock(return_value=[action])
-    assistant.reply_thread({})
+    asyncio.run(assistant.reply({}))
     assistant.event_manager.add_tool_call.assert_called_once()
     assistant.llmModel.generate.assert_not_called()
     assistant.prompt_generator.generate_prompt.assert_not_called()
@@ -495,7 +504,7 @@ def test_legacy_provider_renders_captured_context_once_and_reports_prompt_usage(
     assistant.prompt_generator = formatter
     usage = MagicMock()
     monkeypatch.setattr("src.lib.Assistant.log_llm_usage", usage)
-    assistant.reply_thread({"CurrentStatus": CurrentStatusState()})
+    asyncio.run(assistant.reply({"CurrentStatus": CurrentStatusState()}))
 
     messages = assistant.llmModel.generate.call_args.kwargs["messages"]
     assert messages[0]["role"] == "system" and "Assist Alex." in messages[0]["content"]
@@ -522,9 +531,170 @@ def test_legacy_provider_verifies_action_after_dispatch_with_original_system_pro
         id="call", type="function", function={"name": "testAction", "arguments": "{}"},
     )
     assistant.llmModel.generate.return_value = (None, [action], ModelUsageStats())
-    assistant.reply_thread({})
+    asyncio.run(assistant.reply({}))
     assistant.event_manager.add_tool_call.assert_called_once()
     manager.confirm_action_in_cache.assert_called_once()
     first, verification = assistant.llmModel.generate.call_args_list
     assert verification.kwargs["messages"] == [first.kwargs["messages"][0], {"role": "user", "content": "Report"}]
     assert verification.kwargs["tools"] == first.kwargs["tools"]
+
+
+def test_silent_provider_wakes_chat_after_releasing_the_turn():
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+    assistant.config.update(commander_name="Alex", characters=[{"name": "Pilot"}])
+    assistant.get_status_context.return_value = StatusContext()
+    assistant.llmModel = CrewModel("crew")
+    assistant.llmModel.generate_reply = MagicMock(return_value=iter(()))
+
+    asyncio.run(assistant.reply({}))
+
+    assistant.llmModel.generate_reply.assert_called_once()
+    assistant.tts.say.assert_not_called()
+    assert not assistant.is_replying
+
+
+def test_cancel_blocked_provider_closes_on_its_thread_without_waiting_for_sdk():
+    import threading
+
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+    assistant.config.update(commander_name="Alex", characters=[{"name": "Pilot"}])
+    assistant.get_status_context.return_value = StatusContext()
+    assistant.llmModel = CrewModel("crew")
+    started, release, closed = ThreadEvent(), ThreadEvent(), ThreadEvent()
+    threads = []
+
+    def generate(context):
+        threads.append(threading.get_ident())
+        try:
+            yield LLMResponse(text="First line")
+            started.set()
+            assert release.wait(5)
+            yield LLMResponse(text="Obsolete")
+        finally:
+            threads.append(threading.get_ident())
+            closed.set()
+
+    assistant.llmModel.generate_reply = generate
+
+    async def scenario():
+        task = asyncio.create_task(assistant.reply({}))
+        assert await asyncio.to_thread(started.wait, 2)
+        assert assistant.tts.say.call_args.args == ("First line",)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)
+        assert not assistant.is_replying and not closed.is_set()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        release.set()
+    assert closed.wait(2)
+    assert threads[0] == threads[1] != threading.get_ident()
+    assistant.tts.say.assert_called_once()
+
+
+def test_interruption_during_context_collection_skips_provider():
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+
+    async def scenario():
+        started = asyncio.Event()
+
+        async def collect(states):
+            started.set()
+            await asyncio.Future()
+
+        assistant.get_status_context = collect
+        reply = asyncio.create_task(assistant.reply({"Location": {"StarSystem": "Sol"}}))
+        await started.wait()
+        assistant.interrupt_response()
+        await reply
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+    assert not assistant.is_replying
+    assistant.llmModel.generate.assert_not_called()
+    assistant.tts.say.assert_not_called()
+
+
+@pytest.mark.parametrize("invalidate", ["reset_runtime_state", "clear_conversation_state", "delete_logbook"])
+def test_summary_invalidated_before_memory_commit(monkeypatch, invalidate):
+    from src.lib.EventManager import EventManager
+
+    assistant = make_assistant([])
+    manager = assistant.event_manager
+    manager.add_memory_event = EventManager.add_memory_event.__get__(manager)
+    assistant.embeddingModel = MagicMock()
+    entered, release = ThreadEvent(), ThreadEvent()
+
+    def block():
+        entered.set()
+        assert release.wait(5)
+
+    def summarize(memory):
+        if invalidate != "delete_logbook":
+            block()
+        return "old conversation", {"time_until": 1}
+
+    def embed(*args, **kwargs):
+        if invalidate == "delete_logbook":
+            block()
+        return "model", [1.0]
+
+    assistant._summarize = summarize
+    monkeypatch.setattr("src.lib.Assistant.create_embedding_with_usage", embed)
+
+    async def scenario():
+        task = asyncio.create_task(assistant.summarize_memory([], assistant._memory_generation))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            getattr(assistant, invalidate)()
+        finally:
+            release.set()
+        await task
+
+    asyncio.run(scenario())
+    if invalidate == "delete_logbook":
+        manager.long_term_memory.delete_all.assert_called_once()
+    manager.long_term_memory.store.assert_not_called()
+    manager.incoming.put.assert_not_called()
+    manager.short_term_memory.memorize_before.assert_not_called()
+
+
+def test_repeated_interruptions_bound_provider_workers_until_iterators_close():
+    import threading
+
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+    assistant.config.update(characters=[{"name": "Pilot"}])
+    assistant.llmModel = CrewModel("crew")
+    started, closed = [], []
+    release = ThreadEvent()
+
+    def generate(context):
+        started.append(threading.get_ident())
+        try:
+            assert release.wait(5)
+            yield LLMResponse(text="Obsolete")
+        finally:
+            closed.append(threading.get_ident())
+
+    assistant.llmModel.generate_reply = generate
+
+    async def scenario():
+        try:
+            for index in range(6):
+                assistant.reply_pending = True
+                task = asyncio.create_task(assistant.reply({}))
+                await asyncio.sleep(0)
+                while len(started) < min(index + 1, 2):
+                    await asyncio.sleep(0.001)
+                assistant.interrupt_response()
+                await asyncio.wait_for(task, 1)
+            assert len(started) == 2
+            assert not closed
+        finally:
+            release.set()
+        async with assistant._model_slots, assistant._model_slots:
+            assert sorted(started) == sorted(closed)
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))
+    assistant.tts.say.assert_not_called()

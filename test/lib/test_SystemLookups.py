@@ -7,6 +7,7 @@ import pytest
 
 from src.lib import Database
 from src.lib.SystemDatabase import SystemDatabase
+from src.lib.SystemLookups import SystemClient
 
 
 @pytest.fixture
@@ -36,34 +37,33 @@ def test_overlapping_cache_updates_keep_all_fields(systems):
 
 def test_failed_station_request_keeps_cached_data(systems):
     db, owner = systems
-    db._update_stations_from_spansh_async = AsyncMock()
     session = MagicMock()
-    session.get.side_effect = TimeoutError("offline")
+    session.request.side_effect = TimeoutError("offline")
 
     def scenario():
         db._merge_system_info("Sol", 42, lambda info: info.update(stations=["Galileo"], bodies=["Earth"]))
-        asyncio.run(db._fetch_stations_async(session, "Sol"))
+        asyncio.run(SystemClient(db, session)._stations("Sol"))
         return db._get_system_record("Sol")["system_info"]
 
     assert owner.submit(scenario).result() == {"stations": ["Galileo"], "bodies": ["Earth"]}
 
 
 def test_single_and_bulk_fetch_share_reservations_and_allow_retry(systems, monkeypatch):
-    db, _ = systems
+    db, owner = systems
     started, release, completed = Event(), Event(), Event()
     calls = []
 
-    async def single(name):
+    async def single(self, name):
         calls.append(name)
         started.set()
         release.wait(timeout=5)
 
-    async def bulk(names, size):
+    async def bulk(self, names, size, complete):
         calls.append((names, size))
         completed.set()
 
-    monkeypatch.setattr(db, "_fetch_system_data_async", single)
-    monkeypatch.setattr(db, "_fetch_multiple_systems_async", bulk)
+    monkeypatch.setattr(SystemClient, "single", single)
+    monkeypatch.setattr(SystemClient, "bulk", bulk)
     threads = []
     from threading import Thread
 
@@ -71,18 +71,18 @@ def test_single_and_bulk_fetch_share_reservations_and_allow_retry(systems, monke
         threads.append(Thread(**kwargs))
         return threads[-1]
 
-    monkeypatch.setattr("src.lib.SystemDatabase.threading.Thread", track_thread)
+    monkeypatch.setattr("src.lib.SystemLookups.threading.Thread", track_thread)
     try:
         db.fetch_system_data_nonblocking("Sol")
         assert started.wait(timeout=5)
-        db.fetch_multiple_systems_nonblocking(["Sol", "Lave", "Lave"], 10)
+        owner.submit(db.fetch_multiple_systems_nonblocking, ["Sol", "Lave", "Lave"], 10).result()
         assert completed.wait(timeout=5)
     finally:
         release.set()
         for thread in threads:
             thread.join(timeout=5)
     assert calls == ["Sol", (["Lave"], 10)]
-    assert not db._fetching
+    assert not db.lookups._fetching
     db.fetch_system_data_nonblocking("Sol")
     threads[-1].join(timeout=5)
     assert calls == ["Sol", (["Lave"], 10), "Sol"]
@@ -163,10 +163,273 @@ def test_edsm_and_spansh_keep_local_body_and_ring_signals(systems):
 @pytest.mark.parametrize("kind", ["stations", "bodies"])
 def test_failed_cache_write_does_not_skip_fallback(systems, monkeypatch, kind):
     db, _ = systems
-    fallback = AsyncMock()
-    monkeypatch.setattr(db, f"_update_{kind}_from_spansh_async", fallback)
     monkeypatch.setattr(db, "_merge_system_info", MagicMock(side_effect=RuntimeError("busy")))
-    session = MagicMock()
-    session.get.side_effect = TimeoutError("offline")
-    asyncio.run(getattr(db, f"_fetch_{kind}_async")(session, "Sol"))
-    fallback.assert_awaited_once_with(session, "Sol")
+    client = SystemClient(db, MagicMock())
+    client._request = AsyncMock(side_effect=[TimeoutError("offline"), {"results": []}])
+    asyncio.run(getattr(client, f"_{kind}")("Sol"))
+    assert client._request.await_args.args == ("POST", f"https://spansh.co.uk/api/{kind}/search")
+
+
+def test_chat_lookups_share_http_and_cancel_nested_requests(systems, monkeypatch):
+    db, owner = systems
+    sessions, cancelled = [], []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        ready = asyncio.Event()
+
+        async def hold(self, name):
+            assert asyncio.get_running_loop() is loop
+            sessions.append((self.http, name))
+            if len(sessions) == 5:
+                ready.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.append(name)
+
+        # One single lookup (metadata, stations, bodies) and one bulk lookup
+        # (metadata response followed by stations and bodies for Lave).
+        monkeypatch.setattr(SystemClient, "_metadata", hold)
+        monkeypatch.setattr(SystemClient, "_stations", hold)
+        monkeypatch.setattr(SystemClient, "_bodies", hold)
+
+        def submit(operation):
+            return loop.run_in_executor(owner, operation)
+
+        async with db.lookups.session(submit) as session:
+            response = MagicMock()
+            response.json = AsyncMock(return_value=[{"name": "Lave", "id64": 42}])
+            get = MagicMock()
+            get.return_value.__aenter__.return_value = response
+            monkeypatch.setattr(type(session), "request", get)
+            await submit(lambda: db.fetch_system_data_nonblocking("Sol"))
+            await submit(lambda: db.fetch_multiple_systems_nonblocking(["Sol", "Lave", "Lave"]))
+            await asyncio.wait_for(ready.wait(), 2)
+            assert get.call_args.kwargs["params"]["systemName[]"] == ["Lave"]
+            assert all(client is session for client, _ in sessions)
+            assert not session.closed
+            assert (await submit(lambda: db.get_cached_system_info("Lave")))["id64"] == 42
+            db.fetch_system_data_nonblocking("QueuedAtShutdown")
+
+        assert sorted(cancelled) == ["Lave", "Lave", "Sol", "Sol", "Sol"]
+        assert session.closed
+        assert not db.lookups._fetching
+
+    asyncio.run(scenario())
+    db.fetch_system_data_nonblocking("AfterShutdown")
+    assert not db.lookups._fetching
+
+
+def test_cache_work_does_not_block_chat_loop_and_failed_lookups_can_retry(systems, monkeypatch):
+    db, owner = systems
+    started, release = Event(), Event()
+    calls = []
+
+    def slow_write(*args):
+        started.set()
+        if not release.wait(2):
+            raise TimeoutError("Chat loop stalled")
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+
+        finished = asyncio.Queue()
+
+        async def lookup(self, name):
+            calls.append(name)
+            await self._write(slow_write)
+            finished.put_nowait(name)
+            raise TimeoutError("offline")
+
+        monkeypatch.setattr(SystemClient, "single", lookup)
+        async with db.lookups.session(lambda fn: loop.run_in_executor(owner, fn)):
+            db.fetch_system_data_nonblocking("Sol")
+            try:
+                assert await asyncio.to_thread(started.wait, 1)
+                assert set(db.lookups._fetching) == {"Sol"}
+            finally:
+                release.set()
+            assert await asyncio.wait_for(finished.get(), 2) == "Sol"
+            assert not db.lookups._fetching
+            db.fetch_system_data_nonblocking("Sol")
+            assert await asyncio.wait_for(finished.get(), 2) == "Sol"
+            assert calls == ["Sol", "Sol"]
+
+    asyncio.run(scenario())
+
+
+def test_getters_return_cache_while_one_background_refresh_is_pending(systems, monkeypatch):
+    db, owner = systems
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started, release, ready = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        requests = []
+
+        def submit(fn):
+            return loop.run_in_executor(owner, fn)
+
+        async def request(self, method, url, **kwargs):
+            requests.append(url)
+            started.set()
+            await release.wait()
+            if method == "POST":
+                return {"results": []}
+            if url.endswith("/stations"):
+                return {"stations": [{"name": "Galileo", "haveMarket": True}]}
+            if url.endswith("/bodies"):
+                return {"bodies": [{"name": "Earth", "bodyId": 3}]}
+            return {"name": "Sol", "id64": 42}
+
+        def bodies_ready(name):
+            assert db.get_cached_system_info(name)["bodies"][0]["name"] == "Earth"
+            loop.call_soon_threadsafe(ready.set)
+
+        monkeypatch.setattr(SystemClient, "_request", request)
+        await submit(lambda: db._merge_metadata("Sol", {"name": "Sol"}))
+        async with db.lookups.session(submit, bodies_ready):
+            assert await submit(lambda: db.get_stations("Sol")) == []
+            await started.wait()
+            assert await submit(lambda: db.get_system_info("Sol", async_fetch=False)) == {"name": "Sol"}
+            assert await submit(lambda: db.get_bodies("Sol")) == []
+            release.set()
+            await ready.wait()
+            while db.lookups._fetching:
+                await asyncio.sleep(0)
+            assert (await submit(lambda: db.get_stations("Sol")))[0]["services"] == ["market"]
+            assert (await submit(lambda: db.get_bodies("Sol")))[0]["name"] == "Earth"
+            assert len(requests) == 5
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
+def test_wait_for_one_route_system_does_not_wait_for_other_stops(systems, monkeypatch):
+    db, owner = systems
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def bodies(self, name):
+            if name == "Lave":
+                started.set()
+                await release.wait()
+
+        monkeypatch.setattr(SystemClient, "_request", AsyncMock(return_value=[{"name": "Sol"}, {"name": "Lave"}]))
+        monkeypatch.setattr(SystemClient, "_stations", AsyncMock())
+        monkeypatch.setattr(SystemClient, "_bodies", bodies)
+        async with db.lookups.session(lambda fn: loop.run_in_executor(owner, fn)):
+            owner.submit(db.fetch_multiple_systems_nonblocking, ["Sol", "Lave", "Missing"]).result()
+            await started.wait()
+            for name in ("Sol", "Missing"):
+                await db.lookups.wait_for(name, timeout=10)
+            while "Sol" in db.lookups._fetching:
+                await asyncio.sleep(0)
+            assert set(db.lookups._fetching) == {"Lave"}
+            release.set()
+            while db.lookups._fetching:
+                await asyncio.sleep(0)
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+def test_timeout_and_cancel_leave_shared_lookup_available_to_another_turn(systems, monkeypatch):
+    db, owner = systems
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def single(self, name):
+            started.set()
+            await release.wait()
+            await self._write(db._merge_metadata, name, {"name": name, "id64": 42})
+
+        monkeypatch.setattr(SystemClient, "single", single)
+        async with db.lookups.session(lambda fn: loop.run_in_executor(owner, fn)):
+            db.fetch_system_data_nonblocking("Sol")
+            await started.wait()
+            await db.lookups.wait_for("Sol", timeout=0)
+            waiter = asyncio.create_task(db.lookups.wait_for("Sol", timeout=10))
+            await asyncio.sleep(0)
+            assert not waiter.done()
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            release.set()
+            await db.lookups.wait_for("Sol", timeout=10)
+            assert owner.submit(db.get_cached_system_info, "Sol").result()["id64"] == 42
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+@pytest.mark.parametrize("route", [False, True])
+def test_cancel_reopen_retries_through_normal_getter(tmp_path, monkeypatch, route):
+    from src.lib.DatabaseWorker import DatabaseWorker
+
+    path = str(tmp_path / "systems.db")
+
+    async def scenario():
+        started = asyncio.Event()
+
+        async def stall(self, method, url, **kwargs):
+            if url.endswith("/systems"):
+                return [{"name": "Sol"}]
+            started.set()
+            await asyncio.Future()
+
+        monkeypatch.setattr(SystemClient, "_request", stall)
+        worker = DatabaseWorker(path)
+        try:
+            db = SystemDatabase(connection_provider=worker.provider, run_database_operation=worker.call)
+            async with db.lookups.session(asyncio.to_thread):
+                if route:
+                    db.fetch_multiple_systems_nonblocking(["Sol"])
+                else:
+                    db.get_system_info("Sol")
+                await asyncio.wait_for(started.wait(), 2)
+        finally:
+            worker.close()
+
+        worker = DatabaseWorker(path)
+        try:
+            db = SystemDatabase(connection_provider=worker.provider, run_database_operation=worker.call)
+            db.lookups.schedule = MagicMock()
+            assert db.get_system_info("Sol") == ({"name": "Sol"} if route else {})
+            db.lookups.schedule.assert_called_once_with(db, ["Sol"])
+        finally:
+            worker.close()
+
+    asyncio.run(scenario())
+
+
+def test_warm_route_and_failed_lookup_use_same_freshness_as_getter(systems, monkeypatch):
+    db, owner = systems
+    db.lookups.schedule = MagicMock()
+
+    async def request(method, url, **kwargs):
+        if url.endswith("/systems"):
+            return [{"name": name} for name in kwargs["params"]["systemName[]"]]
+        return {"results": []}
+
+    def scenario():
+        client = SystemClient(db, MagicMock())
+        client._request = request
+        route = ["Sol", "Lave"]
+        asyncio.run(client.bulk(route, 10, lambda name: None))
+        db.fetch_multiple_systems_nonblocking(route)
+        assert db.get_system_info("Sol")["name"] == "Sol"
+        db.lookups.schedule.assert_not_called()
+
+        client._request = AsyncMock(side_effect=TimeoutError("offline"))
+        asyncio.run(client.single("Missing"))
+        db.get_system_info("Missing")
+        db.fetch_multiple_systems_nonblocking([*route, "Missing"])
+        db.lookups.schedule.assert_not_called()
+        failed = db._get_system_record("Missing")["last_failed"]
+        db._upsert_system_fields("Missing", {"last_failed": failed - 61})
+        db.fetch_multiple_systems_nonblocking([*route, "Missing"])
+        db.lookups.schedule.assert_called_once_with(db, ["Missing"], 50)
+
+    owner.submit(scenario).result()

@@ -1,6 +1,6 @@
+from .Runtime import NotifyingQueue
 import json
 import os
-import queue
 import threading
 import time
 import traceback
@@ -255,24 +255,30 @@ class StatusParser:
 
         current_status_raw = self._read_status_file()
         self.current_status = parse_status_json(current_status_raw)
+        self.status_queue = NotifyingQueue[dict]()
+        self._stop = threading.Event()
         self.watch_thread = threading.Thread(target=self._watch_file_thread, daemon=True)
         self.watch_thread.start()
-        self.status_queue = queue.Queue()
+
         
+    def close(self) -> None:
+        self._stop.set()
+        self.watch_thread.join()
+
     def _watch_file_thread(self):
         backoff = 1
-        while True:
+        while not self._stop.is_set():
             try: 
                 self._watch_file()
             except Exception as e:
                 log('error', 'An error occurred when reading status file', e, traceback.format_exc())
-                sleep(backoff)
+                self._stop.wait(backoff)
                 log('info', 'Attempting to restart status file reader after failure')
                 backoff *= 2
 
     def _watch_file(self):
         """Detects changes in the Status.json file."""
-        while True:
+        while not self._stop.is_set():
             status_raw = self._read_status_file()
             status = parse_status_json(status_raw)
         
@@ -283,7 +289,7 @@ class StatusParser:
                 for event in events:
                     self.status_queue.put(event)
                 self.current_status = status
-            sleep(1)
+            self._stop.wait(1)
 
     def _read_status_file(self) -> dict:
         """Loads data from the JSON file and returns a cleaned version"""

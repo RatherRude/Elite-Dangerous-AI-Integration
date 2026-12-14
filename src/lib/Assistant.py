@@ -1,7 +1,8 @@
+import asyncio
 import json
 import traceback
-from collections.abc import Generator, Iterator
-from contextlib import closing
+from collections.abc import Awaitable, Coroutine, Generator, Iterator
+from functools import cached_property, partial
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -10,13 +11,14 @@ from openai.types.chat import ChatCompletionMessageFunctionToolCall, ChatComplet
 from time import time
 
 from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage, LLMResponse
-from .Logger import bind_usage_recorder
+from .Runtime import provider_worker
 from .Logger import (
     ModelUsageStats,
     PromptUsageStats,
     log,
     log_llm_usage,
     observe,
+    tracer,
     show_chat_message,
 )
 from .Config import Config
@@ -32,7 +34,6 @@ from .PromptGenerator import PromptGenerator
 from .TTS import TTS, TTSLine
 from typing import Any, Callable, TYPE_CHECKING, final
 import yaml
-from threading import Thread
 from .actions.Actions import engine_boost, set_speed, fire_weapons, get_visuals
 from .Projections import get_state_dict, ProjectedStates
 from .QuestCatalogManager import remove_orphaned_quest_states
@@ -44,6 +45,18 @@ FALLBACK_STAGE_ID = "__fallback__"
 
 @final
 class Assistant:
+    _reply_task: asyncio.Task | None = None
+    _memory_generation = 0
+
+    @cached_property
+    def _model_slots(self):
+        # Allow one replacement while an interrupted synchronous request drains.
+        return asyncio.Semaphore(2)
+
+    @cached_property
+    def _vision_slots(self):
+        return asyncio.Semaphore(2)
+
     def __init__(
         self,
         config: Config,
@@ -58,7 +71,7 @@ class Assistant:
         characters: CharacterManager | None = None,
         *,
         plugin_hooks: PluginHooks,
-        get_status_context: Callable[[ProjectedStates], StatusContext],
+        get_status_context: Callable[[ProjectedStates], Awaitable[StatusContext]],
         quest_db: QuestDatabase | None = None,
     ):
         self.characters = characters if characters is not None else CharacterManager(config)
@@ -75,11 +88,11 @@ class Assistant:
         self._turn_lock = event_manager.processing_lock
         self._generation = 0
         self._last_reset = 0
-        self.is_replying = False
         self.reply_pending = False
         self.pending: list[Event] = []
         self.plugin_hooks = plugin_hooks
         self.is_summarizing = False
+        self.background: list[Callable[[], Coroutine]] = []
         self.short_term_memories = []
         self.quest_db = quest_db if quest_db is not None else QuestDatabase()
         self.quest_catalog: dict[str, dict[str, Any]] = {}
@@ -132,25 +145,14 @@ class Assistant:
         try:
             if (isinstance(event, GameEvent) and event.content.get('event') == 'SupercruiseDestinationDrop' and
                     'MarketID' in event.content and self.config.get('qol_autoboost', False)):
-                Thread(target=engine_boost, args=({}, projected_states, True), daemon=True).start()
+                self.background.append(partial(asyncio.to_thread, engine_boost, {}, projected_states, True))
         except Exception as e:
             log('error', 'Auto boost on SupercruiseDestinationDrop failed', e, traceback.format_exc())
 
-        # Auto action on Screenshot: get visual description
-        try:
-            if (isinstance(event, GameEvent) and event.content.get('event') == 'Screenshot' and
-                    self.config.get("vision_provider", '') != 'none') and self.characters.primary_profile.get('event_reactions', {}).get('Screenshot') == 'on':
-
-                visual_args = {"query": "Describe what you see in the game."}
-                visual_result = get_visuals(visual_args, projected_states)
-
-                request = [{"id": "auto-screenshot-1", "type": "function", "function": {"name": "getVisuals", "arguments": json.dumps(visual_args)}}]
-                results = [{"tool_call_id": "auto-screenshot-1", "role": "tool", "name": "getVisuals", "content": visual_result}]
-                descriptions = ["Analyzing screenshot"]
-                
-                self.event_manager.add_tool_call(request, results, descriptions)
-        except Exception as e:
-            log('error', 'Auto action on Screenshot failed', e, traceback.format_exc())
+        if (isinstance(event, GameEvent) and event.content.get('event') == 'Screenshot' and
+                self.config.get("vision_provider", '') != 'none' and
+                self.characters.primary_profile.get('event_reactions', {}).get('Screenshot') == 'on'):
+            self.background.append(partial(self._describe_screenshot, projected_states, self._last_reset))
 
         if isinstance(event, ConversationEvent) and event.kind == 'assistant':
             short_term = self.event_manager.get_short_term_memory(1000)
@@ -162,7 +164,7 @@ class Assistant:
             if (len(conversational_messages) > 40 or len(short_term) > 120) and not self.is_summarizing and (time() - last_memory_time) >= 300:
                 log('info', f'Starting summarization of {len(short_term[30:])} events into long-term memory')
                 self.is_summarizing = True
-                Thread(target=bind_usage_recorder(self.summarize_memory), args=(short_term[30:],), daemon=True).start()
+                self.background.append(partial(self.summarize_memory, short_term[30:], self._memory_generation))
 
         if (isinstance(event, GameEvent) and event.content.get('event') == 'LoadGame'):
             self._load_quests()
@@ -171,6 +173,19 @@ class Assistant:
             self._process_active_quests(event, projected_states)
         except Exception as e:
             log('error', 'Quest processing failed', e, traceback.format_exc())
+
+    async def _describe_screenshot(self, states: ProjectedStates, reset: int):
+        args = {"query": "Describe what you see in the game."}
+        async with provider_worker(self._vision_slots) as call:
+            result = await call(get_visuals, args, states)
+        if reset != self._last_reset:
+            return
+        self.event_manager.add_tool_call(
+            [{"id": "auto-screenshot-1", "type": "function",
+              "function": {"name": "getVisuals", "arguments": json.dumps(args)}}],
+            [{"tool_call_id": "auto-screenshot-1", "role": "tool", "name": "getVisuals", "content": result}],
+            ["Analyzing screenshot"],
+        )
 
     def clear_conversation_state(self):
         with self._turn_lock:
@@ -189,8 +204,11 @@ class Assistant:
     def _invalidate_response(self, *, preserve_retained: bool) -> None:
         self._generation += 1
         if not preserve_retained:
+            self._memory_generation += 1
             self._last_reset = self._generation
-        self.is_replying = False
+        task, self._reply_task = self._reply_task, None
+        if task is not None and not task.cancelling():
+            task.get_loop().call_soon_threadsafe(task.cancel)
         self.reply_pending = False
         self.pending = []
         self.tts.abort(preserve_retained=preserve_retained)
@@ -721,91 +739,103 @@ class Assistant:
             except ValueError:
                 parts.append(0)
         return tuple(parts)
-    @observe()
-    def summarize_memory(self, memory: list[Event]):
+
+    def delete_logbook(self):
+        with self._turn_lock:
+            self._memory_generation += 1
+            self.event_manager.long_term_memory.delete_all()
+            self.short_term_memories.clear()
+
+    def _commit_summary(self, generation, **summary):
+        with self._turn_lock:
+            if generation == self._memory_generation:
+                self.event_manager.add_memory_event(**summary)
+
+    async def summarize_memory(self, memory: list[Event], generation: int):
         try:
-            memory_until = 0.0
-            memory_since = float("inf")
-            for event in memory:
-                memory_since = min(memory_since, event.processed_at) if event.processed_at > 0 else memory_since
-                memory_until = max(memory_until, event.processed_at)
-
-            if memory_since > memory_until:
-                memory_since = memory_until
-
-            chat = []
-
-            for event in memory:
-                if isinstance(event, GameEvent) or isinstance(event, ProjectedEvent):
-                    if event.content.get('event') in self.disabled_game_events:
-                        continue
-                    event_description = self.prompt_generator.get_event_template(event)
-                    if event_description:
-                        chat.append(f"{event.content.get('timestamp', '')}: {event_description}")
-                elif isinstance(event, StatusEvent):
-                    if event.status.get('event') in self.disabled_game_events:
-                        continue
-                    if event.status.get('event','').lower() == 'status':
-                        continue
-                    event_description = self.prompt_generator.get_status_event_template(event)
-                    if event_description:
-                        chat.append(f"{event.status.get('timestamp', '')}: {event_description}")
-                elif isinstance(event, ConversationEvent):
-                    if event.kind not in ['user', 'assistant']:
-                        continue
-                    message = PromptGenerator.conversation_message(event)
-                    speaker = (event.character_name or '').strip() if event.kind == 'assistant' else ''
-                    prefix = '' if event.kind == 'assistant' and event.plugin_guid else f'{speaker or event.kind}: '
-                    chat.append(f"{event.timestamp} {prefix}{message['content']}")
-            for mem in self.short_term_memories:
-                chat.append(mem.timestamp +' [Previous Memory]: '+ mem.content)
-
-            chat_text = '\n'.join(reversed(chat))
-            
-            if not self.llmModel:
-                log('warn', 'LLM model not configured, cannot summarize memories.')
-                return
-            
-            if not self.embeddingModel:
-                log('warn', 'Embeddings model not configured, cannot summarize memories.')
-                return
-
-            system_prompt = (
-                "You are a helpful assistant in Elite Dangerous that summarizes events and conversation into short concise notes for long-term memory storage. "
-                "Only include important information that is not already stored in long-term memory. "
-                "Do not include unimportant information, irrelevant details or repeated information. "
-                "Do not include any timestamps in the summary.\n"
-                "Keep it short to about 5 sentences."
-            )
-            user_prompt = "Summarize the following events into short concise notes for long-term memory storage:\n<conversation>\n" + (chat_text) + "\n</conversation>"
-
-            response_text, _, model_usage = self.llmModel.generate(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            )
-
-            prompt_usage = PromptUsageStats(system_chars=len(system_prompt), memory_chars=len(user_prompt))
-            log_llm_usage("memory_create", model_usage=model_usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
-
-            (model_name, embedding) = create_embedding_with_usage(
-                self.embeddingModel, response_text or "", context="memory_create",
-            )
-
-            self.event_manager.add_memory_event(
-                model_name=model_name,
-                last_processed_at=memory_until,
-                content=response_text or 'Error',
-                metadata={"original_text": chat_text, "event_count": len(memory), "time_until": memory_until, "time_since": memory_since},
-                embedding=embedding
-            )
-            log('info', f'Summarized {len(memory)} events into long-term memory up to {memory_until}')
-        except Exception as e:
-            log("error", "Error during memory summarization:", e, traceback.format_exc())
+            async with provider_worker(self._model_slots) as call:
+                if generation != self._memory_generation:
+                    return
+                result = await call(self._summarize, memory)
+                if result is None or generation != self._memory_generation:
+                    return
+                response_text, metadata = result
+                model_name, embedding = await call(
+                    create_embedding_with_usage, self.embeddingModel, response_text, context="memory_create",
+                )
+                await call(
+                    self._commit_summary, generation, model_name=model_name,
+                    last_processed_at=metadata["time_until"], content=response_text or "Error",
+                    metadata=metadata, embedding=embedding,
+                )
+        except Exception as error:
+            log("error", "Error during memory summarization:", error, traceback.format_exc())
         finally:
             self.is_summarizing = False
 
+    @observe()
+    def _summarize(self, memory: list[Event]):
+        memory_until = 0.0
+        memory_since = float("inf")
+        for event in memory:
+            memory_since = min(memory_since, event.processed_at) if event.processed_at > 0 else memory_since
+            memory_until = max(memory_until, event.processed_at)
+        if memory_since > memory_until:
+            memory_since = memory_until
+        chat = []
+        for event in memory:
+            if isinstance(event, GameEvent) or isinstance(event, ProjectedEvent):
+                if event.content.get('event') in self.disabled_game_events:
+                    continue
+                event_description = self.prompt_generator.get_event_template(event)
+                if event_description:
+                    chat.append(f"{event.content.get('timestamp', '')}: {event_description}")
+            elif isinstance(event, StatusEvent):
+                if event.status.get('event') in self.disabled_game_events:
+                    continue
+                if event.status.get('event','').lower() == 'status':
+                    continue
+                event_description = self.prompt_generator.get_status_event_template(event)
+                if event_description:
+                    chat.append(f"{event.status.get('timestamp', '')}: {event_description}")
+            elif isinstance(event, ConversationEvent):
+                if event.kind not in ['user', 'assistant']:
+                    continue
+                message = PromptGenerator.conversation_message(event)
+                speaker = (event.character_name or '').strip() if event.kind == 'assistant' else ''
+                prefix = '' if event.kind == 'assistant' and event.plugin_guid else f'{speaker or event.kind}: '
+                chat.append(f"{event.timestamp} {prefix}{message['content']}")
+        for mem in self.short_term_memories:
+            chat.append(mem.timestamp +' [Previous Memory]: '+ mem.content)
+        chat_text = '\n'.join(reversed(chat))
+
+        if not self.llmModel:
+            log('warn', 'LLM model not configured, cannot summarize memories.')
+            return
+
+        if not self.embeddingModel:
+            log('warn', 'Embeddings model not configured, cannot summarize memories.')
+            return
+        system_prompt = (
+            "You are a helpful assistant in Elite Dangerous that summarizes events and conversation into short concise notes for long-term memory storage. "
+            "Only include important information that is not already stored in long-term memory. "
+            "Do not include unimportant information, irrelevant details or repeated information. "
+            "Do not include any timestamps in the summary.\n"
+            "Keep it short to about 5 sentences."
+        )
+        user_prompt = "Summarize the following events into short concise notes for long-term memory storage:\n<conversation>\n" + (chat_text) + "\n</conversation>"
+        response_text, _, model_usage = self.llmModel.generate(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        )
+        prompt_usage = PromptUsageStats(system_chars=len(system_prompt), memory_chars=len(user_prompt))
+        log_llm_usage("memory_create", model_usage=model_usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
+        return response_text or "", {
+            "original_text": chat_text, "event_count": len(memory),
+            "time_until": memory_until, "time_since": memory_since,
+        }
 
     @observe()
     def execute_actions(self, actions: list[ChatCompletionMessageToolCall], projected_states: ProjectedStates, available_tools: list[dict] | None = None):
@@ -860,28 +890,18 @@ class Assistant:
     def _is_current(self, generation: int | None) -> bool:
         return generation is None or generation == self._generation
 
-    def _reserve_reply(self) -> tuple[int, list[Event]] | None:
+    @property
+    def is_replying(self) -> bool:
+        return self._reply_task is not None
+
+    def _reserve_reply(self, task: asyncio.Task):
         with self._turn_lock:
-            if self.is_replying or not self.reply_pending:
+            if self._reply_task is not task or not self.reply_pending:
                 return None
-            events = list(reversed(self.event_manager.get_short_term_memory(150)))
-            self.is_replying = True
             self.reply_pending = False
+            events = list(reversed(self.event_manager.get_short_term_memory(150)))
             self.pending = []
             return self._generation, events
-
-    def reply(self, projected_states: ProjectedStates) -> Thread | None:
-        turn = self._reserve_reply()
-        if turn is None:
-            return None
-        thread = Thread(target=bind_usage_recorder(self._run_reply), args=(projected_states, *turn), daemon=True)
-        thread.start()
-        return thread
-
-    def reply_thread(self, projected_states: ProjectedStates) -> None:
-        turn = self._reserve_reply()
-        if turn is not None:
-            self._run_reply(projected_states, *turn)
 
     def _reply_tools(self, states: ProjectedStates) -> list[dict]:
         status = get_state_dict(states, "CurrentStatus")
@@ -904,11 +924,12 @@ class Assistant:
 
     def _reply_outputs(
         self, events: list[Event], pending: list[Event], states: ProjectedStates, tools: list[dict], generation: int,
+        status: StatusContext,
     ) -> Generator[LLMResponse | ToolCall | ModelUsageStats, None, None]:
         context = deepcopy(ReplyContext(
             commander_name=self.config["commander_name"], characters=self.characters.active_prompts,
             events=events, pending_events=pending, memories=self.event_manager.get_latest_memories(limit=5),
-            projected_states=states, status=self.get_status_context(states),
+            projected_states=states, status=status,
             plugin_status=list(self.plugin_hooks.status_entries(states)), tools=[tool["function"] for tool in tools],
             plugin_prompts={
                 index: list(self.plugin_hooks.event_prompts(event))
@@ -926,70 +947,84 @@ class Assistant:
         )
         yield from provider.generate_reply(context)
 
-    @observe()
-    def _run_reply(self, projected_states: ProjectedStates, generation: int, events: list[Event]):
+    def _publish_line(self, generation, output, states, reasons, processed_at):
+        with self._turn_lock:
+            if self._is_current(generation):
+                return self.queue_model_line(output, states, reasons=reasons, processed_at=processed_at)
+
+    def _dispatch_tools(self, output, states, tools, generation, processed_at):
+        if isinstance(output, ToolCall):
+            actions = [ChatCompletionMessageFunctionToolCall(
+                id=output.id, type="function",
+                function={"name": output.name, "arguments": json.dumps(output.arguments)},
+            )]
+        else:
+            raise LLMError(f"Unexpected reply output: {type(output).__name__}")
+        # A toggle may have changed since the model was offered these tools.
+        enabled = self._reply_tools(states) if tools else []
+        available = [tool for tool in tools if tool in enabled]
+        self._execute_actions(actions, states, available, generation=generation, processed_at=processed_at)
+
+    @tracer.start_as_current_span("assistant.reply")
+    async def reply(self, projected_states: ProjectedStates) -> None:
+        """Consume attributed lines, usage and actions in provider order."""
+        task = asyncio.current_task()
+        assert task is not None
+        if self.is_replying or not self.reply_pending:
+            return
+        self._reply_task = task
         try:
-            with self._turn_lock:
-                if not self._is_current(generation):
+            async with provider_worker(self._model_slots) as call:
+                turn = await call(self._reserve_reply, task)
+                if turn is None:
                     return
-            new_events = [event for event in events if event.responded_at is None]
-            max_conversation_processed = max((event.processed_at for event in events), default=0.0)
-            use_tools = any(event.kind in ("user", "tool") for event in new_events)
-            reasons = []
-            for event in new_events:
-                if event.kind in ['user', 'game', 'tool', 'status']:
-                    if isinstance(event, GameEvent):
-                        reasons.append(event.content.get('event', event.kind))
-                    else:
-                        reasons.append(event.kind)
-            
-            tool_list = self._reply_tools(projected_states) if use_tools else []
-            last_line = None
-            with closing(self._reply_outputs(events, new_events, projected_states, tool_list, generation)) as outputs:
-                for output in outputs:
-                    with self._turn_lock:
-                        if not self._is_current(generation):
-                            return
+                generation, events = turn
+                pending = [event for event in events if event.responded_at is None]
+                processed_at = max((event.processed_at for event in events), default=0.0)
+                reasons = [
+                    event.content.get("event", event.kind) if isinstance(event, GameEvent) else event.kind
+                    for event in pending if event.kind in ("user", "game", "tool", "status")
+                ]
+                use_tools = any(event.kind in ("user", "tool") for event in pending)
+                tools = await call(self._reply_tools, projected_states) if use_tools else []
+                status = await self.get_status_context(projected_states)
+                outputs = self._reply_outputs(events, pending, projected_states, tools, generation, status)
+                last_line = None
+                end = object()
+                try:
+                    while self._is_current(generation):
+                        output = await call(next, outputs, end)
+                        if output is end or not self._is_current(generation):
+                            break
                         if isinstance(output, LLMResponse):
-                            line = self.queue_model_line(output, projected_states, reasons=reasons,
-                                                         processed_at=max_conversation_processed)
+                            line = await call(self._publish_line, generation, output, projected_states, reasons, processed_at)
                             if line is not None:
                                 last_line = line
-                            continue
-
-                    if isinstance(output, ModelUsageStats):
-                        log_llm_usage("assistant", model_usage=output, prompt_usage=output.prompt_usage or PromptUsageStats(), llm_model=self.llmModel)
-                        continue
-                    if isinstance(output, ToolCall):
-                        actions = [ChatCompletionMessageFunctionToolCall(
-                            id=output.id, type="function",
-                            function={"name": output.name, "arguments": json.dumps(output.arguments)},
-                        )]
-                    else:
-                        raise LLMError(f"Unexpected reply output: {type(output).__name__}")
-                    # A toggle may have changed since the model was offered these tools.
-                    enabled = self._reply_tools(projected_states) if tool_list else []
-                    available = [tool for tool in tool_list if tool in enabled]
-                    self._execute_actions(actions, projected_states, available, generation=generation,
-                                          processed_at=max_conversation_processed)
-                    with self._turn_lock:
-                        if not self._is_current(generation):
-                            return
-            if last_line is not None:
-                last_line.wait_for_completion()
-        except LLMError as e:
-            with self._turn_lock:
-                if self._is_current(generation):
-                    show_chat_message('error', 'LLM Error:', str(e))
-        except Exception as e:
-            log("debug", "LLM error during reply:", e, traceback.format_exc())
-            with self._turn_lock:
-                if self._is_current(generation):
-                    show_chat_message("error", "LLM error: An unknown error occurred during reply")
+                        elif isinstance(output, ModelUsageStats):
+                            await call(log_llm_usage, "assistant", model_usage=output,
+                                       prompt_usage=output.prompt_usage or PromptUsageStats(), llm_model=self.llmModel)
+                        else:
+                            await call(self._dispatch_tools, output, projected_states, tools, generation, processed_at)
+                finally:
+                    close = call(outputs.close)
+                    if not task.cancelling():
+                        await asyncio.shield(close)
+            if last_line is not None and self._is_current(generation):
+                await last_line.wait_completed()
+        except asyncio.CancelledError:
+            if self._reply_task is task:
+                await asyncio.to_thread(self.interrupt_response)
+                raise
+            if task.uncancel():  # Only consume the interruption for this turn.
+                raise
+        except Exception as error:
+            log("debug", "LLM error during reply:", error, traceback.format_exc())
+            if self._reply_task is task:
+                message = str(error) if isinstance(error, LLMError) else "An unknown error occurred during reply"
+                show_chat_message("error", "LLM Error:", message)
         finally:
-            with self._turn_lock:
-                if self._is_current(generation):
-                    self.is_replying = False
+            if self._reply_task is task:
+                self._reply_task = None
 
     def should_reply(self, states:dict[str, Any]):
         character = self.characters.primary_profile

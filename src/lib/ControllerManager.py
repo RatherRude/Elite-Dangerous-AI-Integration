@@ -79,7 +79,7 @@ class ControllerManager:
         def on_release(key):
             self.last_release = str(key)
             if self.last_press and self.last_release == self.last_press:
-                self._stop_listeners()
+                self.close()
 
                 key = self.last_press
                 self.last_press = None
@@ -91,7 +91,7 @@ class ControllerManager:
 
 
     def _start_listeners(self, on_press, on_release):
-        self._stop_listeners()
+        self.close()
         if self.joystick_hotkeys_supported:
             for _event in pygame.event.get():
                 pass
@@ -149,7 +149,7 @@ class ControllerManager:
         except Exception as e:
             logger.warning(f"Unable to prepare macOS accessibility check: {e}")
 
-    def _stop_listeners(self):
+    def close(self):
         # Stop existing listeners
         try:
             self.keyboard_listener.stop()
