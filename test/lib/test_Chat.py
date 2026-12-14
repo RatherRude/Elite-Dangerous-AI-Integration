@@ -520,6 +520,10 @@ def test_route_prefetch_only_runs_for_live_events(chat):
     ChatModule.Chat.on_event(chat, event, {"NavInfo": nav.state})
     db.fetch_multiple_systems_nonblocking.assert_called_once_with(["Lave"])
 
+    route = [{"StarSystem": f"Stop {index}"} for index in range(100)]
+    ChatModule.Chat.on_event(chat, event, {"NavInfo": {"NavRoute": route}})
+    db.fetch_multiple_systems_nonblocking.assert_called_with([f"Stop {i}" for i in range(20)])
+
 
 def test_silent_reply_wakes_pending_turn_and_shutdown_cancels_work(chat):
     chat._start_session = AsyncMock()
@@ -616,6 +620,7 @@ def test_reply_waits_only_for_current_location_then_snapshots_cached_route(chat)
     chat.get_status_context = ChatModule.Chat.get_status_context.__get__(chat)
     chat.quest_catalog_manager.active_quests.return_value = []
     cache = {"Sol": {}, "Lave": {"name": "Lave"}}
+    chat.system_database.get_system_info.side_effect = cache.get
     chat.system_database.get_cached_system_info.side_effect = cache.get
 
     async def wait(name, timeout):
@@ -628,3 +633,52 @@ def test_reply_waits_only_for_current_location_then_snapshots_cached_route(chat)
     chat.system_database.get_system_info.assert_called_once_with("Sol")
     assert context.systems == cache
     assert context.systems["Sol"]["stations"][0]["name"] == "Galileo"
+
+
+def test_reply_uses_metadata_while_route_and_current_details_are_stalled(chat, tmp_path, monkeypatch):
+    from lib.DatabaseWorker import DatabaseWorker
+    from lib.SystemLookups import SystemClient
+
+    worker = DatabaseWorker(str(tmp_path / "systems.db"))
+    chat.system_database = ChatModule.SystemDatabase(connection_provider=worker.provider, run_database_operation=worker.call)
+    chat.system_lookups = chat.system_database.lookups
+    chat.get_status_context = ChatModule.Chat.get_status_context.__get__(chat)
+    chat.quest_catalog_manager.active_quests.return_value = []
+    route = [f"Stop {i}" for i in range(20)]
+
+    async def scenario():
+        release, saturated = asyncio.Event(), asyncio.Event()
+        waiting = []
+
+        async def request(self, method, url, **kwargs):
+            if url.endswith("/systems"):
+                return [{"name": name} for name in reversed(route)]
+            if url.endswith("/system"):
+                return {"name": "Sol", "id64": 42}
+            if method == "GET":
+                waiting.append(kwargs["params"]["systemName"])
+                if len(waiting) == 6:
+                    saturated.set()
+                await release.wait()
+                return {"bodies": [{"name": "Earth", "bodyId": 1}]}
+            return {"results": []}
+
+        monkeypatch.setattr(SystemClient, "_request", request)
+        async with chat.system_lookups.session(asyncio.to_thread):
+            chat.system_database.fetch_multiple_systems_nonblocking(route)
+            await saturated.wait()
+            assert set(waiting) == set(route[:3])
+            states = {"Location": {"StarSystem": "Sol"}}
+            for _ in range(2):
+                context = await asyncio.wait_for(ChatModule.Chat.get_reply_status_context(chat, states), 1)
+                assert context.systems == {"Sol": {"name": "Sol", "id64": 42}}
+            release.set()
+            while "Sol" in chat.system_lookups._fetching:
+                await asyncio.sleep(0.001)
+            assert chat.system_database.get_cached_system_info("Sol")["bodies"][0]["name"] == "Earth"
+            assert "bodies" not in context.systems["Sol"]
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 4))
+    finally:
+        worker.close()

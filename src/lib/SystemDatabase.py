@@ -47,9 +47,20 @@ class SystemDatabase:
                     system_info TEXT,
                     fetch_attempted INTEGER DEFAULT 0,
                     last_updated FLOAT DEFAULT 0,
+                    last_failed FLOAT DEFAULT 0,
                     inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
+            columns = {row[1] for row in conn.execute(f"PRAGMA table_info({self.table_name})")}
+            if "last_failed" not in columns:
+                conn.execute(f"ALTER TABLE {self.table_name} ADD COLUMN last_failed FLOAT DEFAULT 0")
+                # Legacy timestamps recorded starts, including cancelled and failed attempts.
+                conn.execute(f"""UPDATE {self.table_name} SET last_updated = 0
+                    WHERE fetch_attempted = 0 OR system_info IS NULL OR NOT json_valid(system_info)
+                    OR json_extract(system_info, '$.error') IS NOT NULL
+                    OR json_type(system_info, '$.name') IS NULL
+                    OR json_type(system_info, '$.stations') IS NULL
+                    OR json_type(system_info, '$.bodies') IS NULL""")
             conn.execute(f'''
                 CREATE INDEX IF NOT EXISTS {self.table_name}_star_address_idx
                 ON {self.table_name} (star_address)
@@ -71,7 +82,7 @@ class SystemDatabase:
     def _read_system_record(self, key: str, value: str | int) -> Optional[Dict[str, Any]]:
         conn = self.connection_provider.get_connection()
         row = conn.execute(f'''
-            SELECT name, star_address, system_info, fetch_attempted, last_updated
+            SELECT name, star_address, system_info, fetch_attempted, last_updated, last_failed
             FROM {self.table_name}
             WHERE {key} = ?
             LIMIT 1
@@ -84,6 +95,7 @@ class SystemDatabase:
             'system_info': self._deserialize_value(row[2]),
             'fetch_attempted': row[3] or 0,
             'last_updated': row[4] or 0,
+            'last_failed': row[5] or 0,
         }
 
     def _get_system_record(self, system_name: str) -> Optional[Dict[str, Any]]:
@@ -141,8 +153,6 @@ class SystemDatabase:
             system_info = dict(existing_info) if isinstance(existing_info, dict) else {}
             updater(system_info)
             update_fields: Dict[str, Any] = {"system_info": system_info}
-            if record is None:
-                update_fields["last_updated"] = time.time()
             if star_address is not None:
                 update_fields["star_address"] = star_address
             self._write_system_fields(system_name, update_fields)
@@ -161,7 +171,7 @@ class SystemDatabase:
         except Exception as error:
             log("error", f"Error reading system info for {system_name}", error)
             return {}
-        if refresh and (not record.get("fetch_attempted") or time.time() - record.get("last_updated", 0) > 604800):
+        if refresh and self._needs_refresh(record.get("last_updated", 0), record.get("last_failed", 0)):
             try:
                 self.fetch_system_data_nonblocking(system_name)
             except Exception as error:
@@ -595,7 +605,7 @@ class SystemDatabase:
         try:
             self._upsert_system_fields(system_name, {
                 'fetch_attempted': 0,
-                'last_updated': time.time()
+                'last_updated': 0
             })
             return {}
         except Exception as e:
@@ -606,7 +616,29 @@ class SystemDatabase:
         self.lookups.schedule(self, [system_name])
 
     def fetch_multiple_systems_nonblocking(self, system_names: List[str], chunk_size: int = 50) -> None:
-        self.lookups.schedule(self, system_names, chunk_size)
+        names = list(dict.fromkeys(system_names))
+        stale = self._run_local(lambda: self._stale_names(names))
+        if stale:
+            self.lookups.schedule(self, stale, chunk_size)
+
+    @staticmethod
+    def _needs_refresh(updated: float, failed: float) -> bool:
+        now = time.time()
+        return now - updated >= 7 * 86400 and now - failed >= 60
+
+    def _stale_names(self, names: list[str]) -> list[str]:
+        conn = self.connection_provider.get_connection()
+        skip = set()
+        for start in range(0, len(names), 400):
+            batch = names[start:start + 400]
+            rows = conn.execute(f"""SELECT name, last_updated, last_failed FROM {self.table_name}
+                WHERE name IN ({",".join("?" for _ in batch)})""", batch)
+            skip.update(name for name, updated, failed in rows if not self._needs_refresh(updated, failed))
+        return [name for name in names if name not in skip]
+
+    def _finish_refresh(self, name: str, success: bool):
+        fields = {"last_updated": time.time(), "last_failed": 0} if success else {"last_failed": time.time()}
+        self._upsert_system_fields(name, {"fetch_attempted": 1, **fields})
 
     def _list_system_info(self) -> list[tuple[str, str | None]]:
         conn = self.connection_provider.get_connection()

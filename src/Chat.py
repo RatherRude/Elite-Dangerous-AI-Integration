@@ -428,7 +428,7 @@ class Chat:
             if kind == "NavRoute" and event.content.get("Route"):
                 route = get_state_dict(projected_states, "NavInfo").get("NavRoute") or []
                 if route:
-                    self.system_database.fetch_multiple_systems_nonblocking([item["StarSystem"] for item in route])
+                    self.system_database.fetch_multiple_systems_nonblocking([item["StarSystem"] for item in route[:NAV_ROUTE_LIMIT]])
         if isinstance(event, ProjectedEvent) and event.content.get("event") == "HighValueLandmarksBody":
             self._reported_landmarks.add(event.content["BodyName"])
 
@@ -620,8 +620,9 @@ class Chat:
         if location and location != "Unknown":
             # Join a prefetch or start a missing/stale lookup. Read the cache
             # again after the wait to capture partial results even on timeout.
-            await asyncio.to_thread(self.system_database.get_system_info, location)
-            await self.system_lookups.wait_for(location, timeout=2.0)
+            cached = await asyncio.to_thread(self.system_database.get_system_info, location)
+            if not cached.get("name"):
+                await self.system_lookups.wait_for(location, timeout=2.0)
         return await asyncio.to_thread(self.get_status_context, states)
 
     def get_status_context(self, states: ProjectedStates) -> StatusContext:

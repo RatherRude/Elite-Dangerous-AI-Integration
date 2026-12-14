@@ -556,3 +556,24 @@ def test_stale_system_reads_keep_cached_data_when_refresh_cannot_start(connectio
     assert database.get_bodies("Sol") == [{"name": "Earth"}]
     assert database.get_stations("Sol") == [{"name": "Galileo"}]
     assert attempts == ["Sol", "Sol"]
+
+
+def test_legacy_lookup_starts_do_not_count_as_completed_refreshes(connection_provider, monkeypatch):
+    import time
+
+    with connection_provider.write() as conn:
+        conn.execute("""CREATE TABLE systems_v2 (
+            name TEXT PRIMARY KEY, star_address INTEGER, system_info TEXT,
+            fetch_attempted INTEGER DEFAULT 0, last_updated FLOAT DEFAULT 0)""")
+        conn.executemany("INSERT INTO systems_v2 VALUES (?, NULL, ?, 1, ?)", [
+            ("Cancelled", None, time.time()),
+            ("Partial", '{"name":"Partial"}', time.time()),
+            ("Fresh", '{"name":"Fresh","stations":[],"bodies":[]}', time.time()),
+        ])
+    db = SystemDatabase(connection_provider=connection_provider)
+    scheduled = []
+    monkeypatch.setattr(db, "fetch_system_data_nonblocking", scheduled.append)
+    assert db.get_system_info("Cancelled") == {}
+    assert db.get_system_info("Partial") == {"name": "Partial"}
+    assert db.get_system_info("Fresh")["name"] == "Fresh"
+    assert scheduled == ["Cancelled", "Partial"]

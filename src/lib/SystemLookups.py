@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from functools import partial
@@ -15,6 +14,9 @@ from .Logger import log
 
 if TYPE_CHECKING:
     from .SystemDatabase import SystemDatabase
+
+
+ROUTE_CONCURRENCY = 3
 
 
 class SystemLookups:
@@ -30,11 +32,13 @@ class SystemLookups:
         """Share connections during Chat and finish cancellation before closing them."""
         loop = asyncio.get_running_loop()
         tasks = set()
+        # At most three pairs of route detail requests share the 12 connections.
+        route_slots = asyncio.Semaphore(ROUTE_CONCURRENCY)
 
         def start(fetch):
             if self._dispatch is None:
                 return
-            task = asyncio.create_task(fetch(http, submit, on_bodies_ready))
+            task = asyncio.create_task(fetch(http, submit, on_bodies_ready, route_slots))
             tasks.add(task)
             task.add_done_callback(tasks.discard)
 
@@ -57,17 +61,24 @@ class SystemLookups:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
     async def wait_for(self, name: str, timeout: float) -> None:
-        """Wait only for this system. A turn never owns or cancels the shared fetch."""
+        """Wait for metadata or completion without cancelling shared enrichment."""
         with self._lock:
             pending = self._fetching.get(name)
         if pending is not None:
             await asyncio.wait([asyncio.wrap_future(pending)], timeout=timeout)
 
+    def metadata_ready(self, name):
+        # Wake prompt readers but keep the reservation until details finish.
+        with self._lock:
+            pending = self._fetching.get(name)
+            if pending is not None and not pending.done():
+                pending.set_result(None)
+
     def _finish(self, names):
         # Called under the reservation lock, including for queued work at shutdown.
         for name in names:
             pending = self._fetching.pop(name, None)
-            if pending is not None:
+            if pending is not None and not pending.done():
                 pending.set_result(None)
 
     def schedule(self, cache: SystemDatabase, names: list[str], chunk_size: int | None = None):
@@ -77,8 +88,8 @@ class SystemLookups:
                     remaining.remove(name)
                     self._finish([name])
 
-        async def fetch(http, submit=None, on_bodies_ready=None):
-            client = SystemClient(cache, http, submit, on_bodies_ready)
+        async def fetch(http, submit=None, on_bodies_ready=None, route_slots=None):
+            client = SystemClient(cache, http, submit, on_bodies_ready, route_slots)
             try:
                 if chunk_size is None:
                     await client.single(fresh[0])
@@ -114,7 +125,8 @@ class SystemLookups:
 class SystemClient:
     """EDSM and Spansh requests for single systems and routes."""
 
-    def __init__(self, cache: SystemDatabase, http: aiohttp.ClientSession, submit=None, on_bodies_ready=None):
+    def __init__(self, cache: SystemDatabase, http: aiohttp.ClientSession, submit=None, on_bodies_ready=None, route_slots=None):
+        self.route_slots = route_slots or asyncio.Semaphore(ROUTE_CONCURRENCY)
         self.cache = cache
         self.http = http
         self.submit = submit
@@ -131,61 +143,54 @@ class SystemClient:
             response.raise_for_status()
             return await response.json()
 
-    async def _mark_attempt(self, name):
-        await self._write(self.cache._upsert_system_fields, name, {
-            "fetch_attempted": 1, "last_updated": time.time(),
-        })
-
     async def single(self, name):
-        await self._mark_attempt(name)
         async with asyncio.TaskGroup() as group:
-            group.create_task(self._metadata(name))
-            group.create_task(self._stations(name))
-            group.create_task(self._bodies(name))
+            metadata = group.create_task(self._metadata(name))
+            stations = group.create_task(self._stations(name))
+            bodies = group.create_task(self._bodies(name))
+        await self._write(self.cache._finish_refresh, name, metadata.result() and stations.result() and bodies.result())
 
     async def bulk(self, names, chunk_size, complete):
-        for name in names:
-            try:
-                await self._mark_attempt(name)
-            except Exception as error:
-                log("error", f"Error initializing record for {name}", error)
-        async with asyncio.TaskGroup() as group:
-            for index in range(0, len(names), chunk_size):
-                group.create_task(self._chunk(names[index:index + chunk_size], complete))
+        for index in range(0, len(names), chunk_size):
+            await self._chunk(names[index:index + chunk_size], complete)
 
-    async def _route_system(self, name, complete):
-        async with asyncio.TaskGroup() as group:
-            group.create_task(self._stations(name))
-            group.create_task(self._bodies(name))
-        complete(name)
+    async def _route_worker(self, queue, complete):
+        for name in queue:
+            async with self.route_slots:
+                async with asyncio.TaskGroup() as group:
+                    stations = group.create_task(self._stations(name))
+                    bodies = group.create_task(self._bodies(name))
+                await self._write(self.cache._finish_refresh, name, stations.result() and bodies.result())
+            complete(name)
 
     async def _chunk(self, names, complete):
         try:
-            systems = await self._request("GET", "https://www.edsm.net/api-v1/systems", params={
-                "systemName[]": names, "showInformation": 1, "showPrimaryStar": 1,
-            })
+            async with self.route_slots:
+                systems = await self._request("GET", "https://www.edsm.net/api-v1/systems", params={
+                    "systemName[]": names, "showInformation": 1, "showPrimaryStar": 1,
+                })
         except Exception as error:
             log("error", "Error fetching systems", error)
-            for name in names:
-                await self._failure(name, str(error))
-                complete(name)
-            return
+            systems = []
 
-        missing = set(names)
+        # EDSM may return systems in a different order than the plotted route.
+        metadata = {data.get("name"): data for data in systems}
+        ready = []
+        for name in names:
+            try:
+                if name in metadata:
+                    await self._write(self.cache._merge_metadata, name, metadata[name])
+                    self.cache.lookups.metadata_ready(name)
+                    ready.append(name)
+                    continue
+                await self._write(self.cache._finish_refresh, name, False)
+            except Exception as error:
+                log("error", f"Error saving bulk system data for {name}", error)
+            complete(name)
+        queue = iter(ready)
         async with asyncio.TaskGroup() as group:
-            for data in systems:
-                name = data.get("name")
-                if not name:
-                    continue
-                try:
-                    await self._write(self.cache._merge_metadata, name, data)
-                except Exception as error:
-                    log("error", f"Error saving bulk system data for {name}", error)
-                    continue
-                missing.discard(name)
-                group.create_task(self._route_system(name, complete))
-            for name in missing:
-                complete(name)
+            for _ in range(min(ROUTE_CONCURRENCY, len(ready))):
+                group.create_task(self._route_worker(queue, complete))
 
     async def _failure(self, name, message):
         await self._write(self.cache._record_lookup_failure, name, lambda info: info.update(error=message))
@@ -197,16 +202,19 @@ class SystemClient:
             })
             if data:
                 await self._write(self.cache._merge_metadata, name, data)
+                self.cache.lookups.metadata_ready(name)
+                return True
         except Exception as error:
             log("error", f"Error fetching system info for {name}", error)
             await self._failure(name, str(error))
+        return False
 
     async def _stations(self, name):
-        await self._details(name, "stations", self.cache._merge_stations,
+        return await self._details(name, "stations", self.cache._merge_stations,
                             self._build_spansh_stations_request, self.cache._merge_spansh_stations)
 
     async def _bodies(self, name):
-        await self._details(name, "bodies", self.cache._merge_bodies,
+        success = await self._details(name, "bodies", self.cache._merge_bodies,
                             self._build_spansh_bodies_request, self.cache._merge_spansh_bodies)
         if self.on_bodies_ready:
             try:
@@ -214,13 +222,17 @@ class SystemClient:
             except Exception as error:
                 log("error", f"Error notifying body update for {name}", error)
 
+        return success
+
     async def _details(self, name, kind, merge, build_request, merge_spansh):
+        success = True
         try:
             data = await self._request("GET", f"https://www.edsm.net/api-system-v1/{kind}",
                                        params={"systemName": name})
             entries = _parse_stations(data) if kind == "stations" else data.get("bodies", [])
             await self._write(self.cache._merge_system_info, name, data.get("id64"), lambda info: merge(info, entries))
         except Exception as error:
+            success = False
             log("error", f"Error fetching {kind} for {name}", error)
             await self._write(self.cache._record_lookup_failure, name, lambda info: info.setdefault(kind, []))
 
@@ -229,6 +241,8 @@ class SystemClient:
             await self._write(merge_spansh, name, data.get("results", []))
         except Exception as error:
             log("error", f"Error fetching Spansh {kind} for {name}", error)
+            return False
+        return success
 
     @staticmethod
     def _build_spansh_bodies_request(system_name: str) -> dict[str, Any]:
