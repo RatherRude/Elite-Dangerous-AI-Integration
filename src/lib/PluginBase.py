@@ -1,10 +1,10 @@
 from abc import ABC, abstractmethod
 import json
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, cast
+from typing import Any, Callable, ClassVar, cast
 
 
-from .PluginSettingDefinitions import PluginSettings, ModelProviderDefinition, SettingsGrid
+from .PluginSettingDefinitions import PluginSettings, ModelProviderDefinition, SelectOption, SettingsGrid
 
 
 from typing import TYPE_CHECKING
@@ -109,6 +109,8 @@ class PluginBase(ABC):
 
         self.plugin_manifest = plugin_manifest
         self.characters = {}
+        self.active_model_providers: dict[str, str] = {}
+        self.notify_settings_updated: Callable[[], None] = lambda: None
         
     def on_chat_start(self, helper: 'PluginHelper'):
         """
@@ -124,6 +126,26 @@ class PluginBase(ABC):
 
     def on_settings_button(self, key: str):
         """Handle a click on a button declared in this plugin's settings UI."""
+        pass
+
+    def search_settings_options(self, callback: str, query: str, limit: int) -> list[SelectOption]:
+        """Return ranked choices for a search_select callback, using cached data.
+
+        Queries are debounced by the UI. Do not fetch a remote catalog per query.
+        Values must be strings; return labels for display and stable IDs as values.
+        """
+        return []
+
+    def on_settings_changed(self) -> None:
+        """Called at registration and after configuration changes.
+
+        self.settings contains current plugin settings. self.active_model_providers
+        maps configured application slots to this plugin's selected provider IDs
+        (for example {"llm": "llm", "stt": "stt"}); empty means none selected.
+        This describes configuration, including before chat starts, not live
+        inference. Cache discovery results and skip requests for unused providers.
+        Changes to model_providers are published to the settings UI automatically.
+        """
         pass
 
     def migrate_settings(self, settings: dict[str, Any], from_version: int) -> None:

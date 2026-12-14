@@ -9,7 +9,6 @@ import speech_recognition as sr
 from lib.Models import LLMError, OpenAIEmbeddingModel, OpenAILLMModel, OpenAIMultiModalSTTModel, STTModel, TTSModel
 from lib.PluginBase import PluginBase, PluginManifest
 from plugins.ProviderPluginHelpers import api_key as _shared_api_key, bool_setting, float_setting, notification, number_field, paragraph as _paragraph, select_field, string_setting, textarea_field, text_field, toggle_field
-from plugins.EdgeTTSPlugin import EDGE_TTS_PLUGIN_GUID
 
 
 GOOGLE_AI_STUDIO_PLUGIN_GUID = "51f1df0c-479d-4f0f-a585-57c08d9e1901"
@@ -388,7 +387,6 @@ class GoogleAIStudioPlugin(PluginBase):
             "provider_selections": {
                 "llm_provider": "llm", "agent_llm_provider": "agent-llm",
                 "vision_provider": "vlm", "stt_provider": "stt",
-                "tts_provider": f"plugin:{EDGE_TTS_PLUGIN_GUID}:tts",
                 "embedding_provider": "embedding",
             },
         }
