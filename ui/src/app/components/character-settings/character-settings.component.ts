@@ -150,7 +150,10 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     get hasMultipleActiveCrew(): boolean {
-        return new Set([this.config?.active_character_index, ...(this.config?.active_characters ?? [])]).size > 1;
+        const config = this.config;
+        if (!config) return false;
+        const indices = new Set([config.active_character_index, ...(config.active_characters ?? [])]);
+        return [...indices].filter(i => config.characters[i] && !config.characters[i].plugin_guid).length > 1;
     }
 
     get overviewCharacter(): Character | null {

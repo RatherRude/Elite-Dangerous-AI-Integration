@@ -110,7 +110,7 @@ describe("CharacterSettingsComponent crew overview", () => {
         it(`shows only roster management and Clear Conversation while modifying ${active.length} active characters`, () => {
             config$.next({ ...config$.value, active_characters: active });
             fixture.detectChanges();
-            fixture.nativeElement.querySelector(".crew-header button").click();
+            fixture.nativeElement.querySelector(".manage-characters").click();
             fixture.detectChanges();
             expect(component.modifyingCrewRoster).toBeTrue();
             expect(fixture.nativeElement.querySelector("#standby-roster")).not.toBeNull();
@@ -139,7 +139,7 @@ describe("CharacterSettingsComponent crew overview", () => {
     });
 
     it("keeps other content hidden when the roster shrinks to one during management", () => {
-        fixture.nativeElement.querySelector(".crew-header button").click();
+        fixture.nativeElement.querySelector(".manage-characters").click();
         fixture.detectChanges();
         config$.next({ ...config$.value, active_characters: [0] });
         fixture.detectChanges();
@@ -155,7 +155,7 @@ describe("CharacterSettingsComponent crew overview", () => {
         it(`opens and saves the pencil editor for character ${index} without changing the primary`, async () => {
             config$.next({ ...config$.value, active_characters: [0, 1] });
             fixture.detectChanges();
-            fixture.nativeElement.querySelector(".crew-header button").click();
+            fixture.nativeElement.querySelector(".manage-characters").click();
             fixture.detectChanges();
             fixture.nativeElement.querySelectorAll(".crew-edit-button")[index].click();
             fixture.detectChanges();
@@ -180,7 +180,7 @@ describe("CharacterSettingsComponent crew overview", () => {
     }
 
     it("restores the edited support character on Cancel and returns to roster management", async () => {
-        fixture.nativeElement.querySelector(".crew-header button").click();
+        fixture.nativeElement.querySelector(".manage-characters").click();
         fixture.detectChanges();
         fixture.nativeElement.querySelectorAll(".crew-edit-button")[1].click();
         await component.setCharacterProperty("tts_voice_settings", {

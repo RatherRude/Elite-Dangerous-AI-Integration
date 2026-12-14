@@ -7,7 +7,7 @@
                 class="character-management-section"
                 [class.focus-highlight]="highlightCharacterOverview"
                 tabindex="-1">
-                @if (!editMode) {
+                @if (!editMode && (modifyingCrewRoster || hasMultipleActiveCrew)) {
                     <app-crew-roster [config]="config" [showManager]="modifyingCrewRoster"
                         (rosterManagerChanged)="modifyingCrewRoster = $event"
                         (primarySelected)="onCharacterSelect($event)" (characterPreviewed)="hoveredCharacterIndex = $event"
@@ -120,36 +120,16 @@
                     }
 
                     <div class="character-buttons">
-                        <!-- When not in edit mode, show Edit and New buttons -->
                         @if (!editMode) {
-                            <button mat-raised-button color="primary"
-                                    [disabled]="selectedCharacterIndex === 0"
-                                    [matTooltip]="'Enter edit mode to modify character name, personality traits, and event reactions'"
-                                    matTooltipPosition="above"
-                                    (click)="editCharacter()">
-                                <mat-icon>edit</mat-icon> Edit
-                            </button>
-
-                            <button mat-raised-button color="accent" class="secondary-character-button" (click)="addNewCharacter()"
-                                    [matTooltip]="selectedCharacterIndex === 0 ? 'Create a new character with customizable traits and personality prompt' : 'Create a new character based on the current one'"
-                                    matTooltipPosition="above">
-                                <mat-icon>add</mat-icon> New
-
-                            </button>
-
-                            <button mat-raised-button color="accent" class="secondary-character-button"
-                                    (click)="duplicateSelectedCharacter()"
-                                    [matTooltip]="selectedCharacterIndex === 0 ? 'Create a copy of this character that you can customize with different traits and settings' : 'Create a copy of this character with all current settings'"
-                                    matTooltipPosition="above">
-                                <mat-icon>content_copy</mat-icon> Duplicate
-                            </button>
-
-                            <button mat-raised-button color="accent" class="secondary-character-button"
-                                    [disabled]="selectedCharacterIndex === 0"
-                                    (click)="deleteSelectedCharacter()"
-                                    [matTooltip]="'Permanently delete the currently selected character'"
-                                    matTooltipPosition="above">
-                                <mat-icon>delete</mat-icon> Delete
+                            @if (!hasMultipleActiveCrew) {
+                                <button mat-raised-button color="primary" [disabled]="selectedCharacterIndex === 0"
+                                        (click)="editCharacter()">
+                                    <mat-icon>edit</mat-icon> Edit
+                                </button>
+                            }
+                            <button mat-raised-button class="manage-characters" [class.secondary-character-button]="!hasMultipleActiveCrew"
+                                    color="primary" (click)="modifyingCrewRoster = true">
+                                <mat-icon>manage_accounts</mat-icon> Manage Characters
                             </button>
                         } @else {
                             <button mat-raised-button color="primary" [disabled]="editingPlugin && !editingPlugin.canSave"
@@ -610,7 +590,7 @@
             </div>
         </div>
 
-        @if (!editMode && !modifyingCrewRoster && pluginCharacters.length) {
+        @if (!editMode && !modifyingCrewRoster && !hasMultipleActiveCrew && pluginCharacters.length) {
             <h2>Plugin Characters</h2>
             @for (profile of pluginCharacters; track profile.plugin_guid + ':' + profile.plugin_character_id) {
                 <section class="character-management-section character-selector" [attr.aria-label]="profile.character.name">

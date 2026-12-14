@@ -69,7 +69,12 @@ describe('Plugin character editor', () => {
         fixture.detectChanges();
     });
 
-    it('shows the plugin as active crew without primary or standby controls', () => {
+    it('lists the plugin below a solo character and shows its portrait in management', () => {
+        expect(fixture.nativeElement.querySelector('.crew-card')).toBeNull();
+        expect(fixture.nativeElement.querySelector('[aria-label="Edit EDCoPilot"]')).not.toBeNull();
+        fixture.nativeElement.querySelector('.manage-characters').click();
+        fixture.detectChanges();
+        expect(fixture.nativeElement.textContent).not.toContain('Plugin Characters');
         const roster = fixture.debugElement.query(By.directive(CrewRosterComponent)).componentInstance as CrewRosterComponent;
         expect(roster.activeEntries.length).toBe(2);
         expect(roster.activeIndices.length).toBe(1);
