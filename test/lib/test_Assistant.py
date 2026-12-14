@@ -100,7 +100,7 @@ def test_memory_summary_receives_recorded_speaker_names():
     asyncio.run(assistant.summarize_memory([
         ConversationEvent(kind='assistant', character_name='Pilot', content='Standing by.'),
         ConversationEvent(kind='assistant', character_name='Tower', plugin_guid='tower', content='Pad clear.'),
-    ]))
+    ], assistant._memory_generation))
     transcript = assistant.llmModel.generate.call_args.kwargs['messages'][1]['content']
     assert 'Pilot: Standing by.' in transcript
     assert '[Character dialogue] Tower said: Pad clear.' in transcript
@@ -613,4 +613,88 @@ def test_interruption_during_context_collection_skips_provider():
     asyncio.run(asyncio.wait_for(scenario(), 2))
     assert not assistant.is_replying
     assistant.llmModel.generate.assert_not_called()
+    assistant.tts.say.assert_not_called()
+
+
+@pytest.mark.parametrize("invalidate", ["reset_runtime_state", "clear_conversation_state", "delete_logbook"])
+def test_summary_invalidated_before_memory_commit(monkeypatch, invalidate):
+    from src.lib.EventManager import EventManager
+
+    assistant = make_assistant([])
+    manager = assistant.event_manager
+    manager.add_memory_event = EventManager.add_memory_event.__get__(manager)
+    assistant.embeddingModel = MagicMock()
+    entered, release = ThreadEvent(), ThreadEvent()
+
+    def block():
+        entered.set()
+        assert release.wait(5)
+
+    def summarize(memory):
+        if invalidate != "delete_logbook":
+            block()
+        return "old conversation", {"time_until": 1}
+
+    def embed(*args, **kwargs):
+        if invalidate == "delete_logbook":
+            block()
+        return "model", [1.0]
+
+    assistant._summarize = summarize
+    monkeypatch.setattr("src.lib.Assistant.create_embedding_with_usage", embed)
+
+    async def scenario():
+        task = asyncio.create_task(assistant.summarize_memory([], assistant._memory_generation))
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            getattr(assistant, invalidate)()
+        finally:
+            release.set()
+        await task
+
+    asyncio.run(scenario())
+    if invalidate == "delete_logbook":
+        manager.long_term_memory.delete_all.assert_called_once()
+    manager.long_term_memory.store.assert_not_called()
+    manager.incoming.put.assert_not_called()
+    manager.short_term_memory.memorize_before.assert_not_called()
+
+
+def test_repeated_interruptions_bound_provider_workers_until_iterators_close():
+    import threading
+
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+    assistant.config.update(characters=[{"name": "Pilot"}])
+    assistant.llmModel = CrewModel("crew")
+    started, closed = [], []
+    release = ThreadEvent()
+
+    def generate(context):
+        started.append(threading.get_ident())
+        try:
+            assert release.wait(5)
+            yield LLMResponse(text="Obsolete")
+        finally:
+            closed.append(threading.get_ident())
+
+    assistant.llmModel.generate_reply = generate
+
+    async def scenario():
+        try:
+            for index in range(6):
+                assistant.reply_pending = True
+                task = asyncio.create_task(assistant.reply({}))
+                await asyncio.sleep(0)
+                while len(started) < min(index + 1, 2):
+                    await asyncio.sleep(0.001)
+                assistant.interrupt_response()
+                await asyncio.wait_for(task, 1)
+            assert len(started) == 2
+            assert not closed
+        finally:
+            release.set()
+        async with assistant._model_slots, assistant._model_slots:
+            assert sorted(started) == sorted(closed)
+
+    asyncio.run(asyncio.wait_for(scenario(), 3))
     assistant.tts.say.assert_not_called()

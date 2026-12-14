@@ -2,7 +2,7 @@ import asyncio
 import json
 import traceback
 from collections.abc import Awaitable, Coroutine, Generator, Iterator
-from functools import partial
+from functools import cached_property, partial
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -11,7 +11,7 @@ from openai.types.chat import ChatCompletionMessageFunctionToolCall, ChatComplet
 from time import time
 
 from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage, LLMResponse
-from .Runtime import blocking_worker
+from .Runtime import provider_worker
 from .Logger import (
     ModelUsageStats,
     PromptUsageStats,
@@ -46,6 +46,16 @@ FALLBACK_STAGE_ID = "__fallback__"
 @final
 class Assistant:
     _reply_task: asyncio.Task | None = None
+    _memory_generation = 0
+
+    @cached_property
+    def _model_slots(self):
+        # Allow one replacement while an interrupted synchronous request drains.
+        return asyncio.Semaphore(2)
+
+    @cached_property
+    def _vision_slots(self):
+        return asyncio.Semaphore(2)
 
     def __init__(
         self,
@@ -154,7 +164,7 @@ class Assistant:
             if (len(conversational_messages) > 40 or len(short_term) > 120) and not self.is_summarizing and (time() - last_memory_time) >= 300:
                 log('info', f'Starting summarization of {len(short_term[30:])} events into long-term memory')
                 self.is_summarizing = True
-                self.background.append(partial(self.summarize_memory, short_term[30:]))
+                self.background.append(partial(self.summarize_memory, short_term[30:], self._memory_generation))
 
         if (isinstance(event, GameEvent) and event.content.get('event') == 'LoadGame'):
             self._load_quests()
@@ -166,7 +176,7 @@ class Assistant:
 
     async def _describe_screenshot(self, states: ProjectedStates, reset: int):
         args = {"query": "Describe what you see in the game."}
-        with blocking_worker("model-provider") as call:
+        async with provider_worker(self._vision_slots) as call:
             result = await call(get_visuals, args, states)
         if reset != self._last_reset:
             return
@@ -194,6 +204,7 @@ class Assistant:
     def _invalidate_response(self, *, preserve_retained: bool) -> None:
         self._generation += 1
         if not preserve_retained:
+            self._memory_generation += 1
             self._last_reset = self._generation
         task, self._reply_task = self._reply_task, None
         if task is not None and not task.cancelling():
@@ -729,18 +740,31 @@ class Assistant:
                 parts.append(0)
         return tuple(parts)
 
-    async def summarize_memory(self, memory: list[Event]):
+    def delete_logbook(self):
+        with self._turn_lock:
+            self._memory_generation += 1
+            self.event_manager.long_term_memory.delete_all()
+            self.short_term_memories.clear()
+
+    def _commit_summary(self, generation, **summary):
+        with self._turn_lock:
+            if generation == self._memory_generation:
+                self.event_manager.add_memory_event(**summary)
+
+    async def summarize_memory(self, memory: list[Event], generation: int):
         try:
-            with blocking_worker("model-provider") as call:
+            async with provider_worker(self._model_slots) as call:
+                if generation != self._memory_generation:
+                    return
                 result = await call(self._summarize, memory)
-                if result is None:
+                if result is None or generation != self._memory_generation:
                     return
                 response_text, metadata = result
                 model_name, embedding = await call(
                     create_embedding_with_usage, self.embeddingModel, response_text, context="memory_create",
                 )
                 await call(
-                    self.event_manager.add_memory_event, model_name=model_name,
+                    self._commit_summary, generation, model_name=model_name,
                     last_processed_at=metadata["time_until"], content=response_text or "Error",
                     metadata=metadata, embedding=embedding,
                 )
@@ -941,6 +965,7 @@ class Assistant:
         available = [tool for tool in tools if tool in enabled]
         self._execute_actions(actions, states, available, generation=generation, processed_at=processed_at)
 
+    @tracer.start_as_current_span("assistant.reply")
     async def reply(self, projected_states: ProjectedStates) -> None:
         """Consume attributed lines, usage and actions in provider order."""
         task = asyncio.current_task()
@@ -949,7 +974,7 @@ class Assistant:
             return
         self._reply_task = task
         try:
-            with tracer.start_as_current_span("assistant.reply"), blocking_worker("model-provider") as call:
+            async with provider_worker(self._model_slots) as call:
                 turn = await call(self._reserve_reply, task)
                 if turn is None:
                     return

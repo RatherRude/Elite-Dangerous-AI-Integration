@@ -2,7 +2,7 @@
 import asyncio
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import copy_context
 from functools import partial
 from queue import Empty, Queue, SimpleQueue
@@ -64,7 +64,7 @@ class SessionSignal:
 
 
 @contextmanager
-def blocking_worker(name: str):
+def blocking_worker(name: str, *, on_exit=None):
     """Submit synchronous calls in order on one thread with the session context.
 
     Queued calls can be cancelled. A blocked SDK or stdin read cannot be
@@ -86,8 +86,36 @@ def blocking_worker(name: str):
         jobs.put((future, partial(method, *args, **kwargs)))
         return asyncio.wrap_future(future)
 
-    Thread(target=copy_context().run, args=(run,), name=name, daemon=True).start()
+    def worker():
+        try:
+            run()
+        finally:
+            if on_exit is not None:
+                on_exit()
+
+    try:
+        Thread(target=copy_context().run, args=(worker,), name=name, daemon=True).start()
+    except Exception:
+        if on_exit is not None:
+            on_exit()
+        raise
     try:
         yield call
     finally:
         jobs.put(None)
+
+
+@asynccontextmanager
+async def provider_worker(slots: asyncio.Semaphore):
+    """Keep the slot until the SDK returns and iterator cleanup has run."""
+    loop = asyncio.get_running_loop()
+
+    def release():
+        try:
+            loop.call_soon_threadsafe(slots.release)
+        except RuntimeError:
+            pass  # The session ended before this synchronous call returned.
+
+    await slots.acquire()
+    with blocking_worker("model-provider", on_exit=release) as call:
+        yield call

@@ -1106,7 +1106,7 @@ def handle_command(chat: Chat, line: str):
                 emit_message("history_cleared", scope="state_machine")
             if data.get("type") == "delete_current_logbook":
                 try:
-                    chat.event_manager.long_term_memory.delete_all()
+                    chat.assistant.delete_logbook()
                     emit_message("logbook_deleted", success=True)
                 except Exception as e:
                     log("error", f"Failed to delete current logbook: {e}")
