@@ -12,11 +12,9 @@ from time import time
 from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage, LLMResponse
 from .Logger import bind_usage_recorder
 from .Logger import (
-    CacheUsageStats,
     ModelUsageStats,
     PromptUsageStats,
     log,
-    log_action_cache_usage,
     log_llm_usage,
     observe,
     show_chat_message,
@@ -28,7 +26,8 @@ from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, 
 from .EventManager import EventManager
 from .ActionManager import ActionManager
 from .PluginHooks import PluginHooks
-from .Reply import ContextLLMModel, ReplyContext, StatusContext, ToolCall
+from .Reply import ReplyContext, StatusContext, ToolCall
+from .LegacyLLMAdapter import reply_provider
 from .PromptGenerator import PromptGenerator
 from .TTS import TTS, TTSLine
 from typing import Any, Callable, TYPE_CHECKING, final
@@ -858,42 +857,6 @@ class Assistant:
                 )
 
 
-    def verify_action(self, user_input: str, action: ChatCompletionMessageToolCall, prompt: list, tools: list,
-                      *, generation: int | None = None):
-        """ Verify the action prediction by sending the user input without any context to the model and check if the action is still predicted """
-        log("debug", "Cache: Verifying action", user_input, action)
-        
-        with self._turn_lock:
-            if not self._is_current(generation):
-                return
-            cache_state = self.action_manager.has_action_in_cache(user_input, action, tools)
-            if cache_state is False:
-                self.action_manager.suggest_action_for_cache(user_input, action, tools)
-                return
-        
-        if cache_state == "confirmed":
-            log("debug", "Cache: Action already confirmed in cache, skipping verification")
-            return
-        
-        # confirm the action by sending the user input to the model without any context
-
-        try:
-            _, response_actions, model_usage = self.llmModel.generate(
-                messages=[prompt[0]] + [{"role": "user", "content": user_input}],
-                tools=tools
-            )
-
-            prompt_usage = PromptUsageStats(system_chars=len(prompt[0].get('content', '') or ""), conversation_chars=len(user_input))
-            log_llm_usage("action_verification", model_usage=model_usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
-            
-            with self._turn_lock:
-                if response_actions and self._is_current(generation):
-                    self.action_manager.confirm_action_in_cache(user_input, response_actions[0], tools)
-        except LLMError as e:
-            log("error", "Cache: error during action verification:", e, traceback.format_exc())
-            return
-
-
     def _is_current(self, generation: int | None) -> bool:
         return generation is None or generation == self._generation
 
@@ -941,50 +904,27 @@ class Assistant:
 
     def _reply_outputs(
         self, events: list[Event], pending: list[Event], states: ProjectedStates, tools: list[dict], generation: int,
-    ) -> Generator[LLMResponse | ToolCall | ModelUsageStats | list[ChatCompletionMessageToolCall], None, None]:
-        if isinstance(self.llmModel, ContextLLMModel):
-            context = deepcopy(ReplyContext(
-                commander_name=self.config["commander_name"], characters=self.characters.active_prompts,
-                events=events, pending_events=pending, memories=self.event_manager.get_latest_memories(limit=5),
-                projected_states=states, status=self.get_status_context(states),
-                plugin_status=list(self.plugin_hooks.status_entries(states)), tools=[tool["function"] for tool in tools],
-            ))
-            with self._turn_lock:
-                if not self._is_current(generation):
-                    return
-            yield from self.llmModel.generate_reply(context)
-            return
-
-        # The existing action cache verifies predictions against the legacy system prompt.
-        user_input = [event.content for event in pending if isinstance(event, ConversationEvent) and event.kind == "user"]
-        use_cache = bool(tools and user_input and self.config["use_action_cache_var"])
-        if use_cache and not any(isinstance(event, ToolEvent) for event in pending):
-            predicted = self.action_manager.predict_action(user_input[-1], tools)
-            if predicted:
-                log_action_cache_usage(
-                    "assistant", provider=self.llmModel.provider_name, model_name=self.llmModel.model_name,
-                    cache_usage=CacheUsageStats(llm_calls_saved=1),
-                )
-                yield predicted
-                return
-
-        prompt, prompt_usage = self.prompt_generator.generate_prompt(
-            events=events, projected_states=states, pending_events=pending,
-            memories=self.event_manager.get_latest_memories(limit=5), context=self.get_status_context(states),
-        )
+    ) -> Generator[LLMResponse | ToolCall | ModelUsageStats, None, None]:
+        context = deepcopy(ReplyContext(
+            commander_name=self.config["commander_name"], characters=self.characters.active_prompts,
+            events=events, pending_events=pending, memories=self.event_manager.get_latest_memories(limit=5),
+            projected_states=states, status=self.get_status_context(states),
+            plugin_status=list(self.plugin_hooks.status_entries(states)), tools=[tool["function"] for tool in tools],
+            plugin_prompts={
+                index: list(self.plugin_hooks.event_prompts(event))
+                for index, event in enumerate(events)
+                if isinstance(event, PluginEvent) and not event.has_conversation_line
+            },
+        ))
         with self._turn_lock:
             if not self._is_current(generation):
                 return
-        start = time()
-        text, actions, usage = self.llmModel.generate(messages=prompt, tools=tools)
-        log_llm_usage("assistant", model_usage=usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
-        log('debug', 'Response time LLM', time() - start)
-        if actions:
-            yield actions
-            if use_cache and len(actions) == 1:
-                self.verify_action(user_input[-1], actions[0], prompt, tools, generation=generation)
-        else:
-            yield LLMResponse(text=text or "...")
+        provider = reply_provider(
+            self.llmModel, self.prompt_generator, self.action_manager,
+            use_cache=self.config["use_action_cache_var"], lock=self._turn_lock,
+            is_current=lambda: self._is_current(generation),
+        )
+        yield from provider.generate_reply(context)
 
     @observe()
     def _run_reply(self, projected_states: ProjectedStates, generation: int, events: list[Event]):
@@ -1018,15 +958,13 @@ class Assistant:
                             continue
 
                     if isinstance(output, ModelUsageStats):
-                        log_llm_usage("assistant", model_usage=output, prompt_usage=PromptUsageStats(), llm_model=self.llmModel)
+                        log_llm_usage("assistant", model_usage=output, prompt_usage=output.prompt_usage or PromptUsageStats(), llm_model=self.llmModel)
                         continue
                     if isinstance(output, ToolCall):
                         actions = [ChatCompletionMessageFunctionToolCall(
                             id=output.id, type="function",
                             function={"name": output.name, "arguments": json.dumps(output.arguments)},
                         )]
-                    elif isinstance(output, list) and not isinstance(self.llmModel, ContextLLMModel):
-                        actions = output
                     else:
                         raise LLMError(f"Unexpected reply output: {type(output).__name__}")
                     # A toggle may have changed since the model was offered these tools.

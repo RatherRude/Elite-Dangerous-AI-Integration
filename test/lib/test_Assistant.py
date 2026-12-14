@@ -17,7 +17,7 @@ from src.lib.Models import LLMResponse
 from src.lib.CharacterManager import CharacterManager
 from src.lib.PluginBase import PluginBase, PluginManifest
 from src.lib.PluginHelper import PluginHelper, ContextLLMModel, ToolCall
-from src.lib.PromptGenerator import StatusContext
+from src.lib.PromptGenerator import PromptGenerator, StatusContext
 from src.lib.PluginHooks import PluginHooks
 from openai.types.chat import ChatCompletionMessageFunctionToolCall
 
@@ -25,6 +25,7 @@ from openai.types.chat import ChatCompletionMessageFunctionToolCall
 def make_assistant(events):
     assistant = Assistant.__new__(Assistant)
     assistant.config = {
+        "commander_name": "Alex",
         "game_actions_var": True,
         "web_search_actions_var": True,
         "ui_actions_var": True,
@@ -44,8 +45,9 @@ def make_assistant(events):
     assistant.event_manager.get_latest_memories.return_value = []
     assistant.action_manager = ActionManager()
     assistant.action_manager.registerAction("testAction", "Test", {}, lambda args, states: "done", "global")
-    assistant.get_status_context = MagicMock()
-    assistant.prompt_generator = MagicMock()
+    assistant.get_status_context = MagicMock(return_value=StatusContext())
+    assistant.prompt_generator = PromptGenerator("Alex", "Fly.", [], plugin_hooks=assistant.plugin_hooks)
+    assistant.prompt_generator.generate_prompt = MagicMock()
     assistant.prompt_generator.generate_prompt.return_value = ([{"role": "user", "content": "context"}], PromptUsageStats())
     assistant.llmModel = MagicMock()
     assistant.llmModel.generate.return_value = (None, None, ModelUsageStats())
@@ -476,3 +478,53 @@ def test_legacy_cached_action_runs_without_formatting_a_prompt():
     assistant.event_manager.add_tool_call.assert_called_once()
     assistant.llmModel.generate.assert_not_called()
     assistant.prompt_generator.generate_prompt.assert_not_called()
+
+
+def test_legacy_provider_renders_captured_context_once_and_reports_prompt_usage(monkeypatch):
+    from src.lib.projections.current_status import CurrentStatusState
+
+    event = PluginEvent(plugin_event_name="Tower", plugin_event_content={"text": "Pad clear."})
+    assistant = make_assistant([event, ConversationEvent(kind="user", content="Report", responded_at=None)])
+    assistant.config.update(characters=[{"name": "Pilot", "character": "Assist {commander_name}."}])
+    hooks = assistant.plugin_hooks
+    status = MagicMock(return_value=[("Traffic", "Quiet")])
+    prompt = MagicMock(return_value="Pad clear.")
+    hooks.status_generators.append(status)
+    hooks.register_event("Tower", lambda event: True, prompt)
+    formatter = PromptGenerator("Wrong", "Stale profile", [], plugin_hooks=hooks)
+    assistant.prompt_generator = formatter
+    usage = MagicMock()
+    monkeypatch.setattr("src.lib.Assistant.log_llm_usage", usage)
+    assistant.reply_thread({"CurrentStatus": CurrentStatusState()})
+
+    messages = assistant.llmModel.generate.call_args.kwargs["messages"]
+    assert messages[0]["role"] == "system" and "Assist Alex." in messages[0]["content"]
+    assert "Quiet" in messages[1]["content"]
+    assert sum("Pad clear." in m["content"] for m in messages) == 1
+    assert messages[-1] == {"role": "user", "content": "Report"}
+    assert formatter.previous_prompt_json
+    assert formatter.commander_name == "Wrong"
+    assert formatter.character_prompt == "Stale profile"
+    status.assert_called_once()
+    prompt.assert_called_once()
+    assert usage.call_args.kwargs["prompt_usage"].system_chars == len(messages[0]["content"])
+
+
+def test_legacy_provider_verifies_action_after_dispatch_with_original_system_prompt():
+    event = ConversationEvent(kind="user", content="Report", responded_at=None)
+    assistant = make_assistant([event])
+    assistant.config["use_action_cache_var"] = True
+    manager = assistant.action_manager
+    manager.predict_action = MagicMock(return_value=None)
+    manager.has_action_in_cache = MagicMock(return_value="suggested")
+    manager.confirm_action_in_cache = MagicMock()
+    action = ChatCompletionMessageFunctionToolCall(
+        id="call", type="function", function={"name": "testAction", "arguments": "{}"},
+    )
+    assistant.llmModel.generate.return_value = (None, [action], ModelUsageStats())
+    assistant.reply_thread({})
+    assistant.event_manager.add_tool_call.assert_called_once()
+    manager.confirm_action_in_cache.assert_called_once()
+    first, verification = assistant.llmModel.generate.call_args_list
+    assert verification.kwargs["messages"] == [first.kwargs["messages"][0], {"role": "user", "content": "Report"}]
+    assert verification.kwargs["tools"] == first.kwargs["tools"]
