@@ -46,7 +46,7 @@ def make_assistant(events):
     assistant.event_manager.get_latest_memories.return_value = []
     assistant.action_manager = ActionManager()
     assistant.action_manager.registerAction("testAction", "Test", {}, lambda args, states: "done", "global")
-    assistant.get_status_context = MagicMock(return_value=StatusContext())
+    assistant.get_status_context = AsyncMock(return_value=StatusContext())
     assistant.prompt_generator = PromptGenerator("Alex", "Fly.", [], plugin_hooks=assistant.plugin_hooks)
     assistant.prompt_generator.generate_prompt = MagicMock()
     assistant.prompt_generator.generate_prompt.return_value = ([{"role": "user", "content": "context"}], PromptUsageStats())
@@ -592,3 +592,25 @@ def test_cancel_blocked_provider_closes_on_its_thread_without_waiting_for_sdk():
     assert closed.wait(2)
     assert threads[0] == threads[1] != threading.get_ident()
     assistant.tts.say.assert_called_once()
+
+
+def test_interruption_during_context_collection_skips_provider():
+    assistant = make_assistant([ConversationEvent(kind="user", content="Report", responded_at=None)])
+
+    async def scenario():
+        started = asyncio.Event()
+
+        async def collect(states):
+            started.set()
+            await asyncio.Future()
+
+        assistant.get_status_context = collect
+        reply = asyncio.create_task(assistant.reply({"Location": {"StarSystem": "Sol"}}))
+        await started.wait()
+        assistant.interrupt_response()
+        await reply
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+    assert not assistant.is_replying
+    assistant.llmModel.generate.assert_not_called()
+    assistant.tts.say.assert_not_called()

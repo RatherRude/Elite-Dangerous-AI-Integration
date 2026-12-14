@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any, Callable
@@ -21,7 +22,7 @@ class SystemLookups:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self._fetching: set[str] = set()
+        self._fetching: dict[str, Future[None]] = {}
         self._dispatch: Callable | None = self._standalone
 
     @asynccontextmanager
@@ -50,34 +51,55 @@ class SystemLookups:
             finally:
                 with self._lock:
                     self._dispatch = None
-                    self._fetching.clear()
+                    self._finish(list(self._fetching))
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def wait_for(self, name: str, timeout: float) -> None:
+        """Wait only for this system. A turn never owns or cancels the shared fetch."""
+        with self._lock:
+            pending = self._fetching.get(name)
+        if pending is not None:
+            await asyncio.wait([asyncio.wrap_future(pending)], timeout=timeout)
+
+    def _finish(self, names):
+        # Called under the reservation lock, including for queued work at shutdown.
+        for name in names:
+            pending = self._fetching.pop(name, None)
+            if pending is not None:
+                pending.set_result(None)
+
     def schedule(self, cache: SystemDatabase, names: list[str], chunk_size: int | None = None):
+        def complete(name):
+            with self._lock:
+                if name in remaining:
+                    remaining.remove(name)
+                    self._finish([name])
+
         async def fetch(http, submit=None, on_bodies_ready=None):
             client = SystemClient(cache, http, submit, on_bodies_ready)
             try:
                 if chunk_size is None:
                     await client.single(fresh[0])
                 else:
-                    await client.bulk(fresh, chunk_size)
+                    await client.bulk(fresh, chunk_size, complete)
             except Exception as error:
                 log("error", "System lookup failed", error)
             finally:
                 with self._lock:
-                    self._fetching.difference_update(fresh)
+                    self._finish(remaining)
 
         with self._lock:
             fresh = [n for n in dict.fromkeys(names) if n and n not in self._fetching]
             if not fresh or self._dispatch is None:
                 return
-            self._fetching.update(fresh)
+            remaining = set(fresh)
+            self._fetching.update((name, Future()) for name in fresh)
             try:
                 self._dispatch(fetch)
             except BaseException:
-                self._fetching.difference_update(fresh)
+                self._finish(remaining)
                 raise
 
     @staticmethod
@@ -121,7 +143,7 @@ class SystemClient:
             group.create_task(self._stations(name))
             group.create_task(self._bodies(name))
 
-    async def bulk(self, names, chunk_size):
+    async def bulk(self, names, chunk_size, complete):
         for name in names:
             try:
                 await self._mark_attempt(name)
@@ -129,9 +151,15 @@ class SystemClient:
                 log("error", f"Error initializing record for {name}", error)
         async with asyncio.TaskGroup() as group:
             for index in range(0, len(names), chunk_size):
-                group.create_task(self._chunk(names[index:index + chunk_size]))
+                group.create_task(self._chunk(names[index:index + chunk_size], complete))
 
-    async def _chunk(self, names):
+    async def _route_system(self, name, complete):
+        async with asyncio.TaskGroup() as group:
+            group.create_task(self._stations(name))
+            group.create_task(self._bodies(name))
+        complete(name)
+
+    async def _chunk(self, names, complete):
         try:
             systems = await self._request("GET", "https://www.edsm.net/api-v1/systems", params={
                 "systemName[]": names, "showInformation": 1, "showPrimaryStar": 1,
@@ -140,8 +168,10 @@ class SystemClient:
             log("error", "Error fetching systems", error)
             for name in names:
                 await self._failure(name, str(error))
+                complete(name)
             return
 
+        missing = set(names)
         async with asyncio.TaskGroup() as group:
             for data in systems:
                 name = data.get("name")
@@ -152,8 +182,10 @@ class SystemClient:
                 except Exception as error:
                     log("error", f"Error saving bulk system data for {name}", error)
                     continue
-                group.create_task(self._stations(name))
-                group.create_task(self._bodies(name))
+                missing.discard(name)
+                group.create_task(self._route_system(name, complete))
+            for name in missing:
+                complete(name)
 
     async def _failure(self, name, message):
         await self._write(self.cache._record_lookup_failure, name, lambda info: info.update(error=message))

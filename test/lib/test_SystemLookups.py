@@ -58,7 +58,7 @@ def test_single_and_bulk_fetch_share_reservations_and_allow_retry(systems, monke
         started.set()
         release.wait(timeout=5)
 
-    async def bulk(self, names, size):
+    async def bulk(self, names, size, complete):
         calls.append((names, size))
         completed.set()
 
@@ -247,7 +247,7 @@ def test_cache_work_does_not_block_chat_loop_and_failed_lookups_can_retry(system
             db.fetch_system_data_nonblocking("Sol")
             try:
                 assert await asyncio.to_thread(started.wait, 1)
-                assert db.lookups._fetching == {"Sol"}
+                assert set(db.lookups._fetching) == {"Sol"}
             finally:
                 release.set()
             assert await asyncio.wait_for(finished.get(), 2) == "Sol"
@@ -302,3 +302,61 @@ def test_getters_return_cache_while_one_background_refresh_is_pending(systems, m
             assert len(requests) == 5
 
     asyncio.run(asyncio.wait_for(scenario(), 3))
+
+
+def test_wait_for_one_route_system_does_not_wait_for_other_stops(systems, monkeypatch):
+    db, owner = systems
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def bodies(self, name):
+            if name == "Lave":
+                started.set()
+                await release.wait()
+
+        monkeypatch.setattr(SystemClient, "_request", AsyncMock(return_value=[{"name": "Sol"}, {"name": "Lave"}]))
+        monkeypatch.setattr(SystemClient, "_stations", AsyncMock())
+        monkeypatch.setattr(SystemClient, "_bodies", bodies)
+        async with db.lookups.session(lambda fn: loop.run_in_executor(owner, fn)):
+            db.fetch_multiple_systems_nonblocking(["Sol", "Lave", "Missing"])
+            await started.wait()
+            for name in ("Sol", "Missing"):
+                await db.lookups.wait_for(name, timeout=10)
+            assert set(db.lookups._fetching) == {"Lave"}
+            release.set()
+            await db.lookups.wait_for("Lave", timeout=10)
+            assert not db.lookups._fetching
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))
+
+
+def test_timeout_and_cancel_leave_shared_lookup_available_to_another_turn(systems, monkeypatch):
+    db, owner = systems
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def single(self, name):
+            started.set()
+            await release.wait()
+            await self._write(db._merge_metadata, name, {"name": name, "id64": 42})
+
+        monkeypatch.setattr(SystemClient, "single", single)
+        async with db.lookups.session(lambda fn: loop.run_in_executor(owner, fn)):
+            db.fetch_system_data_nonblocking("Sol")
+            await started.wait()
+            await db.lookups.wait_for("Sol", timeout=0)
+            waiter = asyncio.create_task(db.lookups.wait_for("Sol", timeout=10))
+            await asyncio.sleep(0)
+            assert not waiter.done()
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            release.set()
+            await db.lookups.wait_for("Sol", timeout=10)
+            assert owner.submit(db.get_cached_system_info, "Sol").result()["id64"] == 42
+
+    asyncio.run(asyncio.wait_for(scenario(), 2))

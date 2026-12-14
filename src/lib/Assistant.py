@@ -1,7 +1,7 @@
 import asyncio
 import json
 import traceback
-from collections.abc import Coroutine, Generator, Iterator
+from collections.abc import Awaitable, Coroutine, Generator, Iterator
 from functools import partial
 from copy import deepcopy
 from dataclasses import replace
@@ -61,7 +61,7 @@ class Assistant:
         characters: CharacterManager | None = None,
         *,
         plugin_hooks: PluginHooks,
-        get_status_context: Callable[[ProjectedStates], StatusContext],
+        get_status_context: Callable[[ProjectedStates], Awaitable[StatusContext]],
         quest_db: QuestDatabase | None = None,
     ):
         self.characters = characters if characters is not None else CharacterManager(config)
@@ -900,11 +900,12 @@ class Assistant:
 
     def _reply_outputs(
         self, events: list[Event], pending: list[Event], states: ProjectedStates, tools: list[dict], generation: int,
+        status: StatusContext,
     ) -> Generator[LLMResponse | ToolCall | ModelUsageStats, None, None]:
         context = deepcopy(ReplyContext(
             commander_name=self.config["commander_name"], characters=self.characters.active_prompts,
             events=events, pending_events=pending, memories=self.event_manager.get_latest_memories(limit=5),
-            projected_states=states, status=self.get_status_context(states),
+            projected_states=states, status=status,
             plugin_status=list(self.plugin_hooks.status_entries(states)), tools=[tool["function"] for tool in tools],
             plugin_prompts={
                 index: list(self.plugin_hooks.event_prompts(event))
@@ -961,7 +962,8 @@ class Assistant:
                 ]
                 use_tools = any(event.kind in ("user", "tool") for event in pending)
                 tools = await call(self._reply_tools, projected_states) if use_tools else []
-                outputs = self._reply_outputs(events, pending, projected_states, tools, generation)
+                status = await self.get_status_context(projected_states)
+                outputs = self._reply_outputs(events, pending, projected_states, tools, generation, status)
                 last_line = None
                 end = object()
                 try:

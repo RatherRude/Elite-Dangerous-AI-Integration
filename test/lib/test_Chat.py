@@ -93,7 +93,7 @@ def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp
 
     def prompt_contains_stage(chat, stage):
         messages, _ = chat.prompt_generator.generate_prompt(
-            [event], states, [event], [], context=chat.assistant.get_status_context(states),
+            [event], states, [event], [], context=chat.get_status_context(states),
         )
         return any(f"Stage: {stage}" in message["content"] for message in messages)
 
@@ -307,7 +307,7 @@ def test_status_reads_cached_systems_once_and_leaves_location_intact(chat):
     chat.get_status_context = ChatModule.Chat.get_status_context.__get__(chat)
     chat.prompt_generator = ChatModule.PromptGenerator("Alex", "Fly.", [])
     chat.quest_catalog_manager.active_quests.return_value = []
-    cached = chat.system_database.get_system_info
+    cached = chat.system_database.get_cached_system_info
     records = {
         "Sol": {
             "name": "Sol", "stations": [{"name": "Galileo"}],
@@ -325,7 +325,7 @@ def test_status_reads_cached_systems_once_and_leaves_location_intact(chat):
     status = ChatModule.Chat.generate_status_message(chat, states)
 
     assert chat.system_database.method_calls == [
-        call.get_system_info("Sol"), call.get_system_info("Sirius"),
+        call.get_cached_system_info("Sol"), call.get_cached_system_info("Sirius"),
     ]
     assert "Government: Corporate" in status
     assert "Earth" in status and "Galileo" in status.split("# Stations in local system")[1]
@@ -610,3 +610,21 @@ def test_desktop_processes_commands_in_order_after_invalid_input(chat, monkeypat
     asyncio.run(ChatModule.read_stdin(chat))
     assert chat.submit_input.call_args_list == [call("one"), call("two")]
     assert chat._stopping.is_set()
+
+
+def test_reply_waits_only_for_current_location_then_snapshots_cached_route(chat):
+    chat.get_status_context = ChatModule.Chat.get_status_context.__get__(chat)
+    chat.quest_catalog_manager.active_quests.return_value = []
+    cache = {"Sol": {}, "Lave": {"name": "Lave"}}
+    chat.system_database.get_cached_system_info.side_effect = cache.get
+
+    async def wait(name, timeout):
+        cache[name] = {"stations": [{"name": "Galileo"}]}
+
+    chat.system_lookups.wait_for = AsyncMock(side_effect=wait)
+    states = {"Location": {"StarSystem": "Sol"}, "NavInfo": {"NavRoute": [{"StarSystem": "Lave"}]}}
+    context = asyncio.run(ChatModule.Chat.get_reply_status_context(chat, states))
+    chat.system_lookups.wait_for.assert_awaited_once_with("Sol", timeout=2.0)
+    chat.system_database.get_system_info.assert_called_once_with("Sol")
+    assert context.systems == cache
+    assert context.systems["Sol"]["stations"][0]["name"] == "Galileo"

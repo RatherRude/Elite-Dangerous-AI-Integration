@@ -364,7 +364,7 @@ class Chat:
             llmModel=self.llmModel,
             tts=self.tts,
             prompt_generator=self.prompt_generator,
-            get_status_context=self.get_status_context,
+            get_status_context=self.get_reply_status_context,
             plugin_hooks=plugin_hooks,
             embeddingModel=self.embeddingModel,
             disabled_game_events=disabled_events,
@@ -615,12 +615,21 @@ class Chat:
             log("error", traceback.format_exc())
             return {"error": str(e)}
 
+    async def get_reply_status_context(self, states: ProjectedStates) -> StatusContext:
+        location = get_state_dict(states, "Location").get("StarSystem")
+        if location and location != "Unknown":
+            # Join a prefetch or start a missing/stale lookup. Read the cache
+            # again after the wait to capture partial results even on timeout.
+            await asyncio.to_thread(self.system_database.get_system_info, location)
+            await self.system_lookups.wait_for(location, timeout=2.0)
+        return await asyncio.to_thread(self.get_status_context, states)
+
     def get_status_context(self, states: ProjectedStates) -> StatusContext:
         location = get_state_dict(states, "Location").get("StarSystem")
         route = get_state_dict(states, "NavInfo").get("NavRoute") or []
         names = [location, *(item.get("StarSystem") for item in route[:NAV_ROUTE_LIMIT])]
         systems = {
-            name: self.system_database.get_system_info(name)
+            name: self.system_database.get_cached_system_info(name)
             for name in dict.fromkeys(names) if name
         }
         quests = self.quest_catalog_manager.active_quests(self.quest_database.get_all())
