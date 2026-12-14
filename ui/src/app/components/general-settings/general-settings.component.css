@@ -427,6 +427,22 @@ mat-slide-toggle {
   gap: 0.2rem;
 }
 
+.minimal-event-stats .crew-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  color: var(--hud-orange);
+  background: transparent;
+  border: none;
+  padding: 4px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.minimal-event-stats .crew-warning mat-icon {
+  color: inherit;
+}
+
 .minimal-event-stats mat-icon {
   width: 16px;
   height: 16px;

@@ -896,6 +896,7 @@ class Config(TypedDict):
     commander_name: str
     characters: List[Character]
     active_character_index: int
+    multicrew_enabled: bool
     active_characters: NotRequired[list[int]]
     llm_provider: str
     agent_llm_provider: str
@@ -1728,6 +1729,7 @@ def load_config() -> Config:
         'commander_name': "",
         'characters': [],
         'active_character_index': 0,  # -1 means using the default legacy character
+        'multicrew_enabled': False,
         'active_characters': [],
         'api_key': "",
         'vision_var': False,
@@ -2117,11 +2119,11 @@ def update_config(config: Config, data: dict) -> Config:
 
     # Now merge and save as before
     new_config = cast(Config, {**config, **data})
-    if 'active_character_index' in data or 'active_characters' in data:
+    if 'active_character_index' in data or 'active_characters' in data or 'multicrew_enabled' in data:
         primary = new_config.get('active_character_index', 0)
         profiles = new_config.get('characters', [])
         roster = new_config.get('active_characters') or []
-        if not isinstance(roster, list):
+        if not new_config.get('multicrew_enabled') or not isinstance(roster, list):
             roster = []
         # A solo selection replaces the old primary. Promoting a crew member keeps the team.
         if primary != config.get('active_character_index') and primary not in roster and len(roster) <= 1:

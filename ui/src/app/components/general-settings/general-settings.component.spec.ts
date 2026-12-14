@@ -30,7 +30,7 @@ describe("GeneralSettingsComponent Overview character card", () => {
         config$ = new BehaviorSubject({
             commander_name: "Test", api_key: "", stt_provider: "none", tts_provider: "none",
             overlay_mode: "disabled", characters: [primary, support],
-            active_character_index: 0, active_characters: [0, 1],
+            multicrew_enabled: true, active_character_index: 0, active_characters: [0, 1],
         } as Config);
         selectCharacter = jasmine.createSpy("setActiveCharacter").and.resolveTo();
         saveConfig = jasmine.createSpy("changeConfig").and.resolveTo();

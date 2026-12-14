@@ -62,7 +62,7 @@ def test_attributed_lines_queue_in_order_and_use_each_speakers_voice():
     assistant.config.update({
         'tts_provider': provider,
         'plugin_settings': {'provider': {'model': 'shared'}},
-        'active_characters': [1],
+        'multicrew_enabled': True, 'active_characters': [1],
         'characters': [
             {'name': 'Pilot', 'tts_voice_settings': {provider: {'voice': 'pilot'}}},
             {'name': 'Navigator', 'tts_voice_settings': {provider: {'voice': 'navigator'}}},
@@ -94,7 +94,7 @@ def test_attributed_lines_queue_in_order_and_use_each_speakers_voice():
 @pytest.mark.parametrize('streamed', [False, True])
 def test_speaker_tags_route_separate_conversation_items(streamed):
     assistant = make_assistant([ConversationEvent(kind='user', content='Report')])
-    assistant.config.update(commander_name='Alex', active_characters=[0, 1], characters=[
+    assistant.config.update(commander_name='Alex', multicrew_enabled=True, active_characters=[0, 1], characters=[
         {'name': 'Pilot', 'avatar': 'pilot.svg'}, {'name': 'Nav', 'avatar': 'nav.svg'}, {'name': 'Standby'},
     ])
     chunks = ['[Speaker: Pilot] Ready. [Spe', 'aker: Standby] No. [Speaker: nAv]', 'Course set.']
@@ -119,7 +119,7 @@ def test_crew_reactions_and_prompt_agree_on_per_character_filters():
 
     event = StatusEvent(status={'event': 'InDanger'})
     assistant = make_assistant([event])
-    assistant.config.update(active_characters=[0, 1], characters=[
+    assistant.config.update(multicrew_enabled=True, active_characters=[0, 1], characters=[
         {'name': 'Pilot', 'character': 'Fly for {commander_name}.', 'event_reactions': {'InDanger': 'hidden'}},
         {'name': 'Nav', 'character': 'Guide {commander_name}.', 'event_reactions': {'InDanger': 'on'},
          'react_to_danger_onfoot_var': False},
@@ -451,7 +451,7 @@ def test_context_provider_builds_its_own_reply_and_interleaves_usage_and_actions
     request = ConversationEvent(kind="user", content="Report", responded_at=None, processed_at=2)
     assistant = make_assistant([earlier, request])
     assistant.config.update(
-        commander_name="Alex", active_characters=[1], active_character_index=0, use_action_cache_var=True,
+        commander_name="Alex", multicrew_enabled=True, active_characters=[1], active_character_index=0, use_action_cache_var=True,
         characters=[{"name": "Pilot", "character": "Fly."}, {"name": "Nav", "character": "Plot."}],
     )
     assistant.llmModel = CrewModel("crew")

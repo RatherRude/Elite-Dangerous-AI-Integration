@@ -32,7 +32,7 @@ describe("CharacterSettingsComponent crew overview", () => {
 
     beforeEach(async () => {
         config$ = new BehaviorSubject({
-            characters: [primary, support, custom], active_character_index: 0, active_characters: [0, 1, 2],
+            characters: [primary, support, custom], multicrew_enabled: true, active_character_index: 0, active_characters: [0, 1, 2],
         } as ConfigWithCharacters);
         characterService = {
             setActiveCharacter: jasmine.createSpy("setActiveCharacter").and.resolveTo(),

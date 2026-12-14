@@ -29,6 +29,7 @@ import {
     Character,
     CharacterService,
     ConfigWithCharacters,
+    activeCharacterIndices,
     EventReactionState,
 } from "../../services/character.service";
 import {
@@ -118,13 +119,7 @@ export class EventReactionsSettingsComponent implements OnDestroy {
                 this.activeCharacterIndex =
                     config?.active_character_index ?? null;
                 this.characterList = (config as ConfigWithCharacters | null)?.characters ?? [];
-                this.activeCrewIndices = [...new Set([
-                    this.activeCharacterIndex,
-                    ...(config?.active_characters ?? []),
-                ])].filter((index): index is number =>
-                    index !== null && Number.isInteger(index) && index >= 0 && index < this.characterList.length
-                    && !this.characterList[index].plugin_guid,
-                );
+                this.activeCrewIndices = activeCharacterIndices(config as ConfigWithCharacters | null);
                 if (this.selectedCharacterIndex === null || !this.activeCrewIndices.includes(this.selectedCharacterIndex)) {
                     this.selectedCharacterIndex = this.activeCrewIndices[0] ?? null;
                     this.cancelImportSelection();

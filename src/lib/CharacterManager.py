@@ -111,6 +111,8 @@ class CharacterManager:
         else:
             leader = regular[primary]
 
+        if not self.config.get('multicrew_enabled'):
+            return (leader,)
         active = self.config.get('active_characters')
         crew = [leader]
         names = {crew[0].name.casefold()} if crew[0].name else set()

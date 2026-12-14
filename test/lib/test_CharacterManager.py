@@ -32,6 +32,7 @@ def characters():
     return CharacterManager({
         'tts_provider': provider,
         'active_character_index': 2,
+        'multicrew_enabled': True,
         'active_characters': [4, 0, 2, 0, 3, 5, True, 99],
         'characters': [
             {'name': 'Navigator', 'character': 'Navigate.', 'tts_environment_helmet_effects_var': False},
@@ -50,6 +51,12 @@ def test_active_prompts_are_primary_first_and_exclude_standby_external_and_dupli
     assert characters.resolve_model(' PILOT ').prompt == 'Pilot the ship.'
     assert characters.resolve_model('Navigator').prompt == 'Navigate.'
     del characters.config['active_characters']
+    assert characters.active_prompts == (('Pilot', 'Pilot the ship.'),)
+    assert characters.resolve_model('Navigator') is None
+
+
+def test_saved_roster_requires_opt_in(characters):
+    del characters.config['multicrew_enabled']
     assert characters.active_prompts == (('Pilot', 'Pilot the ship.'),)
     assert characters.resolve_model('Navigator') is None
 

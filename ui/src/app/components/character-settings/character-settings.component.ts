@@ -1,5 +1,5 @@
 import { CrewRosterComponent } from "../crew-roster/crew-roster.component";
-import { AfterViewInit, Component, ElementRef, OnDestroy, QueryList, ViewChild, ViewChildren } from "@angular/core";
+import { AfterViewInit, Component, ElementRef, EventEmitter, OnDestroy, Output, QueryList, ViewChild, ViewChildren } from "@angular/core";
 import { CommonModule } from "@angular/common";
 import { DomSanitizer, SafeHtml } from "@angular/platform-browser";
 import {
@@ -28,6 +28,8 @@ import { MatButtonModule } from "@angular/material/button";
 import {
     CharacterService,
     ConfigWithCharacters,
+    activeCharacterIndices,
+    countReactionOverlaps,
     Character,
     CharacterTTSFilterConfig,
     CharacterTTSDistortionConfig,
@@ -143,6 +145,8 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     pluginTTSProviders: ModelProviderDefinition[] = [];
     selectedCharacterIndex: number | null = null;
     modifyingCrewRoster = false;
+    @Output() reviewOverlaps = new EventEmitter<void>();
+    overlapCount = 0;
     hoveredCharacterIndex: number | null = null;
 
     get editCharacterIndex(): number | null {
@@ -150,15 +154,12 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     }
 
     get hasMultipleActiveCrew(): boolean {
-        const config = this.config;
-        if (!config) return false;
-        const indices = new Set([config.active_character_index, ...(config.active_characters ?? [])]);
-        return [...indices].filter(i => config.characters[i] && !config.characters[i].plugin_guid).length > 1;
+        return activeCharacterIndices(this.config).length > 1;
     }
 
     get overviewCharacter(): Character | null {
         const index = this.hoveredCharacterIndex;
-        return index !== null && this.config?.active_characters?.includes(index)
+        return index !== null && this.config && activeCharacterIndices(this.config).includes(index)
             ? this.config.characters[index] : this.activeCharacter;
     }
 
@@ -260,6 +261,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         this.configSubscription = this.configService.config$.subscribe(
             (config) => {
                 this.config = config as ConfigWithCharacters;
+                this.overlapCount = countReactionOverlaps(this.config);
                 this.selectedCharacterIndex = config?.active_character_index ?? null;
                 if (this.editCharacterIndex !== null) this.activeCharacter = this.config.characters[this.editCharacterIndex];
             },

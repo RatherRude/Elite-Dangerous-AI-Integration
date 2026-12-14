@@ -27,7 +27,7 @@ import { MatButtonModule } from "@angular/material/button";
 import { MatSliderModule } from "@angular/material/slider";
 import { MatDialog } from "@angular/material/dialog";
 import { ScreenInfo } from "../../models/screen-info";
-import { Character, CharacterService, ConfigWithCharacters } from "../../services/character.service";
+import { activeCharacterIndices, Character, CharacterService, ConfigWithCharacters, countReactionOverlaps } from "../../services/character.service";
 import { filterProvidersForSlot, llmProviderSummary, modelProviderLabel, ModelProviderDefinition, providerVoiceDisplayValue, ProviderSlot } from "../../services/plugin-settings";
 import { ApiKeyDetectionService } from "../../services/api-key-detection.service";
 import { ConfirmationDialogComponent } from "../confirmation-dialog/confirmation-dialog.component";
@@ -44,6 +44,7 @@ export type GeneralSettingsTarget =
     | "vision-provider"
     | "embedding-provider"
     | "character"
+    | "reactions"
     | "audio-input"
     | "audio-output"
     | "overlay"
@@ -78,6 +79,7 @@ type PreflightChecklistItem = "commander" | "input" | "output" | "overlay" | "ac
 })
 export class GeneralSettingsComponent implements OnDestroy {
     @Output() openSettingsTarget = new EventEmitter<GeneralSettingsTarget>();
+    overlapCount = 0;
     @ViewChild("generalAvatarSvg") private generalAvatarSvg?: ElementRef<HTMLDivElement>;
     config: Config | null = null;
     system: SystemInfo | null = null;
@@ -133,6 +135,7 @@ export class GeneralSettingsComponent implements OnDestroy {
         this.configSubscription = this.configService.config$.subscribe(
             (config) => {
                 this.config = config;
+                this.overlapCount = countReactionOverlaps(this.crewOverviewConfig);
                 this.previewCharacterIndex = null;
                 this.assigningPTTIndex = null;
             },
@@ -355,8 +358,7 @@ export class GeneralSettingsComponent implements OnDestroy {
     }
 
     get hasMultipleActiveCrew(): boolean {
-        const indices = new Set([this.config?.active_character_index, ...(this.config?.active_characters ?? [])]);
-        const regularCrew = [...indices].filter(index => index !== undefined && !!this.config?.characters[index]).length;
+        const regularCrew = activeCharacterIndices(this.crewOverviewConfig).length;
         return regularCrew + this.activePluginCharacterCount > 1;
     }
 
@@ -368,7 +370,7 @@ export class GeneralSettingsComponent implements OnDestroy {
         if (
             this.hasMultipleActiveCrew
             && this.previewCharacterIndex !== null
-            && this.config?.active_characters?.includes(this.previewCharacterIndex)
+            && activeCharacterIndices(this.crewOverviewConfig).includes(this.previewCharacterIndex)
         ) {
             return this.characterList[this.previewCharacterIndex] ?? this.activeCharacter;
         }

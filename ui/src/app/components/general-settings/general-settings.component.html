@@ -634,6 +634,13 @@
                                             <mat-icon>close</mat-icon>
                                             {{ eventReactionCounts.hidden }}
                                         </span>
+                                        @if (overlapCount) {
+                                            <button type="button" class="crew-warning" (click)="openTarget('reactions')"
+                                                    matTooltip="Review events with multiple crew members reacting"
+                                                    [attr.aria-label]="'Review overlapping crew reactions: ' + overlapCount">
+                                                <mat-icon>warning</mat-icon>{{ overlapCount }}
+                                            </button>
+                                        }
                                     </span>
                                 </div>
                             }

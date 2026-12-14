@@ -8,6 +8,18 @@
                 [class.focus-highlight]="highlightCharacterOverview"
                 tabindex="-1">
                 @if (!editMode && (modifyingCrewRoster || hasMultipleActiveCrew)) {
+                    @if (!modifyingCrewRoster) {
+                        <div class="active-crew-heading">
+                            <h2>Active Crew</h2>
+                            @if (overlapCount) {
+                                <button type="button" class="crew-warning" (click)="reviewOverlaps.emit()"
+                                        matTooltip="Review events with multiple crew members reacting">
+                                    <mat-icon>warning</mat-icon>
+                                    {{ overlapCount }} {{ overlapCount === 1 ? 'event' : 'events' }} with multiple responders
+                                </button>
+                            }
+                        </div>
+                    }
                     <app-crew-roster [config]="config" [showManager]="modifyingCrewRoster"
                         (rosterManagerChanged)="modifyingCrewRoster = $event"
                         (primarySelected)="onCharacterSelect($event)" (characterPreviewed)="hoveredCharacterIndex = $event"
