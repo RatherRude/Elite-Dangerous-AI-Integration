@@ -36,6 +36,8 @@ class ReplyContext:
     status: StatusContext
     plugin_status: list[tuple[str, Any]]
     tools: list[ReplyTool]
+    # Captured plugin text keyed by position in events, including repeated events.
+    plugin_prompts: dict[int, list[str]] = field(default_factory=dict)
 
 
 @dataclass(kw_only=True)

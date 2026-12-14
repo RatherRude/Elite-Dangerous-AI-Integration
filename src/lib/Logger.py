@@ -338,6 +338,7 @@ class ModelUsageStats:
     time_to_first_token_ms: float | None = None
     output_chars: int | None = None
     retry_attempts: int = 0
+    prompt_usage: PromptUsageStats | None = None
 
 
 def _to_usage_payload_dict(value: Any) -> dict[str, Any] | None:

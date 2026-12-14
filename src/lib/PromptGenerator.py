@@ -1,3 +1,4 @@
+from copy import copy
 from datetime import timedelta, datetime, timezone
 from functools import lru_cache
 from typing import Any, cast, Dict, Union, List, Optional
@@ -14,7 +15,7 @@ from .Projections import get_state_dict, ProjectedStates
 from .projections.loadout import VOICE_DAMAGE_THRESHOLD
 from .CharacterManager import CharacterManager
 from .PluginHooks import PluginHooks
-from .Reply import StatusContext
+from .Reply import ReplyContext, StatusContext
 
 from .EventModels import (
     ApproachBodyEvent, ApproachSettlementEvent, BookTaxiEvent, BountyEvent, BuyExplorationDataEvent, CommanderEvent, CommitCrimeEvent,
@@ -2988,7 +2989,7 @@ class PromptGenerator:
 
     def generate_status_message(
         self, projected_states: ProjectedStates, search_agent_context: bool = False, *,
-        context: StatusContext | None = None,
+        context: StatusContext | None = None, plugin_status: list[tuple[str, Any]] | None = None,
     ) -> str:
         context = context or StatusContext()
         status_entries: list[tuple[str, Any]] = []
@@ -3605,7 +3606,7 @@ class PromptGenerator:
             if available_engineers:
                 status_entries.append(("Available Engineers and their home system", available_engineers))
         
-        status_entries.extend(self.plugin_hooks.status_entries(projected_states))
+        status_entries.extend(self.plugin_hooks.status_entries(projected_states) if plugin_status is None else plugin_status)
 
         def float_representer(dumper, value):
             text = '{:.3f}'.format(value)
@@ -3625,11 +3626,24 @@ class PromptGenerator:
         # Format and return the final status message
         return "\n\n".join(['# '+entry[0]+'\n' + yaml.dump(entry[1], Dumper=CustomDumper, sort_keys=False) for entry in status_entries])
 
-    # TODO use events as passed from db, not in mem copy, pending (new not yet reated to), short_term (reacted to but not yet part of summary memory), memories (historc summaries of events)
+    def render_reply(self, reply: ReplyContext) -> tuple[list[dict[str, str]], PromptUsageStats]:
+        """Render the captured turn without changing the live character or rerunning hooks."""
+        formatter = copy(self)
+        formatter.commander_name = reply.commander_name
+        formatter.character_prompt = reply.characters[0][1]
+        result = formatter.generate_prompt(
+            events=reply.events, projected_states=reply.projected_states, pending_events=reply.pending_events,
+            memories=reply.memories, context=reply.status, plugin_status=reply.plugin_status,
+            plugin_prompts=reply.plugin_prompts,
+        )
+        self.previous_prompt_json = formatter.previous_prompt_json
+        return result
+
     @observe()
     def generate_prompt(
         self, events: list[Event], projected_states: ProjectedStates,
         pending_events: list[Event], memories: list[MemoryEvent], *, context: StatusContext | None = None,
+        plugin_status: list[tuple[str, Any]] | None = None, plugin_prompts: dict[int, list[str]] | None = None,
     ) -> tuple[list[dict[str, str]], PromptUsageStats]:
         # Fine the most recent event
         last_event = events[-1]
@@ -3643,7 +3657,8 @@ class PromptGenerator:
         # Initialize usage stats
         usage_stats = PromptUsageStats()
 
-        for event in events[::-1]:
+        for index in reversed(range(len(events))):
+            event = events[index]
             if len(conversational_pieces) >= 50:
                 break
             if isinstance(event, PluginEvent) and event.has_conversation_line:
@@ -3707,7 +3722,8 @@ class PromptGenerator:
                 conversational_pieces += tool_messages
 
             if isinstance(event, PluginEvent):
-                for text in self.plugin_hooks.event_prompts(event):
+                prompts = self.plugin_hooks.event_prompts(event) if plugin_prompts is None else plugin_prompts.get(index, [])
+                for text in prompts:
                     piece = {"role": "user", "content": f"[External Event, {time_offset}] {text}"}
                     conversational_pieces.append(piece)
 
@@ -3715,7 +3731,9 @@ class PromptGenerator:
             if piece:
                 usage_stats.conversation_chars += len(json.dumps(piece))
 
-        status_message = self.generate_status_message(projected_states, context=context)
+        status_message = self.generate_status_message(
+            projected_states, context=context, plugin_status=plugin_status,
+        )
         usage_stats.status_chars = len(status_message)
         conversational_pieces.append(
             {
