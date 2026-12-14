@@ -2519,15 +2519,6 @@ class PromptGenerator:
 
         return None
 
-    def _importance(self, event: Event, states: ProjectedStates, pending: bool) -> str:
-        if not pending:
-            return ''
-        if isinstance(self.character_prompt, CharacterManager):
-            names = self.character_prompt.responders(event, states)
-            return f"IMPORTANT for {', '.join(names)}: " if names else ''
-        data = event.status if isinstance(event, StatusEvent) else event.content
-        return 'IMPORTANT ' if data.get('event') in self.important_game_events else ''
-
     def event_message(self, event: Union[GameEvent, ProjectedEvent, ExternalEvent, QuestEvent], timeoffset: str, importance: str, projected_states: ProjectedStates | None = None):
         message = self.get_event_template(event, projected_states)
         if message:
@@ -3639,11 +3630,10 @@ class PromptGenerator:
         """Render the captured turn without changing the live character or rerunning hooks."""
         formatter = copy(self)
         formatter.commander_name = reply.commander_name
-        formatter.character_prompt = reply.characters[0][1]
         result = formatter.generate_prompt(
             events=reply.events, projected_states=reply.projected_states, pending_events=reply.pending_events,
             memories=reply.memories, context=reply.status, plugin_status=reply.plugin_status,
-            plugin_prompts=reply.plugin_prompts,
+            plugin_prompts=reply.plugin_prompts, profiles=reply.characters, event_responders=reply.event_responders,
         )
         self.previous_prompt_json = formatter.previous_prompt_json
         return result
@@ -3653,7 +3643,23 @@ class PromptGenerator:
         self, events: list[Event], projected_states: ProjectedStates,
         pending_events: list[Event], memories: list[MemoryEvent], *, context: StatusContext | None = None,
         plugin_status: list[tuple[str, Any]] | None = None, plugin_prompts: dict[int, list[str]] | None = None,
+        profiles: tuple[tuple[str | None, str], ...] | None = None, event_responders: dict[int, list[str]] | None = None,
     ) -> tuple[list[dict[str, str]], PromptUsageStats]:
+        if profiles is None:
+            profiles = (self.character_prompt.active_prompts if isinstance(self.character_prompt, CharacterManager)
+                        else ((None, self.character_prompt),))
+
+        def importance(index: int, event: Event, event_type: str | None) -> str:
+            if event_responders is not None:
+                names = event_responders.get(index)
+            elif event not in pending_events:
+                return ''
+            elif isinstance(self.character_prompt, CharacterManager):
+                names = self.character_prompt.responders(event, projected_states)
+            else:
+                return 'IMPORTANT ' if event_type in self.important_game_events else ''
+            return f"IMPORTANT for {', '.join(names)}: " if names else ''
+
         # Fine the most recent event
         last_event = events[-1]
         reference_time = datetime.fromisoformat(last_event.content.get('timestamp') if isinstance(last_event, GameEvent) else last_event.timestamp)
@@ -3673,7 +3679,6 @@ class PromptGenerator:
             if isinstance(event, PluginEvent) and event.has_conversation_line:
                 continue
 
-            is_pending = event in pending_events
             event_time = datetime.fromisoformat(
                 event.content.get('timestamp') if isinstance(event, GameEvent) else event.timestamp)
             if not event_time.tzinfo:
@@ -3694,8 +3699,7 @@ class PromptGenerator:
                     continue
 
                 if len(conversational_pieces) < 20:
-                    is_important = self._importance(event, projected_states, is_pending)
-                    message = self.event_message(event, time_offset, is_important, projected_states)
+                    message = self.event_message(event, time_offset, importance(index, event, event_type), projected_states)
                     if message:
                         piece = message
                         conversational_pieces.append(piece)
@@ -3710,16 +3714,14 @@ class PromptGenerator:
                     len(conversational_pieces) < 20
                     and event_type != "Status"
                 ):
-                    is_important = self._importance(event, projected_states, is_pending)
-                    message = self.status_messages(event, time_offset, is_important)
+                    message = self.status_messages(event, time_offset, importance(index, event, event_type))
                     if message:
                         piece = message
                         conversational_pieces.append(piece)
 
             if isinstance(event, ConversationEvent) and event.kind in ['user', 'assistant']:
                 piece = self.conversation_message(event)
-                if (piece['role'] == 'assistant' and event.character_name and isinstance(self.character_prompt, CharacterManager)
-                        and len(self.character_prompt.active_crew) > 1):
+                if piece['role'] == 'assistant' and event.character_name and len(profiles) > 1:
                     piece['content'] = f'[Speaker: {event.character_name}] {event.content}'
                 conversational_pieces.append(piece)
 
@@ -3781,8 +3783,6 @@ class PromptGenerator:
                 })
 
         try:
-            profiles = (self.character_prompt.active_prompts if isinstance(self.character_prompt, CharacterManager)
-                        else ((None, self.character_prompt),))
             if len(profiles) == 1:
                 instructions = 'Your character prompt is: ' + profiles[0][1].replace('{commander_name}', self.commander_name)
             else:

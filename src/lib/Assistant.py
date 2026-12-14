@@ -26,7 +26,7 @@ from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, 
 from .EventManager import EventManager
 from .ActionManager import ActionManager
 from .PluginHooks import PluginHooks
-from .Reply import ReplyContext, SpeakerParser, StatusContext, ToolCall
+from .Reply import ReplyContext, StatusContext, ToolCall
 from .OpenAICompatibleLLMAdapter import reply_provider
 from .PromptGenerator import PromptGenerator
 from .TTS import TTS, TTSLine
@@ -910,6 +910,10 @@ class Assistant:
             events=events, pending_events=pending, memories=self.event_manager.get_latest_memories(limit=5),
             projected_states=states, status=self.get_status_context(states),
             plugin_status=list(self.plugin_hooks.status_entries(states)), tools=[tool["function"] for tool in tools],
+            event_responders={
+                index: names for index, event in enumerate(events)
+                if event.responded_at is None and (names := self.characters.responders(event, states))
+            },
             plugin_prompts={
                 index: list(self.plugin_hooks.event_prompts(event))
                 for index, event in enumerate(events)
@@ -945,18 +949,16 @@ class Assistant:
             
             tool_list = self._reply_tools(projected_states) if use_tools else []
             last_line = None
-            speakers = SpeakerParser()
             with closing(self._reply_outputs(events, new_events, projected_states, tool_list, generation)) as outputs:
                 for output in outputs:
                     with self._turn_lock:
                         if not self._is_current(generation):
                             return
                         if isinstance(output, LLMResponse):
-                            for utterance in speakers.feed(output):
-                                line = self.queue_model_line(utterance, projected_states, reasons=reasons,
-                                                             processed_at=max_conversation_processed)
-                                if line is not None:
-                                    last_line = line
+                            line = self.queue_model_line(output, projected_states, reasons=reasons,
+                                                         processed_at=max_conversation_processed)
+                            if line is not None:
+                                last_line = line
                             continue
 
                     if isinstance(output, ModelUsageStats):

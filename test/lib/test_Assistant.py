@@ -91,18 +91,13 @@ def test_attributed_lines_queue_in_order_and_use_each_speakers_voice():
     ]
 
 
-@pytest.mark.parametrize('streamed', [False, True])
-def test_speaker_tags_route_separate_conversation_items(streamed):
+def test_openai_compatible_speaker_tags_route_separate_conversation_items():
     assistant = make_assistant([ConversationEvent(kind='user', content='Report')])
     assistant.config.update(commander_name='Alex', multicrew_enabled=True, active_characters=[0, 1], characters=[
         {'name': 'Pilot', 'avatar': 'pilot.svg'}, {'name': 'Nav', 'avatar': 'nav.svg'}, {'name': 'Standby'},
     ])
-    chunks = ['[Speaker: Pilot] Ready. [Spe', 'aker: Standby] No. [Speaker: nAv]', 'Course set.']
-    if streamed:
-        assistant.llmModel = CrewModel('crew')
-        assistant.llmModel.generate_reply = lambda context: (LLMResponse(text=text) for text in chunks)
-    else:
-        assistant.llmModel.generate.return_value = (''.join(chunks), None, ModelUsageStats())
+    text = '[Speaker: Pilot] Ready.\n[Speaker: Standby] No.\n[Speaker: nAv] Course set.'
+    assistant.llmModel.generate.return_value = (text, None, ModelUsageStats())
     assistant.reply_thread({})
     calls = assistant.tts.say.call_args_list
     assert [call.args[0] for call in calls] == ['Ready.', 'Course set.']
@@ -113,12 +108,28 @@ def test_speaker_tags_route_separate_conversation_items(streamed):
         ('Ready.', 'Pilot', 'pilot.svg'), ('Course set.', 'Nav', 'nav.svg')]
 
 
+def test_native_provider_owns_dialogue_parsing():
+    assistant = make_assistant([ConversationEvent(kind='user', content='Report')])
+    assistant.config.update(multicrew_enabled=True, active_characters=[0, 1],
+                            characters=[{'name': 'Pilot'}, {'name': 'Nav'}])
+    assistant.llmModel = CrewModel('crew')
+    lines = [LLMResponse(text='The label reads [Speaker: Pilot].', character_name='Nav'),
+             LLMResponse(text='Ready.')]
+    assistant.llmModel.generate_reply = lambda context: iter(lines)
+    assistant.reply_thread({})
+    for call in assistant.tts.say.call_args_list:
+        call.kwargs['on_start']()
+    assert [(call.args[1], call.kwargs['character_name'])
+            for call in assistant.event_manager.add_conversation_event.call_args_list] == [
+        (lines[0].text, 'Nav'), (lines[1].text, 'Pilot')]
+
+
 def test_crew_reactions_and_prompt_agree_on_per_character_filters():
-    from src.lib.PromptGenerator import PromptGenerator
     from src.lib.projections.current_status import CurrentStatusState
 
-    event = StatusEvent(status={'event': 'InDanger'})
-    assistant = make_assistant([event])
+    event = StatusEvent(status={'event': 'InDanger'}, responded_at=None)
+    prior = ConversationEvent(kind='assistant', character_name='Nav', content='Ready.', responded_at=1)
+    assistant = make_assistant([prior, event])
     assistant.config.update(multicrew_enabled=True, active_characters=[0, 1], characters=[
         {'name': 'Pilot', 'character': 'Fly for {commander_name}.', 'event_reactions': {'InDanger': 'hidden'}},
         {'name': 'Nav', 'character': 'Guide {commander_name}.', 'event_reactions': {'InDanger': 'on'},
@@ -129,9 +140,9 @@ def test_crew_reactions_and_prompt_agree_on_per_character_filters():
     assert not assistant.should_reply({'CurrentStatus': {'flags2': {'OnFoot': True}}})
     states = {'CurrentStatus': CurrentStatusState()}
     assert assistant.should_reply(states)
-    generator = PromptGenerator('Alex', assistant.characters, ['InDanger'])
-    prior = ConversationEvent(kind='assistant', character_name='Nav', content='Ready.')
-    prompt, _ = generator.generate_prompt([prior, event], states, [event], [])
+    assistant.prompt_generator = PromptGenerator('Wrong', 'Stale profile', [])
+    assistant.reply_thread(states)
+    prompt = assistant.llmModel.generate.call_args.kwargs['messages']
     assert 'Fly for Alex.' in prompt[0]['content'] and 'Guide Alex.' in prompt[0]['content']
     assert '[Speaker: Pilot]' in prompt[0]['content']
     assert prompt[-2]['content'] == '[Speaker: Nav] Ready.'

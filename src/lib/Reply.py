@@ -1,6 +1,5 @@
 """Opt-in synchronous provider interface for conversation turns."""
 
-import re
 from abc import abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -10,35 +9,6 @@ from .Event import Event, MemoryEvent
 from .Logger import ModelUsageStats
 from .Models import LLMModel, LLMResponse
 from .projections.common import ProjectedStates
-
-
-_SPEAKER = re.compile(r'\[Speaker\s*:\s*([^\]\r\n]+)\]', re.IGNORECASE)
-
-
-class SpeakerParser:
-    """One per turn. Providers yield complete lines, but labels can cross yields."""
-
-    def __init__(self):
-        self.pending = ''
-        self.speaker: str | None = None
-
-    def feed(self, response: LLMResponse) -> Iterator[LLMResponse]:
-        if response.character_name:
-            self.speaker = None
-            self.pending = ''
-        text = self.pending + response.text
-        self.pending = ''
-        start = text.rfind('[')
-        if start >= 0 and ']' not in text[start:] and '\n' not in text[start:]:
-            suffix = text[start:].casefold()
-            if '[speaker'.startswith(suffix) or re.match(r'^\[speaker\s*(?::|$)', suffix):
-                self.pending, text = text[start:], text[:start]
-        parts = _SPEAKER.split(text)
-        for i in range(0, len(parts), 2):
-            if i:
-                self.speaker = parts[i - 1].strip()
-            if line := parts[i].strip():
-                yield LLMResponse(text=line, character_name=self.speaker or response.character_name)
 
 
 @dataclass
@@ -68,6 +38,8 @@ class ReplyContext:
     tools: list[ReplyTool]
     # Captured plugin text keyed by position in events, including repeated events.
     plugin_prompts: dict[int, list[str]] = field(default_factory=dict)
+    # Crew names eligible to react to each pending event, keyed by position in events.
+    event_responders: dict[int, list[str]] = field(default_factory=dict)
 
 
 @dataclass(kw_only=True)
@@ -84,6 +56,8 @@ class ContextLLMModel(LLMModel):
     def generate_reply(self, context: ReplyContext) -> Iterator[LLMResponse | ToolCall | ModelUsageStats]:
         """Build your own prompt. Yield complete lines, calls and per-request usage in any order.
 
-        Tool results arrive in subsequent history. Exhaustion ends the turn.
+        Parse your model's dialogue into one LLMResponse per utterance, setting
+        character_name for the speaker. Tool results arrive in subsequent history.
+        Exhaustion ends the turn.
         """
         ...
