@@ -11,14 +11,42 @@ import {
     ReplaySubject,
     take,
 } from "rxjs";
-import { MatDialog } from "@angular/material/dialog";
-import { UpdateDialogComponent } from "../components/update-dialog/update-dialog.component";
 import { environment } from "../../environments/environment";
+import type { BuildInfo } from "../../environments/build-info";
 import { ScreenInfo } from "../models/screen-info";
+
+export interface AvailableUpdate {
+    releaseTag: string;
+    releaseName: string;
+    releaseUrl: string;
+}
+
+interface GitHubRelease {
+    tag_name: string;
+    name: string | null;
+    html_url: string;
+    published_at: string;
+}
+
+// Accept the historical comma in the v4.2,0 tag as a patch separator.
+const releaseVersionPattern = /^v?(\d+)\.(\d+)[.,](\d+)$/;
+
+function isNewerRelease(latestTag: string, installedTag: string): boolean {
+    const latest = releaseVersionPattern.exec(latestTag);
+    const installed = releaseVersionPattern.exec(installedTag);
+    if (!latest || !installed) return false;
+
+    for (let part = 1; part <= 3; part++) {
+        const difference = Number(latest[part]) - Number(installed[part]);
+        if (difference !== 0) return difference > 0;
+    }
+    return false;
+}
 
 declare global {
     interface Window {
         electronAPI?: {
+            canInstallUpdate?: boolean;
             invoke: (call: string, opts?: any) => Promise<any>;
             onStdout: (callback: (value: any) => void) => Promise<void> | void;
             onStderr: (callback: (value: any) => void) => Promise<void> | void;
@@ -384,6 +412,9 @@ export class TauriService {
         Math.random().toString(36).substring(2, 15)
     }`;
     public readonly commitHash = environment.COMMIT_HASH;
+    public readonly buildInfo: BuildInfo = environment.BUILD_INFO;
+    public readonly canInstallUpdate = window.electronAPI?.canInstallUpdate === true;
+    public isInstallingUpdate = false;
     public readonly windowCloseCallbacks = [] as ((event: Event) => void)[];
     private runModeSubject = new BehaviorSubject<
         "starting" | "configuring" | "running" | "error"
@@ -392,6 +423,10 @@ export class TauriService {
     );
     public runMode$ = this.runModeSubject.asObservable();
     private backendCommandReadySubject = new BehaviorSubject<boolean>(false);
+    private readonly availableUpdateSubject = new BehaviorSubject<AvailableUpdate | null>(null);
+    public readonly availableUpdate$ = this.availableUpdateSubject.asObservable();
+    private readonly stableReleaseSinceBetaSubject = new BehaviorSubject<AvailableUpdate | null>(null);
+    public readonly stableReleaseSinceBeta$ = this.stableReleaseSinceBetaSubject.asObservable();
 
     // ReplaySubject to expose the lines as an Observable
     private messagesSubject = new ReplaySubject<BaseMessage>(100);
@@ -411,7 +446,6 @@ export class TauriService {
 
     constructor(
         private ngZone: NgZone,
-        private dialog: MatDialog,
         private snackBar: MatSnackBar,
     ) {
         this.transport = window.electronAPI
@@ -780,100 +814,61 @@ export class TauriService {
         });
     }
 
-    // Update check functionality
     public async checkForUpdates(): Promise<void> {
+        const build = this.buildInfo;
+        if (build.channel === "development") return;
+
         try {
-            // Get the current commit hash from the Tauri app
-            console.log("Commit hash:", this.commitHash);
-
-            // Skip update check for development builds
-            if (this.commitHash === "development") {
-                console.log("Development build, skipping update check");
-                return;
-            }
-
-            if (this.commitHash === "__COMMIT_HASH_PLACEHOLDER__") {
-                throw new Error(
-                    "__COMMIT_HASH_PLACEHOLDER__ placeholder not correctly resolved. Please check your build configuration.",
-                );
-            }
-
-            // Check for updates from GitHub API
-            console.log("Checking for updates...");
             const response = await fetch(
-                "https://api.github.com/repos/RatherRude/Elite-Dangerous-AI-Integration/releases",
+                "https://api.github.com/repos/RatherRude/Elite-Dangerous-AI-Integration/releases/latest",
             );
+            if (!response.ok) return;
 
-            if (response.ok) {
-                const releaseData = await response.json();
-                const tagName = releaseData[0].tag_name;
-                const releaseUrl = releaseData[0].html_url;
-                const releaseName = releaseData[0].name;
-                console.log(
-                    "Latest release:",
-                    releaseName,
-                    "with tag:",
-                    tagName,
-                );
+            const release: GitHubRelease = await response.json();
+            if (!releaseVersionPattern.test(release.tag_name) || !release.html_url) return;
 
-                // Get the commit id for the release tag
-                const tagResponse = await fetch(
-                    `https://api.github.com/repos/RatherRude/Elite-Dangerous-AI-Integration/git/ref/tags/${tagName}`,
-                );
-
-                if (tagResponse.ok) {
-                    const tagData = await tagResponse.json();
-                    const releaseCommit = tagData.object.sha;
-                    console.log("Release commit hash:", releaseCommit);
-
-                    if (
-                        releaseCommit !== this.commitHash
-                    ) {
-                        console.log("Update available, showing prompt");
-                        this.askForUpdate(releaseName, releaseUrl);
-                    } else {
-                        console.log("Application is up to date");
-                    }
-                }
+            const notice: AvailableUpdate = {
+                releaseTag: release.tag_name,
+                releaseName: release.name || release.tag_name,
+                releaseUrl: release.html_url,
+            };
+            if (build.channel === "stable" && isNewerRelease(release.tag_name, build.version)) {
+                this.availableUpdateSubject.next(notice);
+            } else if (build.channel === "beta" && Date.parse(release.published_at) > Date.parse(build.builtAt)) {
+                this.stableReleaseSinceBetaSubject.next(notice);
             }
         } catch (error) {
             console.error("Error checking for updates:", error);
         }
     }
 
-    private askForUpdate(
-        releaseName: string = "A new release",
-        releaseUrl: string =
-            "https://github.com/RatherRude/Elite-Dangerous-AI-Integration/releases/",
-    ): void {
-        this.ngZone.run(() => {
-            const dialogRef = this.dialog.open(UpdateDialogComponent, {
-                width: "25rem",
-                maxWidth: "calc(100vw - 2rem)",
-                data: { releaseName, releaseUrl },
-            });
+    async installUpdate(update: AvailableUpdate): Promise<void> {
+        const desktop = window.electronAPI;
+        if (!this.canInstallUpdate || !desktop || this.isInstallingUpdate) return;
 
-            dialogRef.afterClosed().subscribe((result) => {
-                if (result) {
-                    // Open the release URL in a new browser window/tab
-                    const a = document.createElement("a");
-                    a.setAttribute("href", releaseUrl);
-                    a.setAttribute("target", "_blank");
-                    a.setAttribute("rel", "noopener noreferrer");
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
-                }
-            });
-        });
+        this.isInstallingUpdate = true;
+        const progress = this.snackBar.open("Preparing update…");
+        try {
+            await desktop.invoke("install_windows_update", update.releaseTag);
+        } catch (error) {
+            console.error("Could not prepare installer:", error);
+            this.snackBar.open(
+                "Could not prepare the installer. If antivirus blocked it, review your security history.",
+                "Release page",
+                { duration: 15000 },
+            ).onAction().subscribe(() => window.open(update.releaseUrl, "_blank", "noopener,noreferrer"));
+        } finally {
+            progress.dismiss();
+            this.isInstallingUpdate = false;
+        }
     }
 
     async onWindowClose(event: Event): Promise<void> {
         console.log('Window close requested, running callbacks');
-        //event.preventDefault();
-        // Promise all windowCloseCallbacks
-        await Promise.all(this.windowCloseCallbacks.map(callback => callback(event)));
-        // confirm close to electron
-        await window.electronAPI?.confirmWindowClose();
+        try {
+            await Promise.all(this.windowCloseCallbacks.map(callback => callback(event)));
+        } finally {
+            await window.electronAPI?.confirmWindowClose();
+        }
     }
 }

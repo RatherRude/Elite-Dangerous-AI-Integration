@@ -31,6 +31,7 @@ ipcRenderer.on('window-close', (e) => {
 });
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  canInstallUpdate: process.platform === 'win32',
   onStdout: (callback) => stdoutCallback = callback,
   onStderr: (callback) => stderrCallback = callback,
   onBackendLifecycle: (callback) => backendLifecycleCallback = callback,
