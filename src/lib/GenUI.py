@@ -1,7 +1,7 @@
 import json
 import requests
 import quickjs
-from typing import Optional, Dict, Tuple, Any, Literal
+from typing import Optional, Dict, Tuple, Any, Literal, Callable
 from .Database import CodeStore
 from .Logger import PromptUsageStats, log_llm_usage, log, observe
 
@@ -21,6 +21,7 @@ CRITICAL RULES:
    - The game state is passed as 'props.state'.
    - Return html`...`.
    - Use Tailwind CSS for styling.
+   - Reuse var(--ui-primary) and var(--ui-secondary) for theme colors instead of hardcoding them (also available as props.theme.primary/secondary).
 
 3. COMPONENT STRUCTURE:
    - The root component MUST be named `App`.
@@ -54,6 +55,7 @@ GENUI_COMPONENTS_ROOT = r"C:\genui\components"
 GENUI_LOG_PREFIX = "Generating UI"
 GENUI_COMPONENT_START = "// COMPONENT:"
 GENUI_COMPONENT_END = "// END COMPONENT:"
+DEFAULT_UI_THEME = {"primary": "#ff7500", "secondary": "#14f5ff"}
 
 GENUI_TOOLS = [
     {
@@ -240,7 +242,7 @@ def build_default_component_collection() -> dict[str, str]:
         "EmptyState": """const EmptyState = () => {
   return html`<div></div>`;
 };""",
-        "App": """const App = ({ state }) => {
+        "App": """const App = ({ state, theme }) => {
   return html`<${EmptyState} />`;
 };""",
     }
@@ -325,7 +327,7 @@ def build_preact_bundle():
     try:
         for url in libs:
             print(f"Fetching {url}...")
-            response = requests.get(url)
+            response = requests.get(url, timeout=15)
             response.raise_for_status()
             bundle_content.append(response.text)
             
@@ -366,6 +368,11 @@ class GenUIValidator:
     def validate(self, code: str, mock_state: Dict) -> Tuple[bool, str]:
         _log_genui("debug", f"Starting SSR validation for code length={len(code)}")
         ctx = quickjs.Context()
+        # Shared layouts are executable code. Bound validation resource usage;
+        # successful SSR is a compatibility check, not a security guarantee.
+        ctx.set_time_limit(2)
+        ctx.set_memory_limit(64 * 1024 * 1024)
+        ctx.set_max_stack_size(1024 * 1024)
         
         # --- 1. ENVIRONMENT MOCK (The Fix) ---
         # We define 'window' and 'self' so UMD libraries attach correctly.
@@ -405,7 +412,7 @@ class GenUIValidator:
         """
 
         # --- 4. DATA INJECTION ---
-        data = f"const mockState = {json.dumps(mock_state)};"
+        data = f"const mockState = {json.dumps(mock_state)}; const mockTheme = {json.dumps(DEFAULT_UI_THEME)};"
 
         # --- 5. EXECUTION HARNESS ---
         harness = f"""
@@ -431,7 +438,7 @@ class GenUIValidator:
             if (typeof _App !== 'function') throw new Error("No App component found. Define a component named 'App'.");
             
             // Render!
-            const output = render(html`<${{_App}} state=${{mockState}} />`);
+            const output = render(html`<${{_App}} state=${{mockState}} theme=${{mockTheme}} />`);
             
             if (typeof output !== 'string') throw new Error("Output was not a string.");
             
@@ -1241,7 +1248,8 @@ def generate_ui_code(
     llm_model: Any = None,
     max_retries: int = 3,
     store_key: str = "default_ui",
-    state_schema: Optional[Dict] = None
+    state_schema: Optional[Dict] = None,
+    can_commit: Callable[[], bool] | None = None,
 ) -> tuple[str, str]:
     """
     High-level function to generate UI code.
@@ -1254,6 +1262,7 @@ def generate_ui_code(
         max_retries: Maximum generation attempts
         store_key: Key to use for persistence in CodeStore
         state_schema: Optional schema documentation describing state structure
+        can_commit: Optional live policy check before saving generated changes
     
     Returns:
         tuple[str, str]: (generated_code, rendered_html)
@@ -1279,6 +1288,9 @@ def generate_ui_code(
     agent.validator = get_validator()
     
     final_code, html_output = yield from agent.iterate_genui(current_code, state, instruction, state_schema)
+
+    if can_commit is not None and not can_commit():
+        raise RuntimeError("GenUI was disabled or locked while generating. The layout was not changed.")
     
     # Save to store
     # Simple versioning: increment major version if we could parse it, else 1.0

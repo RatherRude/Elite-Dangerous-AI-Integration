@@ -47,6 +47,7 @@ import { MatTooltipModule } from "@angular/material/tooltip";
 import { ScreenInfo } from "../../models/screen-info";
 import QRCode from "qrcode";
 import { FontScaleService } from "../../services/font-scale.service";
+import { GenUiSettingsComponent } from "../gen-ui-settings/gen-ui-settings.component";
 
 export type AdvancedSettingsFocusTarget =
     | "commander-name"
@@ -88,6 +89,7 @@ type AdvancedSettingsPanel = "commander" | "llm" | "agent-llm" | "stt" | "tts" |
         SettingsGridComponent,
         MatSliderModule,
         MatTooltipModule,
+        GenUiSettingsComponent,
     ],
     templateUrl: "./advanced-settings.component.html",
     styleUrl: "./advanced-settings.component.css",
