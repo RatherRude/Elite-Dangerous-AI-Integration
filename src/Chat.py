@@ -1040,7 +1040,7 @@ def handle_command(chat: Chat, line: str):
             if data.get("type") in ("get_genui", "export_genui", "import_genui"):
                 _, projected_states = chat.event_manager.get_current_state()
                 handle_genui_command(data, projected_states)
-                continue
+                return
             if data.get("type") == "change_config":
                 partial = data.get("config")
                 if isinstance(partial, dict):
