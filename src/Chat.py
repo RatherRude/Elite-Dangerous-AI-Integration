@@ -843,7 +843,9 @@ class Chat:
                     async with asyncio.timeout_at(next_tick):
                         await signal.wait()
                 except TimeoutError:
-                    pass
+                    # asyncio timers can fire up to one clock resolution early.
+                    if loop.time() < next_tick:
+                        continue
                 if self._stopping.is_set():
                     break
                 if loop.time() >= next_tick:
