@@ -95,7 +95,7 @@ def test_controller_manager_start_listeners_skips_joystick_thread_on_macos(monke
     manager.keyboard_listener = None
     manager.mouse_listener = None
     manager.joystick_listener = None
-    manager._stop_listeners = MagicMock()
+    manager.close = MagicMock()
 
     keyboard_listener = MagicMock()
     mouse_listener = MagicMock()

@@ -3,7 +3,7 @@ from typing import Any, Iterator, Literal, NotRequired, TypeAlias, TypedDict
 class SettingBase(TypedDict):
     key: str
     label: str | None
-    type: Literal['paragraph', 'notification', 'text', 'textarea', 'toggle', 'number', 'select', 'button', 'error']
+    type: Literal['paragraph', 'notification', 'text', 'textarea', 'json', 'toggle', 'number', 'select', 'search_select', 'button', 'error']
     readonly: bool
     placeholder: str | None
 
@@ -20,6 +20,10 @@ class SelectSetting(SettingBase):
     default_value: str | list[str] | None
     select_options: list[SelectOption] | None
     multi_select: bool
+    custom_search_callback: NotRequired[str]  # Search the Other input via a plugin callback.
+    custom_option_label: NotRequired[str]  # Defaults to Other.
+    result_limit: NotRequired[int]
+    custom_value_label: NotRequired[str]  # Enable free text on a single select using this input label.
 
 class TextSetting(SettingBase):
     """Used to display a text input."""
@@ -28,11 +32,24 @@ class TextSetting(SettingBase):
     min_length: int | None
     hidden: bool
 
+class SearchSelectSetting(SettingBase):
+    """Search choices via the owning plugin's search callback."""
+    default_value: str | list[str] | None
+    search_callback: str
+    multi_select: bool
+    result_limit: NotRequired[int]  # Default 10, maximum 50.
+    allow_custom: NotRequired[bool]
+
 class TextAreaSetting(SettingBase):
     """Used to display a textarea."""
     default_value: str | None
     rows: int | float | None
     cols: int | float | None
+
+class JsonSetting(SettingBase):
+    """JSON object text, validated and formatted on blur before saving."""
+    default_value: str | None
+    rows: NotRequired[int]
 
 class NumericalSetting(SettingBase):
     """Used to display a numerical input."""
@@ -76,7 +93,7 @@ class ConditionSetting(TypedDict):
     condition: SettingCondition
     fields: list['SettingsElement']
 
-SettingsField: TypeAlias = TextSetting | TextAreaSetting | SelectSetting | NumericalSetting | ToggleSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting
+SettingsField: TypeAlias = TextSetting | TextAreaSetting | SelectSetting | SearchSelectSetting | JsonSetting | NumericalSetting | ToggleSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting
 SettingsElement: TypeAlias = SettingsField | ConditionSetting
 
 class SettingsGrid(TypedDict):
@@ -123,6 +140,9 @@ class ApiKeyDetection(TypedDict, total=False):
     priority: int
     setting_key: str
     provider_selections: dict[str, str]
+    # Omitted roles use application fallbacks; explicit "none" disables a role.
+    settings_defaults: dict[str, Any]
+    # Optional overrides of provider settings_config defaults collected by the app.
 
 
 class ModelProviderDefinition(TypedDict):

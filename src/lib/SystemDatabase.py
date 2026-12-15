@@ -1,19 +1,11 @@
 import json
-import time
-import urllib.parse
-import traceback
-import requests
-from typing import Any, Callable, Dict, List, Optional, Protocol, TypeVar
-import asyncio
-import aiohttp
 import threading
+import time
+from typing import Any, Callable, Dict, List, Optional, Protocol, TypeVar
 
 from .Database import ConnectionProvider, default_connection_provider
-from .Event import Event, GameEvent
 from .Logger import log
-
-# User agent for all EDSM API requests
-EDSM_USER_AGENT = "COVAS:NEXT"
+from .SystemLookups import SystemLookups
 
 
 _DatabaseResult = TypeVar("_DatabaseResult")
@@ -24,23 +16,22 @@ class DatabaseOperationRunner(Protocol):
 
 
 class SystemDatabase:
-    """A local systems cache and the remote services used to populate it."""
+    """Local system records shared by journal updates and remote lookups."""
 
     def __init__(
         self,
         *,
         connection_provider: ConnectionProvider = default_connection_provider,
         run_database_operation: DatabaseOperationRunner | None = None,
+        lookups: SystemLookups | None = None,
     ):
         self.connection_provider = connection_provider
         self._run_database_operation = run_database_operation
         self.table_name = "systems_v2"
         self._run_local(self._initialize_store)
 
-        # Add a lock for concurrent fetches
-        self._fetching: set[str] = set()
         self._merge_lock = threading.Lock()
-        self._fetch_locks_lock = threading.Lock()
+        self.lookups = lookups if lookups is not None else SystemLookups()
 
     def _run_local(self, operation: Callable[[], _DatabaseResult]) -> _DatabaseResult:
         if self._run_database_operation is not None:
@@ -56,9 +47,20 @@ class SystemDatabase:
                     system_info TEXT,
                     fetch_attempted INTEGER DEFAULT 0,
                     last_updated FLOAT DEFAULT 0,
+                    last_failed FLOAT DEFAULT 0,
                     inserted_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
             ''')
+            columns = {row[1] for row in conn.execute(f"PRAGMA table_info({self.table_name})")}
+            if "last_failed" not in columns:
+                conn.execute(f"ALTER TABLE {self.table_name} ADD COLUMN last_failed FLOAT DEFAULT 0")
+                # Legacy timestamps recorded starts, including cancelled and failed attempts.
+                conn.execute(f"""UPDATE {self.table_name} SET last_updated = 0
+                    WHERE fetch_attempted = 0 OR system_info IS NULL OR NOT json_valid(system_info)
+                    OR json_extract(system_info, '$.error') IS NOT NULL
+                    OR json_type(system_info, '$.name') IS NULL
+                    OR json_type(system_info, '$.stations') IS NULL
+                    OR json_type(system_info, '$.bodies') IS NULL""")
             conn.execute(f'''
                 CREATE INDEX IF NOT EXISTS {self.table_name}_star_address_idx
                 ON {self.table_name} (star_address)
@@ -80,7 +82,7 @@ class SystemDatabase:
     def _read_system_record(self, key: str, value: str | int) -> Optional[Dict[str, Any]]:
         conn = self.connection_provider.get_connection()
         row = conn.execute(f'''
-            SELECT name, star_address, system_info, fetch_attempted, last_updated
+            SELECT name, star_address, system_info, fetch_attempted, last_updated, last_failed
             FROM {self.table_name}
             WHERE {key} = ?
             LIMIT 1
@@ -93,6 +95,7 @@ class SystemDatabase:
             'system_info': self._deserialize_value(row[2]),
             'fetch_attempted': row[3] or 0,
             'last_updated': row[4] or 0,
+            'last_failed': row[5] or 0,
         }
 
     def _get_system_record(self, system_name: str) -> Optional[Dict[str, Any]]:
@@ -150,55 +153,31 @@ class SystemDatabase:
             system_info = dict(existing_info) if isinstance(existing_info, dict) else {}
             updater(system_info)
             update_fields: Dict[str, Any] = {"system_info": system_info}
-            if record is None:
-                update_fields["last_updated"] = time.time()
             if star_address is not None:
                 update_fields["star_address"] = star_address
             self._write_system_fields(system_name, update_fields)
 
     def get_cached_system_info(self, system_name: str) -> Dict[str, Any]:
         """Read the local cache without starting a remote fetch."""
-        record = self._get_system_record(system_name)
-        system_info = record.get("system_info") if record else None
-        return system_info if isinstance(system_info, dict) else {}
+        return self._read_info(system_name, refresh=False)
 
-    def get_system_info(self, system_name: str, async_fetch: bool = False) -> Dict[str, Any]:
-        """Get system information (including EDSM data if available)"""
+    def get_system_info(self, system_name: str, async_fetch: bool = True) -> Dict[str, Any]:
+        """Return the cache immediately. The legacy async_fetch flag is accepted for compatibility."""
+        return self._read_info(system_name, refresh=True)
+
+    def _read_info(self, system_name: str, *, refresh: bool) -> dict[str, Any]:
         try:
-            system_data = self._get_system_record(system_name)
-
-            if async_fetch:
-                # A partially populated record can come from the journal before the first remote lookup.
-                record = system_data or {}
-                if not record.get("fetch_attempted") or time.time() - record.get("last_updated", 0) > 604800:
-                    self.fetch_system_data_nonblocking(system_name)
-                info = record.get("system_info")
-                return info if isinstance(info, dict) else {}
-
-            if not system_data:
-                return self._init_system_record(system_name)
-
-            # If we have system info, return it
-            if 'system_info' in system_data and system_data['system_info']:
-                if isinstance(system_data['system_info'], dict):
-                    return system_data['system_info']
-
-            # If we haven't attempted to fetch or it's been a while, fetch the data
-            fetch_attempted = bool(system_data.get('fetch_attempted', 0))
-            last_updated = system_data.get('last_updated', 0)
-            if not fetch_attempted or (time.time() - last_updated) > 604800:  # 7 days
-                self._fetch_system_data(system_name)
-                # Get fresh data
-                system_data = self._get_system_record(system_name)
-                if system_data and 'system_info' in system_data and system_data['system_info']:
-                    if isinstance(system_data['system_info'], dict):
-                        return system_data['system_info']
-
-            # Return empty dict if nothing found or error
+            record = self._get_system_record(system_name) or {}
+        except Exception as error:
+            log("error", f"Error reading system info for {system_name}", error)
             return {}
-        except Exception as e:
-            log('error', f"Error getting system info for {system_name}: {e}")
-            return {}
+        if refresh and self._needs_refresh(record.get("last_updated", 0), record.get("last_failed", 0)):
+            try:
+                self.fetch_system_data_nonblocking(system_name)
+            except Exception as error:
+                log("error", f"Error scheduling system lookup for {system_name}", error)
+        info = record.get("system_info")
+        return info if isinstance(info, dict) else {}
 
     def get_system_by_address(self, star_address: int) -> Optional[Dict[str, Any]]:
         """Get system record by star address (id64)."""
@@ -217,68 +196,14 @@ class SystemDatabase:
             return False
 
     def get_stations(self, system_name: str) -> List[Dict[str, Any]]:
-        """Get stations in a system"""
-        try:
-            system_data = self._get_system_record(system_name)
-            if not system_data:
-                return []
-
-            # If we have stations info, return it
-            system_info = system_data.get('system_info') or {}
-            if isinstance(system_info, dict) and system_info.get('stations'):
-                if isinstance(system_info['stations'], list):
-                    return system_info['stations']
-
-            # If we haven't fetched yet, trigger a fetch
-            fetch_attempted = bool(system_data.get('fetch_attempted', 0))
-            last_updated = system_data.get('last_updated', 0)
-            if not fetch_attempted or (time.time() - last_updated) > 604800:  # 7 days
-                self._fetch_system_data(system_name)
-                # Get fresh data
-                system_data = self._get_system_record(system_name)
-                if system_data:
-                    system_info = system_data.get('system_info') or {}
-                    if isinstance(system_info, dict) and system_info.get('stations'):
-                        if isinstance(system_info['stations'], list):
-                            return system_info['stations']
-
-            # Return empty list if nothing found or error
-            return []
-        except Exception as e:
-            log('error', f"Error getting stations for {system_name}: {e}")
-            return []
+        return self._get_entries(system_name, "stations")
 
     def get_bodies(self, system_name: str) -> List[Dict[str, Any]]:
-        """Get bodies in a system"""
-        try:
-            system_data = self._get_system_record(system_name)
-            if not system_data:
-                return []
+        return self._get_entries(system_name, "bodies")
 
-            # If we have bodies info, return it
-            system_info = system_data.get('system_info') or {}
-            if isinstance(system_info, dict) and system_info.get('bodies'):
-                if isinstance(system_info['bodies'], list):
-                    return system_info['bodies']
-
-            # If we haven't fetched yet, trigger a fetch
-            fetch_attempted = bool(system_data.get('fetch_attempted', 0))
-            last_updated = system_data.get('last_updated', 0)
-            if not fetch_attempted or (time.time() - last_updated) > 604800:  # 7 days
-                self._fetch_system_data(system_name)
-                # Get fresh data
-                system_data = self._get_system_record(system_name)
-                if system_data:
-                    system_info = system_data.get('system_info') or {}
-                    if isinstance(system_info, dict) and system_info.get('bodies'):
-                        if isinstance(system_info['bodies'], list):
-                            return system_info['bodies']
-
-            # Return empty list if nothing found or error
-            return []
-        except Exception as e:
-            log('error', f"Error getting bodies for {system_name}: {e}")
-            return []
+    def _get_entries(self, name: str, field: str) -> list[dict[str, Any]]:
+        entries = self.get_system_info(name).get(field)
+        return entries if isinstance(entries, list) else []
 
     # Event-driven updates (game-reported data) ---------------------------------
     def record_discovery_scan(self, event: Dict[str, Any]) -> None:
@@ -680,131 +605,40 @@ class SystemDatabase:
         try:
             self._upsert_system_fields(system_name, {
                 'fetch_attempted': 0,
-                'last_updated': time.time()
+                'last_updated': 0
             })
             return {}
         except Exception as e:
             log('error', f"Error initializing system record for {system_name}: {e}")
             return {}
 
-    def _fetch_system_data(self, system_name: str) -> None:
-        """Fetch system, station, and body data from EDSM API"""
-        # Mark that we've attempted to fetch data
-        try:
-            self._upsert_system_fields(system_name, {
-                'fetch_attempted': 1,
-                'last_updated': time.time()
-            })
-        except Exception as e:
-            log('error', f"Error updating fetch status for {system_name}: {e}")
-            return
+    def fetch_system_data_nonblocking(self, system_name: str) -> None:
+        self.lookups.schedule(self, [system_name])
 
-        # Fetch system info from EDSM
-        try:
-            url = "https://www.edsm.net/api-v1/system"
-            params = {
-                "systemName": system_name,
-                "showInformation": 1,
-                "showPrimaryStar": 1,
-            }
-            headers = {
-                "User-Agent": EDSM_USER_AGENT
-            }
+    def fetch_multiple_systems_nonblocking(self, system_names: List[str], chunk_size: int = 50) -> None:
+        names = list(dict.fromkeys(system_names))
+        stale = self._run_local(lambda: self._stale_names(names))
+        if stale:
+            self.lookups.schedule(self, stale, chunk_size)
 
-            response = requests.get(url, params=params, headers=headers, timeout=1)
-            response.raise_for_status()
-            system_info = response.json()
+    @staticmethod
+    def _needs_refresh(updated: float, failed: float) -> bool:
+        now = time.time()
+        return now - updated >= 7 * 86400 and now - failed >= 60
 
-            if system_info:
-                self._merge_metadata(system_name, system_info)
+    def _stale_names(self, names: list[str]) -> list[str]:
+        conn = self.connection_provider.get_connection()
+        skip = set()
+        for start in range(0, len(names), 400):
+            batch = names[start:start + 400]
+            rows = conn.execute(f"""SELECT name, last_updated, last_failed FROM {self.table_name}
+                WHERE name IN ({",".join("?" for _ in batch)})""", batch)
+            skip.update(name for name, updated, failed in rows if not self._needs_refresh(updated, failed))
+        return [name for name in names if name not in skip]
 
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error fetching system info for {system_name}: {error_msg}", traceback.format_exc())
-
-            self._record_lookup_failure(system_name, lambda info: info.update(error=error_msg))
-
-        # Fetch station info from EDSM
-        try:
-            url = "https://www.edsm.net/api-system-v1/stations"
-            params = {
-                "systemName": system_name,
-            }
-            headers = {
-                "User-Agent": EDSM_USER_AGENT
-            }
-
-            response = requests.get(url, params=params, headers=headers, timeout=1)
-            response.raise_for_status()
-            data = response.json()
-            star_address = data.get("id64")
-
-            stations = [
-                {
-                    "name": station.get("name", "Unknown"),
-                    "type": station.get("type", "Unknown"),
-                    "orbit": station.get("distanceToArrival", "Unknown"),
-                    "allegiance": station.get("allegiance", "None"),
-                    "government": station.get("government", "None"),
-                    "economy": station.get("economy", "None"),
-                    "secondEconomy": station.get("secondEconomy", "None"),
-                    "controllingFaction": station.get("controllingFaction", {}).get(
-                        "name", "Unknown"
-                    ),
-                    "services": [],
-                    **(
-                        {"body": station["body"]["name"]}
-                        if "body" in station and "name" in station["body"]
-                        else {}
-                    ),
-                }
-                for station in data.get("stations", [])
-                if station.get("type") != "Fleet Carrier"
-            ]
-
-            self._merge_system_info(system_name, star_address, lambda info: self._merge_stations(info, stations))
-
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error fetching station info for {system_name}: {error_msg}", traceback.format_exc())
-
-            self._record_lookup_failure(system_name, lambda info: info.setdefault("stations", []))
-
-        try:
-            self._update_stations_from_spansh(system_name)
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error fetching Spansh stations for {system_name}: {error_msg}", traceback.format_exc())
-
-        # Fetch bodies info from EDSM
-        try:
-            url = "https://www.edsm.net/api-system-v1/bodies"
-            params = {
-                "systemName": system_name,
-            }
-            headers = {
-                "User-Agent": EDSM_USER_AGENT
-            }
-
-            response = requests.get(url, params=params, headers=headers, timeout=1)
-            response.raise_for_status()
-            data = response.json()
-            star_address = data.get("id64")
-            bodies = data.get("bodies", [])
-
-            self._merge_system_info(system_name, star_address, lambda info: self._merge_bodies(info, bodies))
-
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error fetching bodies for {system_name}: {error_msg}", traceback.format_exc())
-
-            self._record_lookup_failure(system_name, lambda info: info.setdefault("bodies", []))
-
-        try:
-            self._update_bodies_from_spansh(system_name)
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error fetching Spansh bodies for {system_name}: {error_msg}", traceback.format_exc())
+    def _finish_refresh(self, name: str, success: bool):
+        fields = {"last_updated": time.time(), "last_failed": 0} if success else {"last_failed": time.time()}
+        self._upsert_system_fields(name, {"fetch_attempted": 1, **fields})
 
     def _list_system_info(self) -> list[tuple[str, str | None]]:
         conn = self.connection_provider.get_connection()
@@ -857,213 +691,6 @@ class SystemDatabase:
             system_data = self._get_system_record(current_system)
             if not system_data:
                 self._init_system_record(current_system)
-
-    async def _fetch_system_data_async(self, system_name: str) -> None:
-        """Fetch system, station, and body data from EDSM API asynchronously"""
-        # Mark that we've attempted to fetch data
-        try:
-            self._upsert_system_fields(system_name, {
-                'fetch_attempted': 1,
-                'last_updated': time.time()
-            })
-        except Exception as e:
-            log('error', f"Error updating fetch status for {system_name}: {e}")
-            return
-
-        # Start API calls concurrently
-        try:
-            async with aiohttp.ClientSession() as session:
-                # Create tasks for API calls
-                system_task = self._fetch_system_info_async(session, system_name)
-                stations_task = self._fetch_stations_async(session, system_name)
-                bodies_task = self._fetch_bodies_async(session, system_name)
-
-                # Wait for all tasks to complete
-                await asyncio.gather(system_task, stations_task, bodies_task)
-
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error in async fetch for {system_name}: {error_msg}", traceback.format_exc())
-
-    async def _fetch_system_info_async(self, session: aiohttp.ClientSession, system_name: str) -> None:
-        """Fetch system info from EDSM API asynchronously"""
-        try:
-            url = "https://www.edsm.net/api-v1/system"
-            params = {
-                "systemName": system_name,
-                "showInformation": 1,
-                "showPrimaryStar": 1,
-            }
-            headers = {
-                "User-Agent": EDSM_USER_AGENT
-            }
-
-            async with session.get(url, params=params, headers=headers) as response:
-                response.raise_for_status()
-                system_info = await response.json()
-
-                if system_info:
-                    self._merge_metadata(system_name, system_info)
-
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error fetching system info async for {system_name}: {error_msg}", traceback.format_exc())
-
-            self._record_lookup_failure(system_name, lambda info: info.update(error=error_msg))
-
-    async def _fetch_stations_async(self, session: aiohttp.ClientSession, system_name: str) -> None:
-        """Fetch station info from EDSM API asynchronously"""
-        try:
-            url = "https://www.edsm.net/api-system-v1/stations"
-            params = {
-                "systemName": system_name,
-            }
-            headers = {
-                "User-Agent": EDSM_USER_AGENT
-            }
-
-            async with session.get(url, params=params, headers=headers) as response:
-                response.raise_for_status()
-                data = await response.json()
-                star_address = data.get("id64")
-
-                stations = [
-                    {
-                        "name": station.get("name", "Unknown"),
-                        "type": station.get("type", "Unknown"),
-                        "orbit": station.get("distanceToArrival", "Unknown"),
-                        "allegiance": station.get("allegiance", "None"),
-                        "government": station.get("government", "None"),
-                        "economy": station.get("economy", "None"),
-                        "secondEconomy": station.get("secondEconomy", "None"),
-                        "controllingFaction": station.get("controllingFaction", {}).get(
-                            "name", "Unknown"
-                        ),
-                        "services": [
-                            service
-                            for service, has_service in {
-                                "market": station.get("haveMarket", False),
-                                "shipyard": station.get("haveShipyard", False),
-                                "outfitting": station.get("haveOutfitting", False),
-                            }.items()
-                            if has_service
-                        ],
-                        **(
-                            {"body": station["body"]["name"]}
-                            if "body" in station and "name" in station["body"]
-                            else {}
-                        ),
-                    }
-                    for station in data.get("stations", [])
-                    if station.get("type") != "Fleet Carrier"
-                ]
-
-                self._merge_system_info(system_name, star_address, lambda info: self._merge_stations(info, stations))
-
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error fetching station info async for {system_name}: {error_msg}", traceback.format_exc())
-
-            self._record_lookup_failure(system_name, lambda info: info.setdefault("stations", []))
-
-        try:
-            await self._update_stations_from_spansh_async(session, system_name)
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error fetching Spansh stations async for {system_name}: {error_msg}", traceback.format_exc())
-
-    async def _fetch_bodies_async(self, session: aiohttp.ClientSession, system_name: str) -> None:
-        """Fetch bodies info from EDSM API asynchronously"""
-        try:
-            url = "https://www.edsm.net/api-system-v1/bodies"
-            params = {
-                "systemName": system_name,
-            }
-            headers = {
-                "User-Agent": EDSM_USER_AGENT
-            }
-
-            async with session.get(url, params=params, headers=headers) as response:
-                response.raise_for_status()
-                data = await response.json()
-                star_address = data.get("id64")
-                bodies = data.get("bodies", [])
-
-                self._merge_system_info(system_name, star_address, lambda info: self._merge_bodies(info, bodies))
-
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error fetching bodies async for {system_name}: {error_msg}", traceback.format_exc())
-
-            self._record_lookup_failure(system_name, lambda info: info.setdefault("bodies", []))
-
-        try:
-            await self._update_bodies_from_spansh_async(session, system_name)
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error fetching Spansh bodies async for {system_name}: {error_msg}", traceback.format_exc())
-
-    def _build_spansh_bodies_request(self, system_name: str) -> Dict[str, Any]:
-        return {
-            "filters": {
-                "type": {
-                    "value": [
-                        "Planet",
-                        "Star"
-                    ]
-                },
-                "distance": {
-                    "min": "0",
-                    "max": "1"
-                }
-            },
-            "sort": [
-                {
-                    "distance_to_arrival": {
-                        "direction": "asc"
-                    }
-                }
-            ],
-            "size": 99,
-            "page": 0,
-            "reference_system": system_name
-        }
-
-    def _build_spansh_stations_request(self, system_name: str) -> Dict[str, Any]:
-        return {
-            "filters": {
-                "system_name":{
-                    "value": system_name
-                },
-                "type": {
-                    "value": [
-                        "Asteroid base",
-                        "Coriolis Starport",
-                        "Dockable Planet Station",
-                        "Dodec Starport",
-                        "Mega ship",
-                        "Ocellus Starport",
-                        "Orbis Starport",
-                        "Outpost",
-                        "Planetary Construction Depot",
-                        "Planetary Outpost",
-                        "Planetary Port",
-                        "Settlement",
-                        "Space Construction Depot",
-                        "Surface Settlement"
-                    ]
-                }
-            },
-            "sort": [
-                {
-                    "distance_to_arrival": {
-                        "direction": "asc"
-                    }
-                }
-            ],
-            "size": 999,
-            "page": 0
-        }
 
     @staticmethod
     def _map_spansh_services(services: Any) -> Optional[List[str]]:
@@ -1171,30 +798,6 @@ class SystemDatabase:
 
         if updated:
             self._upsert_system_fields(system_name, {'system_info': system_info})
-
-    def _update_stations_from_spansh(self, system_name: str) -> None:
-        url = "https://spansh.co.uk/api/stations/search"
-        payload = self._build_spansh_stations_request(system_name)
-        headers = {
-            "User-Agent": EDSM_USER_AGENT
-        }
-        response = requests.post(url, json=payload, headers=headers, timeout=5)
-        response.raise_for_status()
-        data = response.json()
-        spansh_stations = data.get("results", [])
-        self._merge_spansh_stations(system_name, spansh_stations)
-
-    async def _update_stations_from_spansh_async(self, session: aiohttp.ClientSession, system_name: str) -> None:
-        url = "https://spansh.co.uk/api/stations/search"
-        payload = self._build_spansh_stations_request(system_name)
-        headers = {
-            "User-Agent": EDSM_USER_AGENT
-        }
-        async with session.post(url, json=payload, headers=headers) as response:
-            response.raise_for_status()
-            data = await response.json()
-            spansh_stations = data.get("results", [])
-            self._merge_spansh_stations(system_name, spansh_stations)
 
     @staticmethod
     def _normalize_body_id(body_id: Any) -> Any:
@@ -1344,144 +947,3 @@ class SystemDatabase:
 
         if updated:
             self._upsert_system_fields(system_name, {'system_info': system_info})
-
-    def _update_bodies_from_spansh(self, system_name: str) -> None:
-        url = "https://spansh.co.uk/api/bodies/search"
-        payload = self._build_spansh_bodies_request(system_name)
-        headers = {
-            "User-Agent": EDSM_USER_AGENT
-        }
-        response = requests.post(url, json=payload, headers=headers, timeout=5)
-        response.raise_for_status()
-        data = response.json()
-        spansh_bodies = data.get("results", [])
-        self._merge_spansh_bodies(system_name, spansh_bodies)
-
-    async def _update_bodies_from_spansh_async(self, session: aiohttp.ClientSession, system_name: str) -> None:
-        url = "https://spansh.co.uk/api/bodies/search"
-        payload = self._build_spansh_bodies_request(system_name)
-        headers = {
-            "User-Agent": EDSM_USER_AGENT
-        }
-        async with session.post(url, json=payload, headers=headers) as response:
-            response.raise_for_status()
-            data = await response.json()
-            spansh_bodies = data.get("results", [])
-            self._merge_spansh_bodies(system_name, spansh_bodies)
-
-    async def _fetch_multiple_systems_async(self, system_names: List[str], chunk_size: int = 50) -> None:
-        """
-        Fetch information for multiple systems in a single API call asynchronously
-
-        Args:
-            system_names: List of system names to fetch
-            chunk_size: Size of chunks to split the request into (default: 50)
-        """
-        if not system_names:
-            return
-
-        # Process systems in chunks to avoid URL length issues
-        system_chunks = [system_names[i:i + chunk_size] for i in range(0, len(system_names), chunk_size)]
-
-        # Initialize empty records for all systems we're about to fetch
-        # This avoids having to read before write in the processing methods
-        current_time = time.time()
-        for system_name in system_names:
-            try:
-                self._upsert_system_fields(system_name, {
-                    'fetch_attempted': 1,
-                    'last_updated': current_time
-                })
-            except Exception as e:
-                log('error', f"Error initializing record for {system_name}: {e}")
-
-        # Process chunks concurrently
-        async with aiohttp.ClientSession() as session:
-            tasks = []
-            for chunk_index, chunk in enumerate(system_chunks):
-                task = self._process_systems_chunk_async(session, chunk_index, chunk)
-                tasks.append(task)
-
-            # Wait for all chunks to be processed
-            await asyncio.gather(*tasks)
-
-    async def _process_systems_chunk_async(self, session: aiohttp.ClientSession, chunk_index: int,
-                                           chunk: List[str]) -> None:
-        """Process a chunk of systems asynchronously"""
-        try:
-            url = "https://www.edsm.net/api-v1/systems"
-            params = {
-                "showInformation": 1,
-                "showPrimaryStar": 1,
-                "systemName[]": chunk  # Pass the entire chunk as a list - aiohttp will format it properly
-            }
-            headers = {
-                "User-Agent": EDSM_USER_AGENT
-            }
-
-            async with session.get(url, params=params, headers=headers) as response:
-                response.raise_for_status()
-                systems_data = await response.json()
-
-                # Process the response and update our state
-                station_tasks = []
-                bodies_tasks = []
-                for system_data in systems_data:
-                    system_name = system_data.get('name')
-                    if system_name:
-                        try:
-                            self._merge_metadata(system_name, system_data)
-
-                            # Queue station and bodies fetches for processing concurrently
-                            station_tasks.append(self._fetch_stations_async(session, system_name))
-                            bodies_tasks.append(self._fetch_bodies_async(session, system_name))
-                        except Exception as e:
-                            log('error', f"Error saving bulk system data for {system_name}: {e}",
-                                traceback.format_exc())
-
-                # Wait for all station and bodies fetches to complete
-                tasks = station_tasks + bodies_tasks
-                if tasks:
-                    await asyncio.gather(*tasks)
-
-        except Exception as e:
-            error_msg = str(e)
-            log('error', f"Error fetching systems chunk {chunk_index + 1} async: {error_msg}", traceback.format_exc())
-
-            # Mark systems with error
-            for system_name in chunk:
-                self._record_lookup_failure(system_name, lambda info: info.update(error=error_msg))
-
-    def _schedule_fetch(self, names: list[str], chunk_size: int | None) -> None:
-        with self._fetch_locks_lock:
-            fresh = [n for n in dict.fromkeys(names) if n and n not in self._fetching]
-            if not fresh:
-                return
-            self._fetching.update(fresh)
-
-        def release():
-            with self._fetch_locks_lock:
-                self._fetching.difference_update(fresh)
-
-        def run():
-            try:
-                if chunk_size is None:
-                    asyncio.run(self._fetch_system_data_async(fresh[0]))
-                else:
-                    asyncio.run(self._fetch_multiple_systems_async(fresh, chunk_size))
-            except Exception:
-                log("error", "System lookup failed", traceback.format_exc())
-            finally:
-                release()
-
-        try:
-            threading.Thread(target=run, daemon=True).start()
-        except BaseException:
-            release()
-            raise
-
-    def fetch_system_data_nonblocking(self, system_name: str) -> None:
-        self._schedule_fetch([system_name], None)
-
-    def fetch_multiple_systems_nonblocking(self, system_names: List[str], chunk_size: int = 50) -> None:
-        self._schedule_fetch(system_names, chunk_size)

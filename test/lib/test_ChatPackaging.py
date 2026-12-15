@@ -58,7 +58,7 @@ def test_chat_has_no_production_ocr_smoke_entrypoint() -> None:
 def test_workflows_have_no_extra_ocr_jobs_or_release_gates() -> None:
     for workflow_name, release_dependencies in (
         ("build-executable.yml", ["electron-build", "e2e"]),
-        ("build-executable-linux.yml", ["flatpak-bundle", "e2e"]),
+        ("build-executable-linux.yml", ["electron-build", "flatpak-bundle", "e2e"]),
     ):
         workflow = yaml.load((ROOT_DIR / ".github" / "workflows" / workflow_name).read_text(), Loader=yaml.BaseLoader)
         assert workflow["on"] == ["push", "pull_request"]

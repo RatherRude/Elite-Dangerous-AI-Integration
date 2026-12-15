@@ -104,3 +104,18 @@ def test_edjournal_switch_to_new_file(journal_dir):
     event = journal.events.get(timeout=1)
     assert event["event"] == "File2Event1"
     assert file2.name in event["id"]
+
+
+def test_idle_journal_polls_appends_more_often_than_rotation(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    path = tmp_path / "Journal.empty.log"
+    path.touch()
+    journal = EDJournal.__new__(EDJournal)
+    journal._stop = MagicMock()
+    journal.get_latest_log = MagicMock(return_value=path)
+    ticks = journal._stop.wait
+    journal._stop.is_set.side_effect = lambda: ticks.call_count >= 120
+    monkeypatch.setattr("src.lib.EDJournal.monotonic", lambda: ticks.call_count / 100)
+    journal._reading_loop()
+    assert journal.get_latest_log.call_count == 3

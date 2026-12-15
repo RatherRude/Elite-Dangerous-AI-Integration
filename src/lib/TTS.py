@@ -1,3 +1,5 @@
+import asyncio
+from concurrent.futures import Future, InvalidStateError
 import queue
 import math
 import re
@@ -42,29 +44,36 @@ from .Models import TTSModel, OpenAITTSModel
 class TTSLine:
     def __init__(self) -> None:
         self._speaking = threading.Event()
-        self._completed = threading.Event()
+        self._completed: Future[None] = Future()
 
     def mark_speaking(self) -> None:
         self._speaking.set()
 
     def mark_completed(self) -> None:
-        self._completed.set()
+        try:
+            self._completed.set_result(None)
+        except InvalidStateError:
+            pass  # Playback and abort may both finish the same line.
 
     def is_speaking(self) -> bool:
-        return self._speaking.is_set() and not self._completed.is_set()
+        return self._speaking.is_set() and not self._completed.done()
 
     def is_completed(self) -> bool:
-        return self._completed.is_set()
+        return self._completed.done()
 
     def wait_for_speaking(self) -> bool:
         while not self._speaking.is_set():
-            if self._completed.is_set():
+            if self._completed.done():
                 return False
             self._speaking.wait(0.1)
         return True
 
     def wait_for_completion(self) -> None:
-        self._completed.wait()
+        self._completed.result()
+
+    async def wait_completed(self) -> None:
+        # Interrupting one waiter must not cancel the shared playback result.
+        await asyncio.shield(asyncio.wrap_future(self._completed))
 
 
 @dataclass

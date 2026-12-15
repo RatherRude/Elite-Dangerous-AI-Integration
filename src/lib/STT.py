@@ -9,6 +9,7 @@ import speech_recognition as sr
 from pysilero_vad import SileroVoiceActivityDetector
 
 from .Audio import PCMInput
+from .Runtime import NotifyingQueue
 from .Logger import bind_usage_recorder
 from .Logger import (
     AudioUsageStats,
@@ -99,16 +100,6 @@ class STTResult:
         return self.text
 
 
-class _ResultQueue(queue.Queue[STTResult]):
-    def __init__(self, notify: Callable[[], None]):
-        super().__init__()
-        self._notify = notify
-
-    def put(self, item: STTResult, block: bool = True, timeout: float | None = None) -> None:
-        super().put(item, block, timeout)
-        self._notify()
-
-
 @final
 class STT:
     def __init__(self, stt_model: STTModel | None, input_device_name, required_word=None):
@@ -120,7 +111,8 @@ class STT:
         self._state_callback: Callable[[], None] | None = None
         self.listening = False
         self._recording = False
-        self.resultQueue: queue.Queue[STTResult] = _ResultQueue(self._notify_state)
+        self.resultQueue = NotifyingQueue[STTResult]()
+        self.resultQueue.on_ready = self._notify_state
         self.stt_model = stt_model
         self._log_usage = bind_usage_recorder(log_stt_usage)
         self.vad = SileroVoiceActivityDetector()

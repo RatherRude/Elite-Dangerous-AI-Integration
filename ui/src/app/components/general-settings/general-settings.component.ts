@@ -19,7 +19,7 @@ import {
 } from "@angular/material/form-field";
 import { MatSlideToggle } from "@angular/material/slide-toggle";
 import { MatOptgroup, MatOption, MatSelect } from "@angular/material/select";
-import { OverlayRuntimeInfo, TauriService, VRCompatibilityState, VRIntegrationAction } from "../../services/tauri.service";
+import { AvailableUpdate, OverlayRuntimeInfo, TauriService, VRCompatibilityState, VRIntegrationAction } from "../../services/tauri.service";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { FormsModule } from "@angular/forms";
 import { MatInputModule } from "@angular/material/input";
@@ -50,7 +50,7 @@ export type GeneralSettingsTarget =
     | "overlay"
     | "actions";
 type AvatarPreviewStateClass = "listening" | "thinking" | "speaking" | "acting";
-type PreflightChecklistItem = "commander" | "input" | "output" | "overlay" | "actions" | "covas";
+type PreflightChecklistItem = "commander" | "input" | "output" | "overlay" | "actions" | "covas" | "update";
 
 @Component({
     selector: "app-general-settings",
@@ -121,6 +121,18 @@ export class GeneralSettingsComponent implements OnDestroy {
     assigningPTTIndex: number | null = null;
     isRefreshingAudioDevices = false;
     activePreflightItem: PreflightChecklistItem = "commander";
+    readonly buildInfo = this.tauriService.buildInfo;
+    readonly availableUpdate$ = this.tauriService.availableUpdate$;
+    readonly stableReleaseSinceBeta$ = this.tauriService.stableReleaseSinceBeta$;
+    readonly canInstallUpdate = this.tauriService.canInstallUpdate;
+
+    get isInstallingUpdate(): boolean {
+        return this.tauriService.isInstallingUpdate;
+    }
+
+    installUpdate(update: AvailableUpdate): void {
+        void this.tauriService.installUpdate(update);
+    }
 
     constructor(
         private configService: ConfigService,
@@ -138,6 +150,9 @@ export class GeneralSettingsComponent implements OnDestroy {
                 this.overlapCount = countReactionOverlaps(this.crewOverviewConfig);
                 this.previewCharacterIndex = null;
                 this.assigningPTTIndex = null;
+                if (config?.cn_autostart && this.buildInfo.channel !== "beta" && this.activePreflightItem === "update") {
+                    this.activePreflightItem = "commander";
+                }
             },
         );
         this.systemSubscription = this.configService.system$.subscribe(
@@ -230,6 +245,14 @@ export class GeneralSettingsComponent implements OnDestroy {
             this.previewCharacterIndex = null;
         }
         this.activePreflightItem = item;
+    }
+
+    get betaBuildAge(): string {
+        if (this.buildInfo.channel !== "beta") return "";
+        const elapsed = Math.max(0, Date.now() - Date.parse(this.buildInfo.builtAt));
+        const days = Math.floor(elapsed / 86_400_000);
+        if (days === 0) return "Less than a day old";
+        return days === 1 ? "1 day old" : `${days} days old`;
     }
 
     get commanderName(): string {
