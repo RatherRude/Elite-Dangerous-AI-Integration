@@ -100,7 +100,7 @@ def test_openai_compatible_speaker_tags_route_separate_conversation_items():
     ])
     text = '[Speaker: Pilot] Ready.\n[Speaker: Standby] No.\n[Speaker: nAv] Course set.'
     assistant.llmModel.generate.return_value = (text, None, ModelUsageStats())
-    assistant.reply_thread({})
+    asyncio.run(assistant.reply({}))
     calls = assistant.tts.say.call_args_list
     assert [call.args[0] for call in calls] == ['Ready.', 'Course set.']
     for call in calls:
@@ -118,7 +118,7 @@ def test_native_provider_owns_dialogue_parsing():
     lines = [LLMResponse(text='The label reads [Speaker: Pilot].', character_name='Nav'),
              LLMResponse(text='Ready.')]
     assistant.llmModel.generate_reply = lambda context: iter(lines)
-    assistant.reply_thread({})
+    asyncio.run(assistant.reply({}))
     for call in assistant.tts.say.call_args_list:
         call.kwargs['on_start']()
     assert [(call.args[1], call.kwargs['character_name'])
@@ -143,7 +143,7 @@ def test_crew_reactions_and_prompt_agree_on_per_character_filters():
     states = {'CurrentStatus': CurrentStatusState()}
     assert assistant.should_reply(states)
     assistant.prompt_generator = PromptGenerator('Wrong', 'Stale profile', [])
-    assistant.reply_thread(states)
+    asyncio.run(assistant.reply(states))
     prompt = assistant.llmModel.generate.call_args.kwargs['messages']
     assert 'Fly for Alex.' in prompt[0]['content'] and 'Guide Alex.' in prompt[0]['content']
     assert '[Speaker: Pilot]' in prompt[0]['content']
