@@ -1392,7 +1392,7 @@ app.whenReady().then(async ()=>{
   let floatingOverlay = null;
   let installingUpdate = false;
   let quittingForUpdate = false;
-  ipcMain.handle('install_windows_update', async (event, tag) => {
+  ipcMain.handle('install_windows_update', async (event, { tag, currentVersion }) => {
     if (!app.isPackaged || process.platform !== 'win32' ||
         event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {
       throw new Error('Installer updates are only available from the Windows desktop app.');
@@ -1407,7 +1407,9 @@ app.whenReady().then(async ()=>{
       const { response } = await dialog.showMessageBox(mainWindow, {
         type: 'question',
         title: 'Install COVAS:NEXT update',
-        message: `Download and install ${tag}?`,
+        message: typeof currentVersion === 'string' && /^v?\d+\.\d+[.,]\d+$/.test(currentVersion)
+          ? `Update COVAS:NEXT? ${currentVersion} → ${tag}`
+          : `Download and install ${tag}?`,
         detail: 'COVAS:NEXT will close after the installer is downloaded and verified.',
         buttons: ['Download and Install', 'Cancel'],
         defaultId: 0,
