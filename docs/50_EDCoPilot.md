@@ -67,3 +67,12 @@ EDCoPilot UI actions are disabled by default. If you enable **Enable EDCoPilot U
 2. Navigate the current EDCoPilot panel by scrolling, going back, or selecting an item.
 
 We strongly recommend enabling only one set of UI actions at a time, either COVAS:NEXT's or EDCoPilot's.
+
+## Customize EDCoPilot's Appearance and Voice
+
+With the integration enabled, open **Characters** and select **Edit** below **EDCoPilot**. EDCoPilot has its own character profile, so you can change how it looks and sounds independently of your main assistant.
+
+1. **Appearance:** Set the display name, avatar and name color that appear in chat.
+2. **Voice:** Open **Voice & processing** to choose a voice, adjust the speaking speed and configure TTS filters and effects.
+3. **Commentary:** Turn on **Read EDCoPilot messages aloud** to hear commentary in the voice you chose. If you also want your assistant to respond to commentary, enable **Let my assistant reply to EDCoPilot**.
+4. Select **Save** to apply your changes.
