@@ -2,7 +2,7 @@ import json
 import platform
 import threading
 from time import sleep
-from typing import Any, Literal, cast
+from typing import Any, Callable, Literal, cast
 
 import openai
 from pydantic import BaseModel
@@ -17,7 +17,6 @@ from ..Screenshot import get_windows_game_window_handle, screenshot_game_window,
 from ..EDKeys import EDKeys
 from ..EventManager import EventManager
 from ..ActionManager import ActionManager
-from ..PromptGenerator import PromptGenerator
 from ..Models import LLMModel, EmbeddingModel
 from ..Projections import get_state_dict, ProjectedStates
 from ..HudColorMatrix import HudColorMatrix
@@ -32,6 +31,7 @@ vision_model_name: str | None = None
 event_manager: EventManager = cast(EventManager, None)
 embedding_model: EmbeddingModel | None = None
 screen_reader_hud_color_matrix: HudColorMatrix | None = None
+screen_reader_debug_directory: str | None = None
 in_system_navigation: bool = False
 
 chat_local_tabbed: bool = False
@@ -473,6 +473,7 @@ def _plotter() -> Plotter:
         prepare_body_request=prepare_body_request,
         spansh_post=_spansh_post,
         enable_in_system_navigation=in_system_navigation,
+        screen_reader_debug_directory=screen_reader_debug_directory,
     )
 
 
@@ -637,17 +638,17 @@ def disembark(args, projected_states):
     setGameWindowActive()
     current_status = get_state_dict(projected_states, 'CurrentStatus')
     flags = current_status.get('flags', {})
-    if not flags.get('Landed'):
-        return "Impossible because the ship isn't currently landed."
+    if not flags.get('Landed') and not flags.get('Docked'):
+        return "Impossible because the ship isn't currently landed or docked."
     if current_status.get('GuiFocus') != 'RolePanel':
         keys.send('UIFocus')
         keys.send('FocusRadarPanel')
     keys.send('CyclePreviousPanel', repeat=3)
     keys.send('UI_Right')
     keys.send('UI_Select')
-
+    timeout = flags.get('Docked')
     try:
-        event_manager.wait_for_condition('CurrentStatus', lambda s: s.flags2 is not None and s.flags2.OnFoot, 20)
+        event_manager.wait_for_condition('CurrentStatus', lambda s: s.flags2 is not None and s.flags2.OnFoot, )
     except TimeoutError:
         return 'Failed to disembark.'
     return 'Disembarked.'
@@ -673,11 +674,34 @@ def eject_all_cargo(args, projected_states):
 
 
 def landing_gear_toggle(args, projected_states):
+    action = args.get('action', 'toggle')
+    if action not in ('deploy', 'retract', 'toggle'):
+        raise ValueError("Landing gear action must be deploy, retract, or toggle.")
+
+    current_status = get_state_dict(projected_states, 'CurrentStatus')
+    gear_down = current_status.get('flags', {}).get('LandingGearDown')
+    if not isinstance(gear_down, bool):
+        raise RuntimeError("Landing gear status is unavailable. Cannot safely change landing gear.")
+
+    target_down = not gear_down if action == 'toggle' else action == 'deploy'
+    target_state = 'deployed' if target_down else 'retracted'
+    if gear_down == target_down:
+        return f"Landing gear already {target_state}. No changes."
+
     checkStatus(projected_states, {'Docked': True, 'Landed': True, 'Supercruise': True})
     setGameWindowActive()
     keys.send('LandingGearToggle')
-    current_status = get_state_dict(projected_states, 'CurrentStatus')
-    return f"Landing gear {'deployed ' if not current_status.get('flags', {}).get('LandingGearDown') else 'retracted'}"
+
+    try:
+        event_manager.wait_for_condition(
+            'CurrentStatus', lambda s: s.flags.LandingGearDown == target_down, 5
+        )
+    except TimeoutError as exc:
+        raise TimeoutError(
+            f"Landing gear {target_state} was not confirmed by the game within 5 seconds."
+        ) from exc
+
+    return f"Landing gear {target_state}."
 
 
 def use_shield_cell(args, projected_states):
@@ -1451,7 +1475,7 @@ def target_subsystem(args, projected_states):
     return f"The submodule {args['subsystem']} is being targeted."
 
 
-def register_actions(actionManager: ActionManager, eventManager: EventManager, promptGenerator: PromptGenerator ,llmModel: LLMModel,
+def register_actions(actionManager: ActionManager, eventManager: EventManager, generate_status_message: Callable[[ProjectedStates], str], llmModel: LLMModel,
                      visionModel: LLMModel | None, visionModelName: str | None,
                      embeddingModel: EmbeddingModel | None,
                      edKeys: EDKeys, discovery_primary_var_flag: bool = True, discovery_firegroup_var_flag: int = 1,
@@ -2080,18 +2104,25 @@ def register_actions(actionManager: ActionManager, eventManager: EventManager, p
         "purge cargo": {},
     })
 
-    actionManager.registerAction('landingGearToggle', "Deploy or retract the landing gear: gear down for landing or gear up for flight.", {
+    actionManager.registerAction('landingGearToggle', "Deploy, retract, or toggle the landing gear.", {
         "type": "object",
-        "properties": {}
+        "properties": {
+            "action": {
+                "type": "string",
+                "description": "Requested landing gear operation",
+                "enum": ["deploy", "retract", "toggle"],
+                "default": "toggle"
+            }
+        }
     }, landing_gear_toggle, ['mainship','nomad'], permission='landingGearToggle', cache_prefill={
         "landing gear": {},
         "gear": {},
-        "deploy gear": {},
-        "retract gear": {},
-        "landing gear up": {},
-        "landing gear down": {},
-        "gear up": {},
-        "gear down": {},
+        "deploy gear": {"action": "deploy"},
+        "retract gear": {"action": "retract"},
+        "landing gear up": {"action": "retract"},
+        "landing gear down": {"action": "deploy"},
+        "gear up": {"action": "retract"},
+        "gear down": {"action": "deploy"},
     })
 
     actionManager.registerAction('useShieldCell', "Activate a shield cell bank (SCB) to replenish the ship's active shields.", {
@@ -2669,7 +2700,7 @@ def register_actions(actionManager: ActionManager, eventManager: EventManager, p
 
     register_web_actions(
         actionManager, eventManager,
-        promptGenerator, agent_llm_model,
+        generate_status_message, agent_llm_model,
         embedding_model,
         agent_llm_max_tries
     )
@@ -2681,7 +2712,7 @@ def register_actions(actionManager: ActionManager, eventManager: EventManager, p
     if overlay_show_hud:
         register_genui_actions(
             actionManager, eventManager,
-            promptGenerator, agent_llm_model,
+            agent_llm_model,
             agent_llm_max_tries
         )
 

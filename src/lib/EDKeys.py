@@ -197,6 +197,7 @@ class EDKeys:
         self.start_values_mismatch = False
         self.selected_start_profile = None
         self.start_profile_bindings_missing = False
+        self._stop = threading.Event()
         self.watch_thread = threading.Thread(target=self._watch_bindings_thread, daemon=True)
         self.watch_thread.start()
 
@@ -563,10 +564,14 @@ class EDKeys:
         elif binding.get("type") == "mouse_button":
             ReleaseMouseButton(binding["button"])
 
+    def close(self) -> None:
+        self._stop.set()
+        self.watch_thread.join()
+
     def _watch_bindings_thread(self):
         """Thread that monitors for changes in the keybindings file"""
         backoff = 1
-        while True:
+        while not self._stop.is_set():
             try:
                 self._watch_bindings()
             except Exception as e:
@@ -576,13 +581,13 @@ class EDKeys:
                     e,
                     traceback.format_exc(),
                 )
-                sleep(backoff)
+                self._stop.wait(backoff)
                 log("info", "Attempting to restart keybindings monitor after failure")
                 backoff *= 2
 
     def _watch_bindings(self):
         """Monitors the keybindings file for changes and reloads when necessary"""
-        while True:
+        while not self._stop.is_set():
             previous_start_file = self.latest_start_file
             previous_start_mtime = self.latest_start_mtime
             latest_bindings, mtime = self.get_latest_keybinds()
@@ -601,4 +606,4 @@ class EDKeys:
                     "Keybindings file changed, reloaded bindings from",
                     self.latest_bindings_file,
                 )
-            sleep(1)
+            self._stop.wait(1)

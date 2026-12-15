@@ -1,25 +1,24 @@
 import datetime
 import math
-from typing import cast, Any, List, Dict
+from collections import Counter
+from functools import partial
+from typing import Callable, cast, Any, List, Dict
 
 import requests
 import yaml
 import traceback
 import sys
 
-from ..PromptGenerator import PromptGenerator
 from .data import *
 from ..ActionManager import ActionManager
 from ..EventManager import EventManager
 from ..Logger import log, PromptUsageStats, log_llm_usage
-from ..Models import LLMModel, EmbeddingModel
+from ..Models import LLMModel, EmbeddingModel, create_embedding_with_usage
 from ..Projections import get_state_dict, ProjectedStates
 
 llm_model: LLMModel = cast(LLMModel, None)
 embedding_model: EmbeddingModel = cast(EmbeddingModel, None)
 event_manager: EventManager = cast(EventManager, None)
-prompt_generator: PromptGenerator = cast(PromptGenerator, None)
-agent_max_tries: int = 7
 
 
 def extract_http_error_details(response):
@@ -103,7 +102,7 @@ def format_web_request_error(action_name, error, response=None):
 def web_search_agent(
         obj,
         projected_states,
-        prompt_generator,
+        status_message: Callable[[ProjectedStates], str],
         llm_model: LLMModel | None = None,
         max_loops: int = 7,
      ):
@@ -371,7 +370,7 @@ def web_search_agent(
 
     messages: List[Dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": f"Current game state is:\n{prompt_generator.generate_status_message(projected_states)}\n\nUser query: {query}"}
+        {"role": "user", "content": f"Current game state is:\n{status_message(projected_states)}\n\nUser query: {query}"}
     ]
 
     for iter in range(max_loops):
@@ -470,16 +469,6 @@ def web_search_agent(
             )
 
     return "The request could not be completed within the allowed number of steps."
-
-def web_search(obj, projected_states):
-    res = yield from web_search_agent(
-        obj,
-        projected_states,
-        prompt_generator=prompt_generator,
-        llm_model=llm_model,
-        max_loops=agent_max_tries,
-    )
-    return res
 
 # returns summary of galnet news
 def get_galnet_news(obj, projected_states):
@@ -1856,7 +1845,9 @@ def remember_memories(obj, projected_states):
         log('warn', 'Embeddings model not configured, cannot search memories.')
         return 'Unable to search memories, please configure the embedding model.'
 
-    (model_name, embedding) = embedding_model.create_embedding(query)
+    (model_name, embedding) = create_embedding_with_usage(
+        embedding_model, query, context="memory_search",
+    )
 
     results = event_manager.long_term_memory.search(query, model_name, embedding, n=k)
 
@@ -2141,6 +2132,15 @@ def filter_station_response(request, response, unfiltered_results=None):
             "is_planetary": result["is_planetary"]
         }
 
+        for field in ("allegiance", "government", "controlling_minor_faction"):
+            if field in result:
+                filtered_result[field] = result[field]
+        if "economies" in result:
+            filtered_result["economies"] = "/".join(
+                economy["name"] for economy in result["economies"] or []
+                if economy.get("name")
+            )
+
         if "market" in result:
             if unfiltered_markets:
                 filtered_result["market"] = result["market"]
@@ -2371,7 +2371,10 @@ def filter_system_response(request, response):
             filtered_system["power_state"] = system.get("power_state", "None")
         filtered_system["distance"] = system.get("distance")
         filtered_system["body_count"] = system.get("body_count", 0)
-        filtered_system["station_count"] = len(system.get("stations", []))
+        filtered_system["station_count"] = sum(
+            station.get("type") != "Drake-Class Carrier"
+            for station in system.get("stations", []) or []
+        )
         filtered_system["population"] = system.get("population", 0)
         # Only add government if it was requested
         if "government" in request_filters and "government" in system and system["government"]:
@@ -2531,22 +2534,30 @@ def filter_body_response(request, response):
         filtered_body["name"] = body.get("name")
         filtered_body["subtype"] = body.get("subtype")
         filtered_body["system_name"] = body.get("system_name")
-        # landmark_subtype
-        if "landmark_subtype" in request_filters:
-            if "landmark_subtype" in body and body["landmarks"]:
-                filtered_landmarks = [
-                    {
-                        "latitude": landmark["latitude"],
-                        "longitude": landmark["longitude"],
-                        "subtype": landmark["subtype"],
-                        "type": landmark["type"],
-                        "variant": landmark["variant"]
-                    }
-                    for landmark in body.get("landmarks", [])
-                    if landmark["subtype"] in request_filters["landmark_subtype"]
-                ]
+        filtered_body["is_landable"] = body.get("is_landable", False)
+        if filtered_body["is_landable"]:
+            for field in ("surface_pressure", "surface_temperature", "gravity"):
+                value = body.get(field)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    filtered_body[field] = round(value, 3)
 
-                filtered_body["landmarks"] = filtered_landmarks
+        if body.get("type") == "Star":
+            # Spansh includes a numeric subclass, for example K1 or M2.5.
+            spectral_class = (body.get("spectral_class") or "").upper().rstrip("0123456789.")
+            filtered_body["is_scoopable"] = spectral_class in {"A", "B", "F", "G", "K", "M", "O"}
+
+        if "genuses" in body:
+            filtered_body["genuses"] = body["genuses"]
+        if "landmarks" in body:
+            landmark_counts = Counter(
+                landmark.get("subtype") or landmark.get("type")
+                for landmark in body["landmarks"] or []
+                if landmark.get("subtype") or landmark.get("type")
+            )
+            filtered_body["landmarks"] = ", ".join(
+                f"{count}x {name}" if count > 1 else name
+                for name, count in landmark_counts.items()
+            )
 
         # rings information
         if "ring_signals" in request_filters:
@@ -2690,16 +2701,14 @@ def body_finder(obj, projected_states):
 
 
 def register_web_actions(actionManager: ActionManager, eventManager: EventManager, 
-                        promptGenerator: PromptGenerator,
+                         generate_status_message: Callable[[ProjectedStates], str],
                          llmModel: LLMModel | None,
                          embeddingModel: EmbeddingModel | None,
                          agentMaxTries: int = 7):
-    global event_manager, llm_model, embedding_model, prompt_generator, agent_max_tries
+    global event_manager, llm_model, embedding_model
     event_manager = eventManager
-    prompt_generator = promptGenerator
     llm_model = cast(LLMModel, llmModel)
     embedding_model = cast(EmbeddingModel, embeddingModel)
-    agent_max_tries = agentMaxTries
 
     actionManager.registerAction(
         'web_search_agent',
@@ -2714,7 +2723,7 @@ def register_web_actions(actionManager: ActionManager, eventManager: EventManage
             },
             "required": ["query"]
         },
-        web_search,
+        partial(web_search_agent, status_message=generate_status_message, llm_model=llmModel, max_loops=agentMaxTries),
         'web',
         input_template=lambda i, s: f"Searching: {i.get('query', '')}",
     )

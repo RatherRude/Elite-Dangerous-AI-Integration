@@ -86,12 +86,22 @@ class QuestEvent(Event[Literal['quest']]):
     content: dict[str, object]
     kind: Literal['quest'] = 'quest'
 
+    @property
+    def audio_action(self) -> str | None:
+        action = self.content.get("action") if isinstance(self.content, dict) else None
+        if isinstance(action, str) and action in ("play_sound", "npc_message"):
+            return action
+        return None
+
 
 @dataclass(kw_only=True)
 class PluginEvent(Event[Literal['plugin']]):
     plugin_event_content: Any
     plugin_event_name: str
     kind: Literal['plugin'] = 'plugin'
+    plugin_guid: str | None = None
+    plugin_character_id: str | None = None
+    has_conversation_line: bool = False
 
 
 @dataclass(kw_only=True)
@@ -99,6 +109,12 @@ class ConversationEvent(Event[ConversationEventKind]):
     content: str
     reasons: list[str] | None = None
     kind: ConversationEventKind
+    character_name: str | None = None
+    character_color: str | None = None
+    avatar_url: str | None = None
+    plugin_guid: str | None = None
+    plugin_character_id: str | None = None
+    plugin_event_name: str | None = None
 
 
 @dataclass(kw_only=True)

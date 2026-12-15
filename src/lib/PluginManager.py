@@ -2,17 +2,21 @@ import traceback
 import importlib
 import json
 import os
+import threading
+from copy import deepcopy
 
 import sys
-from typing import Self
+from typing import Self, cast
 
-from lib.Config import Config, save_config
+from lib.Config import Character, Config, save_config
 
-from .PluginSettingDefinitions import PluginSettings, ModelProviderDefinition, ParagraphSetting, SettingsGrid, ErrorSetting
+from .PluginSettingDefinitions import (
+    PluginSettings, ModelProviderDefinition, ParagraphSetting, SettingsGrid, ErrorSetting, settings_fields,
+)
 from .Logger import log
 from .UI import emit_message
 
-from .PluginBase import PluginBase, PluginManifest
+from .PluginBase import PluginBase, PluginManifest, PluginCharacter
 from .Models import LLMModel, STTModel, TTSModel, EmbeddingModel
 
 from typing import TYPE_CHECKING
@@ -38,6 +42,7 @@ class PluginManager:
         self.PLUGIN_FOLDER: str = "plugins"
         self.PLUGIN_DEPENDENCIES_FOLDER: str = "deps"
         self.config = config
+        self._metadata_lock = threading.RLock()
 
         # Add the plugin folder to sys.path
         # This allows us to import plugins as packages.
@@ -60,10 +65,124 @@ class PluginManager:
             plugin.migrate_settings(plugin.settings, settings_version)
             settings_version += 1
             plugin.settings['settings_version'] = settings_version
+        if plugin.character_config is not None:
+            self._initialize_plugin_characters(plugin)
         if plugin.settings != previous_settings:
             self.config.setdefault('plugin_settings', {})[guid] = plugin.settings
             self.settings_migrated = True
         return plugin
+
+    @staticmethod
+    def _declarations(plugin: PluginBase) -> dict[str, PluginCharacter]:
+        declared = plugin.character_config
+        if isinstance(declared, PluginCharacter):
+            return {'default': declared}
+        return declared or {}
+
+    def _initialize_plugin_characters(self, plugin: PluginBase) -> None:
+        guid = plugin.plugin_manifest.guid
+        declarations = self._declarations(plugin)
+        if not guid.strip() or any(
+            not isinstance(key, str) or not key.strip() or not isinstance(value, PluginCharacter)
+            for key, value in declarations.items()
+        ):
+            raise ValueError('Plugin characters require a plugin GUID and non-empty character IDs')
+        rows = self.config.setdefault('characters', [])
+        resolved = {}
+        for key, definition in declarations.items():
+            stored = next((row for row in rows if row.get('plugin_guid') == guid
+                           and row.get('plugin_character_id') == key), None)
+            defaults = {
+                field['key']: deepcopy(field['default_value'])
+                for grid in definition.settings_config for field in settings_fields(grid['fields'])
+                if 'default_value' in field
+            }
+            profile = {
+                'name': definition.name, 'avatar': definition.avatar, 'color': definition.color,
+                'tts_voice_settings': {}, 'tts_postprocessing': {}, 'tts_speed': '1.0',
+                **(stored if stored is not None else plugin.initial_character_profile(key, self.config)),
+                'plugin_guid': guid, 'plugin_character_id': key,
+            }
+            settings = profile.get('plugin_settings', {})
+            profile['plugin_settings'] = {**settings, guid: {**defaults, **settings.get(guid, {})}}
+            if stored is None:
+                rows.append(cast(Character, profile))
+                self.settings_migrated = True
+            elif stored != profile:
+                stored.update(cast(Character, profile))
+                self.settings_migrated = True
+            resolved[key] = deepcopy(profile)
+        plugin.characters = resolved
+        plugin.character = resolved.get('default') if isinstance(plugin.character_config, PluginCharacter) else None
+
+    def _character_configs(self) -> list[dict]:
+        result = []
+        for plugin in self.plugin_list.values():
+            for key, definition in self._declarations(plugin).items():
+                if key not in plugin.characters:
+                    continue
+                try:
+                    active = plugin.is_character_active(key)
+                except Exception as error:
+                    log('error', f'Failed to check character availability for {key}: {error}')
+                    active = False
+                result.append({
+                    'plugin_guid': plugin.plugin_manifest.guid, 'plugin_character_id': key,
+                    'active': active, 'settings_config': definition.settings_config,
+                    'default_avatar': definition.avatar, 'description': definition.description,
+                })
+        return result
+
+    def update_plugin_character(self, guid: str, character_id: str, patch: dict) -> bool:
+        if not isinstance(guid, str) or not isinstance(character_id, str) or not isinstance(patch, dict):
+            return False
+        plugin = next((p for p in self.plugin_list.values() if p.plugin_manifest.guid == guid), None)
+        if plugin is None or character_id not in plugin.characters:
+            return False
+        rows = self.config['characters']
+        index = next((i for i, row in enumerate(rows) if row.get('plugin_guid') == guid
+                      and row.get('plugin_character_id') == character_id), None)
+        if index is None:
+            return False
+        previous = rows[index]
+        shared = (
+            'name', 'avatar', 'tts_voice_settings', 'tts_postprocessing', 'tts_speed',
+            'tts_environment_damage_effects_var', 'tts_environment_helmet_effects_var',
+            'tts_environment_srv_effects_var',
+        )
+        updated = {**previous, **{k: patch[k] for k in shared if k in patch}}
+        if 'plugin_settings' in patch:
+            settings = patch['plugin_settings']
+            if not isinstance(settings, dict) or not isinstance(settings.get(guid), dict):
+                return False
+            definition = self._declarations(plugin)[character_id]
+            keys = {field['key'] for grid in definition.settings_config for field in settings_fields(grid['fields'])}
+            values = {k: v for k, v in settings[guid].items() if k in keys}
+            old = previous['plugin_settings']
+            updated['plugin_settings'] = {**old, guid: {**old[guid], **values}}
+        if updated == previous:
+            return True
+        new_rows = rows.copy()
+        new_rows[index] = cast(Character, updated)
+        candidate = self.config.copy()
+        candidate['characters'] = new_rows
+        try:
+            save_config(candidate)
+        except Exception as error:
+            log('error', f'Failed to save character {character_id}: {error}')
+            return False
+        self.config['characters'] = new_rows
+        plugin.characters[character_id] = deepcopy(updated)
+        if isinstance(plugin.character_config, PluginCharacter):
+            plugin.character = plugin.characters['default']
+        emit_message('config', config=self.config)
+        try:
+            plugin.on_character_changed(character_id)
+        except Exception as error:
+            log('error', f'Failed to notify plugin of character update: {error}')
+        # A character setting can also control another speaker's availability.
+        self._broadcast_settings()
+        return True
 
     def load_plugin_module(self, manifest: 'PluginManifest', file_path: str) -> 'PluginBase':
         # Get the module name from file name
@@ -203,6 +322,7 @@ class PluginManager:
         
         for module in self.plugin_list.values():
             log('debug', f"Registering Settings for {module.plugin_manifest.name}")
+            module.notify_settings_updated = lambda plugin=module: self._publish_plugin_settings(plugin)
             
             # Register plugin settings config
             try:
@@ -265,20 +385,74 @@ class PluginManager:
 
         self._persist_migrated_settings()
 
-        # Broadcast settings configs to UI
+        self._broadcast_settings()
+        self._notify_settings_changed()
+        self.broadcast_model_providers()
+
+    def _broadcast_settings(self) -> None:
         emit_message(
             "plugin_settings_configs",
             plugin_settings_configs=self.plugin_settings_configs,
+            character_configs=self._character_configs(),
             has_plugin_settings=(len(self.plugin_settings_configs) > 0),
         )
         
-        # Broadcast model providers to UI
+    def broadcast_model_providers(self) -> None:
         emit_message("plugin_model_providers", providers=self.plugin_model_providers)
+
+    def _publish_plugin_settings(self, plugin: PluginBase):
+        """Publish asynchronously refreshed plugin UI metadata without config hooks."""
+        with self._metadata_lock:
+            guid = plugin.plugin_manifest.guid
+            if plugin.settings_config is not None:
+                self.plugin_settings_configs[guid] = deepcopy(plugin.settings_config)
+            self.plugin_model_providers = [p for p in self.plugin_model_providers if p['plugin_guid'] != guid] + [
+                {**deepcopy(provider), 'plugin_guid': guid, 'is_builtin': guid in self.builtin_plugin_guids}
+                for provider in plugin.model_providers or []
+            ]
+            self._broadcast_settings()
+            self.broadcast_model_providers()
+
+    def _notify_settings_changed(self) -> bool:
+        """Expose selected provider IDs before notifying plugins of configuration."""
+        before = deepcopy(self.plugin_model_providers)
+        plugins = {plugin.plugin_manifest.guid: plugin for plugin in self.plugin_list.values()}
+        for plugin in plugins.values():
+            plugin.active_model_providers = {}
+        for slot, kind in (
+            ('llm', 'llm'), ('agent_llm', 'llm'), ('vision', 'vlm'),
+            ('stt', 'stt'), ('tts', 'tts'), ('embedding', 'embedding'),
+        ):
+            reference = self.config.get(f'{slot}_provider', '')
+            for provider in self.plugin_model_providers:
+                if (reference == f"plugin:{provider['plugin_guid']}:{provider['id']}"
+                        and provider['kind'] == kind
+                        and ('slots' not in provider or slot in provider['slots'])):
+                    plugin = plugins.get(provider['plugin_guid'])
+                    if plugin is not None:
+                        plugin.active_model_providers[slot] = provider['id']
+        for plugin in plugins.values():
+            try:
+                plugin.on_settings_changed()
+            except Exception as e:
+                log('error', f"Failed to notify settings change for {plugin.plugin_manifest.name}: {e}")
+
+        with self._metadata_lock:
+            # Hooks may replace provider dictionaries or update nested settings fields.
+            for index, provider in enumerate(self.plugin_model_providers):
+                plugin = plugins.get(provider['plugin_guid'])
+                if plugin is not None:
+                    updated = next((p for p in plugin.model_providers or [] if p['id'] == provider['id']), None)
+                    if updated is not None:
+                        self.plugin_model_providers[index] = {
+                            **updated, 'plugin_guid': provider['plugin_guid'], 'is_builtin': provider['is_builtin'],
+                        }
+        return before != self.plugin_model_providers
 
     def _persist_migrated_settings(self) -> None:
         if self.settings_migrated:
-            emit_message("config", config=self.config)
             save_config(self.config)
+            emit_message("config", config=self.config)
             self.settings_migrated = False
 
     def on_settings_changed(self, new_config: Config):
@@ -296,6 +470,14 @@ class PluginManager:
             except Exception as e:
                 log('error', f"Failed to execute on_settings_changed hook for {module.plugin_manifest.name}: {e}")
         self._persist_migrated_settings()
+        self._publish_character_availability()
+        if self._notify_settings_changed():
+            self.broadcast_model_providers()
+
+    def _publish_character_availability(self) -> None:
+        """Publish current availability without changing saved profiles."""
+        if any(plugin.character_config for plugin in self.plugin_list.values()):
+            self._broadcast_settings()
 
     def on_settings_button(self, plugin_guid: str, key: str):
         """Route a plugin settings button click to its owning plugin."""
@@ -309,8 +491,44 @@ class PluginManager:
             return
         try:
             plugin.on_settings_button(key)
+            if plugin.character_config:
+                self._broadcast_settings()
         except Exception as e:
             log('error', f"Plugin settings button '{key}' raised an exception: {e}")
+
+    def search_settings_options(self, data: dict):
+        """Validate callback ownership and bound both the query and response size."""
+        request_id = data.get('request_id')
+        options, error = [], None
+        try:
+            guid, callback, query = data.get('plugin_guid'), data.get('callback'), data.get('query')
+            if not all(isinstance(value, str) for value in (request_id, guid, callback, query)) or len(query) > 256:
+                raise ValueError('Invalid search request')
+            plugin = next((p for p in self.plugin_list.values() if p.plugin_manifest.guid == guid), None)
+            if plugin is None:
+                raise ValueError('Unknown plugin')
+            grids = list(plugin.settings_config['grids'] if plugin.settings_config else [])
+            for provider in plugin.model_providers or []:
+                grids.extend(provider['settings_config'])
+                grids.extend(provider.get('voice_settings_config', []))
+            field = next((field for grid in grids for field in settings_fields(grid['fields'])
+                          if ((field['type'] == 'search_select' and field['search_callback'] == callback)
+                              or (field['type'] == 'select' and field.get('custom_search_callback') == callback))), None)
+            if field is None:
+                raise ValueError('Unknown search callback')
+            limit = max(1, min(50, int(field.get('result_limit', 10))))
+            seen = set()
+            for option in plugin.search_settings_options(callback, query, limit):
+                if (isinstance(option, dict) and isinstance(option.get('value'), str)
+                        and isinstance(option.get('label'), str) and option['value'] not in seen):
+                    seen.add(option['value'])
+                    options.append({'key': option['value'], 'value': option['value'],
+                                    'label': option['label'], 'disabled': bool(option.get('disabled', False))})
+                if len(options) >= limit:
+                    break
+        except Exception:
+            options, error = [], 'Unable to search options.'
+        emit_message('plugin_search_results', request_id=request_id, options=options, error=error)
 
     def on_chat_start(self, helper: 'PluginHelper'):
         """
@@ -322,6 +540,7 @@ class PluginManager:
                 module.on_chat_start(helper)
             except Exception as e:
                 log('error', f"Failed to execute on_chat_start hook for {module.plugin_manifest.name}: {e}")
+        self._publish_character_availability()
 
     def on_chat_stop(self, helper: 'PluginHelper'):
         """
@@ -333,6 +552,7 @@ class PluginManager:
                 module.on_chat_stop(helper)
             except Exception as e:
                 log('error', f"Failed to execute on_chat_stop hook for {module.plugin_manifest.name}: {e}")
+        self._publish_character_availability()
 
     def create_plugin_model(self, plugin_guid: str, provider_id: str, expected_kind: str) -> LLMModel | STTModel | TTSModel | EmbeddingModel | None:
         """
@@ -388,6 +608,9 @@ class PluginManager:
             log('error', f"Plugin {plugin.plugin_manifest.name} returned wrong model type for '{provider_id}': expected {expected_kind}, got {type(model).__name__}")
             return None
         
+        if isinstance(model, (LLMModel, STTModel, TTSModel, EmbeddingModel)):
+            model.plugin_name = plugin.plugin_manifest.name
+
         log('info', f"Created {expected_kind} model '{provider_id}' from plugin {plugin.plugin_manifest.name}")
         return model
 

@@ -1,19 +1,21 @@
+from copy import copy
 from datetime import timedelta, datetime, timezone
 from functools import lru_cache
-from typing import Any, Callable, cast, Dict, Union, List, Optional
-from pathlib import Path
+from typing import Any, cast, Dict, Union, List, Optional
 import random
 import math
 
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 import yaml
-import requests
 import humanize
 import json
 
 from .Projections import get_state_dict, ProjectedStates
-from .Database import QuestDatabase
+from .projections.loadout import VOICE_DAMAGE_THRESHOLD
+from .CharacterManager import CharacterManager
+from .PluginHooks import PluginHooks
+from .Reply import ReplyContext, StatusContext
 
 from .EventModels import (
     ApproachBodyEvent, ApproachSettlementEvent, BookTaxiEvent, BountyEvent, BuyExplorationDataEvent, CommanderEvent, CommitCrimeEvent,
@@ -34,13 +36,13 @@ from .EventModels import (
 )
 
 from .Projections import LocationState, MissionsState, ShipInfoState, NavInfo, TargetState, CurrentStatus, CargoState
-from .SystemDatabase import SystemDatabase
 
 from .EDJournal import *
 from .Event import (
     GameEvent,
     Event,
     ConversationEvent,
+    PluginEvent,
     MemoryEvent,
     StatusEvent,
     ToolEvent,
@@ -56,6 +58,9 @@ DockingTimeoutEvent = dict
 LocationEvent = dict
 NavRouteEvent = dict
 
+NAV_ROUTE_LIMIT = 20
+
+
 class PromptGenerator:
     previous_prompt_json = ''
 
@@ -67,16 +72,21 @@ class PromptGenerator:
         lower = min(80, math.floor(health * 5) * 20)
         return f"between {lower}% and {lower + 20}% (journal updates in 20% steps; exact current value unavailable)"
     
-    def __init__(self, commander_name: str, character_prompt: str, important_game_events: list[str], system_db: SystemDatabase, weapon_types: list[dict] | None = None, disabled_game_events: list[str] | None = None):
-        self.registered_prompt_event_handlers: list[Callable[[Event], str|None]] = []
-        self.registered_status_generators: list[Callable[[ProjectedStates], list[tuple[str, Any]]]] = []
+    def __init__(
+        self,
+        commander_name: str,
+        character_prompt: str | CharacterManager,
+        important_game_events: list[str],
+        weapon_types: list[dict] | None = None,
+        disabled_game_events: list[str] | None = None,
+        *, plugin_hooks: PluginHooks | None = None,
+    ):
+        self.plugin_hooks = plugin_hooks if plugin_hooks is not None else PluginHooks()
         self.commander_name = commander_name
         self.character_prompt = character_prompt
         self.important_game_events = important_game_events
         self.disabled_game_events = disabled_game_events if disabled_game_events is not None else []
-        self.system_db = system_db
         self.weapon_types: list[dict] = weapon_types if weapon_types is not None else []
-        self.quest_db = QuestDatabase()
 
         # Pad map for station docking positions
         self.pad_map = {
@@ -2379,6 +2389,12 @@ class PromptGenerator:
         if event_name == "InDockingRange":
             return f"{self.commander_name}'s ship is now close enough to the station to make a docking request."
 
+        if event_name == "VoiceDamaged":
+            return f"{self.commander_name}'s voice module has been damaged; your speech output is distorted."
+
+        if event_name == "VoiceRepaired":
+            return f"{self.commander_name}'s voice module has been repaired; damage-related speech distortion has cleared."
+
         if event_name == "DockingComputerDocking":
             return f"{self.commander_name}'s ship has initiated automated docking computer"
 
@@ -2527,7 +2543,11 @@ class PromptGenerator:
         # log('info', f'ignored event', event)
         return None
 
-    def conversation_message(self, event: ConversationEvent):
+    @staticmethod
+    def conversation_message(event: ConversationEvent) -> dict[str, str]:
+        if event.kind == 'assistant' and event.plugin_guid:
+            name = (event.character_name or '').strip() or 'Unknown'
+            return {"role": "user", "content": f"[Character dialogue] {name} said: {event.content}"}
         return {"role": event.kind, "content": event.content}
 
     def quest_conversation_message(self, event: QuestEvent):
@@ -2967,58 +2987,11 @@ class PromptGenerator:
 
         return active_mode, status_info
 
-    def _get_active_quest_entries(self) -> list[dict[str, Any]]:
-        quest_states = [state for state in self.quest_db.get_all() if state["active"]]
-        if not quest_states:
-            return []
-        catalog = self._load_quest_catalog()
-        entries: list[dict[str, Any]] = []
-        for state in quest_states:
-            quest_def = catalog.get(state["quest_id"])
-            if not quest_def:
-                continue
-            stage_def = self._find_stage_def(quest_def, state["stage_id"])
-            quest_title = quest_def.get("title", state["quest_id"])
-            quest_description = quest_def.get("description")
-            stage_title = stage_def.get("description") if stage_def else state["stage_id"]
-            instructions = stage_def.get("instructions") if stage_def else None
-            entry: dict[str, Any] = {
-                "Quest": quest_title,
-                "Stage": stage_title or state["stage_id"],
-            }
-            if quest_description:
-                entry["Description"] = quest_description
-            if instructions:
-                entry["Instructions"] = instructions
-            entries.append(entry)
-        return entries
-
-    def _find_stage_def(self, quest_def: dict[str, Any], stage_id: str) -> dict[str, Any] | None:
-        for stage in quest_def.get("stages", []):
-            if isinstance(stage, dict) and stage.get("id") == stage_id:
-                return stage
-        return None
-
-    def _load_quest_catalog(self) -> dict[str, dict[str, Any]]:
-        quests_path = Path(__file__).resolve().parent.parent / "data" / "quests.yaml"
-        try:
-            with quests_path.open("r", encoding="utf-8") as handle:
-                data = yaml.safe_load(handle) or {}
-        except Exception:
-            return {}
-        raw_quests = data.get("quests", [])
-        if not isinstance(raw_quests, list):
-            return {}
-        quests: dict[str, dict[str, Any]] = {}
-        for quest in raw_quests:
-            if not isinstance(quest, dict):
-                continue
-            quest_id = quest.get("id")
-            if isinstance(quest_id, str):
-                quests[quest_id] = quest
-        return quests
-
-    def generate_status_message(self, projected_states: ProjectedStates, search_agent_context: bool = False):
+    def generate_status_message(
+        self, projected_states: ProjectedStates, search_agent_context: bool = False, *,
+        context: StatusContext | None = None, plugin_status: list[tuple[str, Any]] | None = None,
+    ) -> str:
+        context = context or StatusContext()
         status_entries: list[tuple[str, Any]] = []
 
         current_status = get_state_dict(projected_states, 'CurrentStatus')
@@ -3199,9 +3172,12 @@ class PromptGenerator:
                 elif backpack_summary:
                     status_entries.append(("Suit Backpack Contents", backpack_summary))
 
+        loadout_info = get_state_dict(projected_states, 'Loadout')
+        voice_health = loadout_info.get('VoiceHealth')
+        if isinstance(voice_health, (int, float)) and voice_health <= VOICE_DAMAGE_THRESHOLD:
+            ship_display['Voice Module Damaged'] = 'Yes'
+
         if active_mode == 'Main ship':
-            # Get the ship loadout information
-            loadout_info = get_state_dict(projected_states, 'Loadout')
             ship_display['Hull integrity'] = self.format_hull_health(loadout_info.get('HullHealth'))
             if loadout_info:
                 # Create comprehensive ship loadout display focusing only on modules
@@ -3276,7 +3252,7 @@ class PromptGenerator:
         status_entries.append(("Main Ship", ship_display))
 
         # Get location info
-        location_info = get_state_dict(projected_states, 'Location')
+        location_info = get_state_dict(projected_states, 'Location').copy()
         
         # Process location info
         if location_info:
@@ -3287,22 +3263,14 @@ class PromptGenerator:
             system_powers = location_info.pop('Powers', None)
             system_factions = location_info.pop('Factions', None)
             
-            # Direct lookup from system database instead of SystemInfo projection
-            if system_name:
-                # Get system info from system database
-                raw_system_info = self.system_db.get_system_info(system_name, async_fetch=True)
-                if raw_system_info and not isinstance(raw_system_info, str):
-                    system_info = self.format_system_info(raw_system_info)
-
-                # Get stations from system database
+            local_system = context.systems.get(system_name)
+            if local_system:
+                system_info = self.format_system_info(local_system)
                 if not search_agent_context:
-                    stations_data = self.system_db.get_stations(system_name)
-                    if stations_data:
-                        stations_info = self.format_stations_data(stations_data)
-
-                    bodies_data = self.system_db.get_bodies(system_name)
-                    if bodies_data:
-                        bodies_info = self.format_bodies_data(bodies_data)
+                    if local_system.get("stations"):
+                        stations_info = self.format_stations_data(local_system["stations"])
+                    if local_system.get("bodies"):
+                        bodies_info = self.format_bodies_data(local_system["bodies"])
 
             if location_info.get('Station'):
                 if not location_info.get('Docked'):
@@ -3362,10 +3330,9 @@ class PromptGenerator:
         if nav_info and nav_info.get("NavRoute"):
             nav_route = nav_info["NavRoute"]
             
-            # Enhance NavRoute with data from system database instead of SystemInfo projection
             enhanced_nav_route = []
             # Limit to first 20 systems
-            systems_to_process = nav_route[:20]
+            systems_to_process = nav_route[:NAV_ROUTE_LIMIT]
             total_systems = len(nav_route)
             
             for system in systems_to_process:
@@ -3374,21 +3341,13 @@ class PromptGenerator:
                     for key_to_remove in ["StarClass", "SystemAddress", "StarPos"]:
                         system_data.pop(key_to_remove, None)
                 
-                # Try to get additional info from system database
-                system_name = system_data.get("StarSystem") if isinstance(system_data, dict) else getattr(system, 'StarSystem', None)
-                if system_name:
-                    raw_system_info = self.system_db.get_system_info(system_name, async_fetch=True)
-                    if raw_system_info and not isinstance(raw_system_info, str):
-                        # Use the formatter which now returns display-ready data
-                        formatted_info = self.format_system_info(raw_system_info)
-                        
-                        # If we got valid formatted info, merge it with system_data
-                        if isinstance(formatted_info, dict):
-                            # Only add the keys we want for nav route display
-                            for key in ["Government", "Population", "Unexplored", "Economy"]:
-                                if key in formatted_info:
-                                    system_data[key] = formatted_info[key]
-                
+                info = context.systems.get(system_data.get("StarSystem"))
+                if info:
+                    formatted = self.format_system_info(info)
+                    for key in ("Government", "Population", "Unexplored", "Economy"):
+                        if key in formatted:
+                            system_data[key] = formatted[key]
+
                 enhanced_nav_route.append(system_data)
             
             # We need to convert to a dict to add 'Jumps'
@@ -3396,14 +3355,14 @@ class PromptGenerator:
             
             # Set appropriate title based on whether we're showing all systems or just the first 20
             nav_route_title = "Nav Route"
-            if total_systems > 20:
-                nav_route_title = "First 20 Systems of Nav Route"
+            if total_systems > NAV_ROUTE_LIMIT:
+                nav_route_title = f"First {NAV_ROUTE_LIMIT} Systems of Nav Route"
             
             status_entries.append((nav_route_title, enhanced_nav_route_dict))
 
         # Target
         if not search_agent_context:
-            target_info = get_state_dict(projected_states, 'Target')
+            target_info = get_state_dict(projected_states, 'Target').copy()
             target_info.pop('EventID', None)
             target_info.pop('ScanStage', None)
             if target_info.get('Ship', False):
@@ -3533,12 +3492,16 @@ class PromptGenerator:
         if missions_info and 'Active' in missions_info:
             status_entries.append(("Active missions", missions_info))
 
-        active_quest_entries = self._get_active_quest_entries()
-        if active_quest_entries and len(active_quest_entries) > 0:
-            if len(active_quest_entries) == 1:
-                status_entries.append(("Active quest", active_quest_entries[0]))
-            else:
-                status_entries.append(("Active quests", active_quest_entries))
+        if context.quests:
+            entries = []
+            for quest in context.quests:
+                entry = {"Quest": quest["title"], "Stage": quest["stage_title"] or quest["stage_id"]}
+                if quest["description"]:
+                    entry["Description"] = quest["description"]
+                if quest["instructions"]:
+                    entry["Instructions"] = quest["instructions"]
+                entries.append(entry)
+            status_entries.append(("Active quest", entries[0]) if len(entries) == 1 else ("Active quests", entries))
 
         # Add colonisation construction status if available
         colonisation_info = get_state_dict(projected_states, 'ColonisationConstruction')
@@ -3643,12 +3606,7 @@ class PromptGenerator:
             if available_engineers:
                 status_entries.append(("Available Engineers and their home system", available_engineers))
         
-        # Process plugin status messages
-        for status_generator in self.registered_status_generators:
-            try:
-                status_entries += status_generator(projected_states)
-            except Exception as e:
-                log('error', f"Error executing status generator: {e}", traceback.format_exc())
+        status_entries.extend(self.plugin_hooks.status_entries(projected_states) if plugin_status is None else plugin_status)
 
         def float_representer(dumper, value):
             text = '{:.3f}'.format(value)
@@ -3668,9 +3626,25 @@ class PromptGenerator:
         # Format and return the final status message
         return "\n\n".join(['# '+entry[0]+'\n' + yaml.dump(entry[1], Dumper=CustomDumper, sort_keys=False) for entry in status_entries])
 
-    # TODO use events as passed from db, not in mem copy, pending (new not yet reated to), short_term (reacted to but not yet part of summary memory), memories (historc summaries of events)
+    def render_reply(self, reply: ReplyContext) -> tuple[list[dict[str, str]], PromptUsageStats]:
+        """Render the captured turn without changing the live character or rerunning hooks."""
+        formatter = copy(self)
+        formatter.commander_name = reply.commander_name
+        formatter.character_prompt = reply.characters[0][1]
+        result = formatter.generate_prompt(
+            events=reply.events, projected_states=reply.projected_states, pending_events=reply.pending_events,
+            memories=reply.memories, context=reply.status, plugin_status=reply.plugin_status,
+            plugin_prompts=reply.plugin_prompts,
+        )
+        self.previous_prompt_json = formatter.previous_prompt_json
+        return result
+
     @observe()
-    def generate_prompt(self, events: list[Event], projected_states: ProjectedStates, pending_events: list[Event], memories: list[MemoryEvent]) -> tuple[list[dict[str, str]], PromptUsageStats]:
+    def generate_prompt(
+        self, events: list[Event], projected_states: ProjectedStates,
+        pending_events: list[Event], memories: list[MemoryEvent], *, context: StatusContext | None = None,
+        plugin_status: list[tuple[str, Any]] | None = None, plugin_prompts: dict[int, list[str]] | None = None,
+    ) -> tuple[list[dict[str, str]], PromptUsageStats]:
         # Fine the most recent event
         last_event = events[-1]
         reference_time = datetime.fromisoformat(last_event.content.get('timestamp') if isinstance(last_event, GameEvent) else last_event.timestamp)
@@ -3683,9 +3657,12 @@ class PromptGenerator:
         # Initialize usage stats
         usage_stats = PromptUsageStats()
 
-        for event in events[::-1]:
+        for index in reversed(range(len(events))):
+            event = events[index]
             if len(conversational_pieces) >= 50:
                 break
+            if isinstance(event, PluginEvent) and event.has_conversation_line:
+                continue
 
             is_pending = event in pending_events
             event_time = datetime.fromisoformat(
@@ -3744,28 +3721,24 @@ class PromptGenerator:
                 tool_messages = self.tool_messages(event)
                 conversational_pieces += tool_messages
 
-            for handler in self.registered_prompt_event_handlers:
-                try:
-                    res = handler(event)
-                    if res:
-                        piece = {
-                            "role": "user",
-                            "content": f"[External Event, {time_offset}] {res}",
-                        }
-                        conversational_pieces += [piece]
-                except Exception as e:
-                    log('error', f"Error executing prompt event handler for {event}: {e}", traceback.format_exc())
-            
+            if isinstance(event, PluginEvent):
+                prompts = self.plugin_hooks.event_prompts(event) if plugin_prompts is None else plugin_prompts.get(index, [])
+                for text in prompts:
+                    piece = {"role": "user", "content": f"[External Event, {time_offset}] {text}"}
+                    conversational_pieces.append(piece)
+
             # If we added a single piece, add its length to history
             if piece:
                 usage_stats.conversation_chars += len(json.dumps(piece))
 
-        status_msg_content = self.generate_status_message(projected_states)
-        usage_stats.status_chars = len(status_msg_content)
+        status_message = self.generate_status_message(
+            projected_states, context=context, plugin_status=plugin_status,
+        )
+        usage_stats.status_chars = len(status_message)
         conversational_pieces.append(
             {
                 "role": "user",
-                "content": status_msg_content,
+                "content": status_message,
             }
         )
         
@@ -3796,6 +3769,7 @@ class PromptGenerator:
                 })
 
         try:
+            primary_prompt = self.character_prompt.primary.prompt if isinstance(self.character_prompt, CharacterManager) else self.character_prompt
             system_prompt_content = "The universe of Elite:Dangerous is your reality. Never mention it or refer to it as a game. " \
                     + "I will provide game events in parentheses; do not create new ones. Only react to game events marked with 'IMPORTANT:'.  " \
                     + "Stay consistent with the lived experience and character. Do not hallucinate any information that is not given to you. " \
@@ -3804,7 +3778,7 @@ class PromptGenerator:
                     + "Be specific about amounts and percentages for inquiries as the commander can not see the game events' text description but lives in the universe. " \
                     + "You do not ask questions or initiate conversations. You respond only when addressed and in a single sentence. " \
                     + "Don't repeat the same words and sentences, mix it up. " \
-                    + "Your character prompt is: " + self.character_prompt.format(commander_name=self.commander_name)
+                    + "Your character prompt is: " + primary_prompt.format(commander_name=self.commander_name)
             
             usage_stats.system_chars = len(system_prompt_content)
             conversational_pieces.append(
@@ -3835,12 +3809,6 @@ class PromptGenerator:
 
         return conversational_pieces, usage_stats
     
-    def register_prompt_event_handler(self, prompt_event_handler: Callable[[Event], str|None]):
-        self.registered_prompt_event_handlers.append(prompt_event_handler)
-    
-    def register_status_generator(self, status_generator: Callable[[dict[str, dict]], list[tuple [str, Any]]]):
-        self.registered_status_generators.append(status_generator)
-
     def format_system_info(self, system_info: dict) -> dict:
         """
         Format system info into a structured template suitable for direct display

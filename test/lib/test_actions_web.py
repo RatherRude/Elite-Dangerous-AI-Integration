@@ -1,6 +1,9 @@
 import json
 from pathlib import Path
 import sys
+from fnmatch import fnmatchcase
+
+import pytest
 
 from openai.types.chat import ChatCompletionMessageFunctionToolCall
 
@@ -9,11 +12,6 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from src.lib.actions import actions_web
-
-
-class FakePromptGenerator:
-    def generate_status_message(self, projected_states: dict) -> str:
-        return "status"
 
 
 class FakeLLMModel:
@@ -54,7 +52,7 @@ def test_web_search_agent_yields_internal_tool_processing_events(monkeypatch) ->
     updates, final_result = consume_generator(actions_web.web_search_agent(
         {"query": "latest thargoid news"},
         {},
-        prompt_generator=FakePromptGenerator(),
+        status_message=lambda states: "status",
         llm_model=FakeLLMModel(),
         max_loops=3,
     ))
@@ -88,7 +86,7 @@ def test_web_search_agent_returns_actionable_loop_error() -> None:
     updates, final_result = consume_generator(actions_web.web_search_agent(
         {"query": "search for aluminum"},
         {},
-        prompt_generator=FakePromptGenerator(),
+        status_message=lambda states: "status",
         llm_model=FailingLLMModel(),
         max_loops=3,
     ))
@@ -215,6 +213,125 @@ def test_body_lookup_prefers_exact_result_later_in_spansh_list(monkeypatch) -> N
     assert result is not None
     assert result.name == "Siris 5 a"
     assert result.details["name"] == "Siris 5 a"
+
+
+@pytest.mark.parametrize(("body", "system"), [
+    ("Desiat 6D", "Desiat"),
+    ("Deciat 6d", "Deciat"),
+    ("Deciat 6 d", "Deciat"),
+    ("DECIAT 6 D", "deciat"),
+    ("6d", "Deciat"),
+])
+def test_body_lookup_resolves_reported_and_canonical_names(monkeypatch, body, system) -> None:
+    requests = []
+
+    def fake_post(url, request):
+        requests.append((url, request))
+        search_name = request["filters"]["name"]["value"]
+        if url == actions_web.SPANSH_SYSTEMS_URL:
+            assert search_name == "Desia?"
+            return {"results": []}
+        assert url == actions_web.SPANSH_BODIES_URL
+        assert request["reference_system"] == "Deciat"
+        assert "reference_coords" not in request
+        assert request["filters"]["distance"] == {"min": "0", "max": "1"}
+        bodies = [
+            {"name": name, "system_name": "Deciat", "type": "Planet", "is_landable": True, "distance": 0}
+            for name in ("Deciat 6 c", "Deciat 6 d", "Deciat 6 e")
+            if fnmatchcase(name.casefold(), search_name.casefold())
+        ]
+        return {"results": bodies}
+
+    monkeypatch.setattr(actions_web, "_spansh_post", fake_post)
+    result = actions_web.lookup_plot_target(body=body, system=system, projected_states={
+        "Location": {"StarSystem": "Deciat", "StarPos": [1, 2, 3]},
+    })
+
+    assert result is not None
+    assert result.target_type == "body"
+    assert result.name == "Deciat 6 d"
+    assert result.system_name == "Deciat"
+    assert result.match_score == 1.0
+    assert result.is_landable is True
+    assert requests[-1][1]["filters"]["name"]["value"] == "Deciat 6 ?"
+
+
+def test_body_lookup_without_system_retrieves_compact_name(monkeypatch) -> None:
+    def fake_post(url, request):
+        assert url == actions_web.SPANSH_BODIES_URL
+        assert request["filters"]["name"]["value"] == "Deciat 6 ?"
+        return {"results": [{"name": "Deciat 6 d", "system_name": "Deciat", "type": "Planet"}]}
+
+    monkeypatch.setattr(actions_web, "_spansh_post", fake_post)
+    result = actions_web.lookup_plot_target(body="Deciat 6d", projected_states={})
+
+    assert result is not None
+    assert result.name == "Deciat 6 d"
+
+
+def test_body_lookup_preserves_catalog_system_prefix(monkeypatch) -> None:
+    searches = []
+
+    def fake_post(url, request):
+        searches.append((url, request["filters"]["name"]["value"]))
+        return {"results": []}
+
+    monkeypatch.setattr(actions_web, "_spansh_post", fake_post)
+    assert actions_web.lookup_plot_target(body="2MASS J1234 6d", projected_states={}) is None
+    assert searches == [(actions_web.SPANSH_BODIES_URL, "2MASS J1234 6 ?")]
+
+
+def test_body_lookup_honors_explicit_system_and_rejects_other_systems(monkeypatch) -> None:
+    body_requests = []
+
+    def fake_post(url, request):
+        if url == actions_web.SPANSH_SYSTEMS_URL:
+            return {"results": [{"name": "Deciat", "distance": 100}]}
+        assert url == actions_web.SPANSH_BODIES_URL
+        body_requests.append(request)
+        return {"results": [{"name": "Deciat 6 d", "system_name": "Sol", "type": "Planet"}]}
+
+    monkeypatch.setattr(actions_web, "_spansh_post", fake_post)
+    assert actions_web.lookup_plot_target(
+        body="Deciat 6d", system="Deciat", projected_states={"Location": {"StarSystem": "Sol"}},
+    ) is None
+    assert len(body_requests) == 1
+    assert body_requests[0]["reference_system"] == "Deciat"
+
+
+def test_body_lookup_does_not_fall_back_to_system_or_station(monkeypatch) -> None:
+    searched_urls = []
+
+    def fake_post(url, request):
+        searched_urls.append(url)
+        return {"results": []}
+
+    monkeypatch.setattr(actions_web, "_spansh_post", fake_post)
+    assert actions_web.lookup_plot_target(body="Unknown", projected_states={}) is None
+    assert searched_urls == [actions_web.SPANSH_BODIES_URL]
+
+
+@pytest.mark.parametrize(("system", "current_system"), [
+    ("Unknown", "Deciat"),
+    ("HIP 12345", "HIP 12346"),
+    ("Sol", "Solati"),
+    ("Deciat", "Desiat"),
+    ("Desiat", "Deciat II"),
+])
+def test_body_lookup_does_not_replace_unrelated_system_with_current_system(monkeypatch, system, current_system) -> None:
+    searched_urls = []
+
+    def fake_post(url, request):
+        searched_urls.append(url)
+        if system == "HIP 12345":
+            return {"results": [{"name": "HIP 12346", "distance": 1}]}
+        return {"results": []}
+
+    monkeypatch.setattr(actions_web, "_spansh_post", fake_post)
+    assert actions_web.lookup_plot_target(
+        body=f"{system} 1", system=system, projected_states={"Location": {"StarSystem": current_system}},
+    ) is None
+    assert searched_urls == [actions_web.SPANSH_SYSTEMS_URL]
 
 
 def test_system_map_category_for_station_uses_spansh_types() -> None:
@@ -462,6 +579,152 @@ def test_station_response_reports_effective_commodity_market_data_age() -> None:
     assert response["market_data_max_age_days"] == 7
 
 
+def test_station_response_includes_faction_data_and_economy_names() -> None:
+    response = actions_web.filter_station_response({"filters": {}}, {
+        "count": 1,
+        "size": 1,
+        "results": [{
+            "name": "Farseer Inc",
+            "system_name": "Deciat",
+            "distance": 0,
+            "distance_to_arrival": 2043.313733,
+            "is_planetary": True,
+            "services": [],
+            "allegiance": "Federation",
+            "government": "Engineer",
+            "controlling_minor_faction": "Felicity Farseer",
+            "economies": [{"name": "Colony", "share": 80}, {"name": "Industrial", "share": 20}],
+        }],
+    })
+
+    station = response["results"][0]
+    assert station["allegiance"] == "Federation"
+    assert station["government"] == "Engineer"
+    assert station["controlling_minor_faction"] == "Felicity Farseer"
+    assert station["economies"] == "Colony/Industrial"
+
+
+def test_system_response_counts_stations_without_fleet_carriers() -> None:
+    response = actions_web.filter_system_response({}, {
+        "count": 1,
+        "size": 1,
+        "results": [{
+            "name": "Deciat",
+            "body_count": 25,
+            "stations": [
+                {"type": "Coriolis Starport"},
+                {"type": "Planetary Outpost"},
+                {"type": "Drake-Class Carrier"},
+                {"type": "Drake-Class Carrier"},
+                {"type": None},
+            ],
+        }],
+    })
+
+    assert response["results"][0]["body_count"] == 25
+    assert response["results"][0]["station_count"] == 3
+
+
+@pytest.mark.parametrize("stations", [None, []])
+def test_system_response_handles_no_stations(stations) -> None:
+    response = actions_web.filter_system_response({}, {
+        "count": 1, "size": 1, "results": [{"name": "Deciat", "stations": stations}],
+    })
+
+    assert response["results"][0]["station_count"] == 0
+
+
+def test_body_response_includes_rounded_surface_data_and_compact_landmarks() -> None:
+    response = actions_web.filter_body_response({}, {
+        "count": 1,
+        "size": 1,
+        "results": [{
+            "name": "Deciat 6 a",
+            "system_name": "Deciat",
+            "type": "Planet",
+            "subtype": "Rocky body",
+            "is_landable": True,
+            "surface_pressure": 0.0001234,
+            "surface_temperature": 129.153336,
+            "gravity": 0.0921601916998063,
+            "genuses": [{"name": "Bacterium"}],
+            "landmarks": [
+                {"subtype": "Crater Outpost", "type": "Surface Station"},
+                {"subtype": "Settlement", "type": "Surface Station"},
+                {"subtype": "Settlement", "type": "Surface Station"},
+                {"subtype": "Settlement", "type": "Surface Station"},
+                {"type": "Gas Vent"},
+            ],
+        }],
+    })
+
+    body = response["results"][0]
+    assert body["is_landable"] is True
+    assert body["surface_pressure"] == 0.0
+    assert body["surface_temperature"] == 129.153
+    assert body["gravity"] == 0.092
+    assert body["genuses"] == [{"name": "Bacterium"}]
+    assert body["landmarks"] == "Crater Outpost, 3x Settlement, Gas Vent"
+    assert "is_scoopable" not in body
+
+
+@pytest.mark.parametrize("is_landable", [True, False])
+def test_body_response_handles_missing_or_null_surface_data(is_landable) -> None:
+    response = actions_web.filter_body_response({}, {
+        "count": 1,
+        "size": 1,
+        "results": [{
+            "name": "Test Body",
+            "is_landable": is_landable,
+            "surface_temperature": None,
+            "gravity": None,
+            "landmarks": None,
+        }],
+    })
+
+    body = response["results"][0]
+    assert body["is_landable"] is is_landable
+    assert "surface_pressure" not in body
+    assert "surface_temperature" not in body
+    assert "gravity" not in body
+    assert "genuses" not in body
+    assert body["landmarks"] == ""
+
+
+def test_body_response_omits_surface_data_for_non_landable_bodies() -> None:
+    response = actions_web.filter_body_response({}, {
+        "count": 1,
+        "size": 1,
+        "results": [{
+            "name": "Test Body",
+            "is_landable": False,
+            "surface_pressure": 100,
+            "surface_temperature": 500,
+            "gravity": 2,
+        }],
+    })
+
+    body = response["results"][0]
+    assert not {"surface_pressure", "surface_temperature", "gravity"} & body.keys()
+
+
+@pytest.mark.parametrize("spectral_class,is_scoopable", [
+    ("A", True), ("B0", True), ("F3", True), ("G2", True), ("K1", True),
+    ("M2.5", True), ("O9", True), ("L3", False), ("T2", False),
+    ("Y1", False), ("DA2", False), ("MS", False), (None, False),
+])
+def test_body_response_derives_star_scoopability(spectral_class, is_scoopable) -> None:
+    response = actions_web.filter_body_response({}, {
+        "count": 1,
+        "size": 1,
+        "results": [{"name": "Test Star", "type": "Star", "spectral_class": spectral_class}],
+    })
+
+    body = response["results"][0]
+    assert body["is_scoopable"] is is_scoopable
+    assert body["is_landable"] is False
+
+
 def test_resolve_plot_target_queries_all_spansh_endpoints(monkeypatch) -> None:
     posted_urls: list[str] = []
 
@@ -490,3 +753,20 @@ def test_resolve_plot_target_queries_all_spansh_endpoints(monkeypatch) -> None:
     assert resolved is not None
     assert resolved.target_type == "system"
     assert resolved.system_name == "Sol"
+
+
+def test_web_search_keeps_the_registering_sessions_status_and_model(monkeypatch):
+    from unittest.mock import MagicMock
+
+    for name in ("event_manager", "llm_model", "embedding_model"):
+        monkeypatch.setattr(actions_web, name, None)
+    actions, model = MagicMock(), MagicMock()
+    model.generate.return_value = ("Report", [], {})
+    actions_web.register_web_actions(actions, MagicMock(), lambda states: "Alpha", model, None)
+    search = actions.registerAction.call_args_list[0].args[3]
+    actions_web.register_web_actions(MagicMock(), MagicMock(), lambda states: "Bravo", MagicMock(), None)
+
+    _, result = consume_generator(search({"query": "news"}, {}))
+
+    assert result == "Report"
+    assert "Alpha" in model.generate.call_args.kwargs["messages"][1]["content"]

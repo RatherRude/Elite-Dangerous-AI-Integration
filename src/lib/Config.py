@@ -1,10 +1,13 @@
+from contextlib import suppress
 from gc import enable
 import json
+import locale
 from pathlib import Path
 import platform
+from tempfile import NamedTemporaryFile
 from threading import Semaphore
 import traceback
-from typing import Any, Literal, TypedDict, Dict, cast, List
+from typing import Any, Literal, NotRequired, TypedDict, Dict, cast, List
 import os
 import sys
 from urllib.parse import urlparse
@@ -105,6 +108,8 @@ game_events = {
     'DockingComputerUndocking': False,
     'DockingComputerDeactivated': False,
     'InDockingRange': True,
+    'VoiceDamaged': True,
+    'VoiceRepaired': True,
     'NavRoute': False,
     'NavRouteClear': False,
     'CrewLaunchFighter': True,
@@ -844,6 +849,10 @@ class WeaponType(TypedDict):
 
 
 class Character(TypedDict, total=False):
+    plugin_guid: str
+    plugin_character_id: str
+    plugin_settings: dict[str, dict[str, Any]]
+    color: str
     name: str
     character: str
     personality_preset: str
@@ -887,6 +896,7 @@ class Config(TypedDict):
     commander_name: str
     characters: List[Character]
     active_character_index: int
+    active_characters: NotRequired[list[int]]
     llm_provider: str
     agent_llm_provider: str
     agent_llm_max_tries: int
@@ -1623,7 +1633,6 @@ def merge_config_data(defaults: dict, user: dict):
                 print(f"Warning: Config type mismatch for '{key}', using default")
                 continue
 
-            # Plugin settings
             if key in {"plugin_settings", "tts_voice_settings"}:
                 # Copy plugin settings directly, since we don't know what settings are supposed to be there.
                 merge[key] = user.get(key) or {}
@@ -1642,7 +1651,11 @@ def merge_config_data(defaults: dict, user: dict):
                 merge[key] = []
                 for i,user_elem in enumerate(user.get(key)):
                     if isinstance(default_elem, dict) and isinstance(user_elem, dict):
-                        merge[key].append(merge_config_data(default_elem, user_elem))
+                        # The assistant template would discard plugin ownership and settings.
+                        if key == 'characters' and user_elem.get('plugin_guid'):
+                            merge[key].append(user_elem)
+                        else:
+                            merge[key].append(merge_config_data(default_elem, user_elem))
                     else:
                         # the elements in the list are not dictionaries, so we cannot merge, just copy the user config over
                         # TODO we can be smarter here and still type check the elements
@@ -1678,6 +1691,7 @@ def getDefaultCharacter(config: Config) -> Character:
         "tts_environment_helmet_effects_var": True,
         "tts_environment_srv_effects_var": True,
         "avatar": '',  # No avatar by default
+        "color": '',
         "event_reactions": default_event_reactions,
         "event_reaction_enabled_var": True,
         "react_to_text_local_var": True,
@@ -1692,12 +1706,29 @@ def getDefaultCharacter(config: Config) -> Character:
         "bounty_scanned_min_bounty_var": 1,
     })
 
+def _backup_config(contents: bytes) -> None:
+    backup_path = Path('config.bak.json')
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(dir=backup_path.parent, prefix='.config.bak.', delete=False) as file:
+            temporary_path = Path(file.name)
+            file.write(contents)
+        temporary_path.replace(backup_path)
+    except OSError as error:
+        if temporary_path is not None:
+            with suppress(OSError):
+                temporary_path.unlink(missing_ok=True)
+        with suppress(OSError):
+            log('warn', 'Could not write config.bak.json before migration', error)
+
+
 def load_config() -> Config:
     defaults: Config = {
         'config_version': 24,
         'commander_name': "",
         'characters': [],
         'active_character_index': 0,  # -1 means using the default legacy character
+        'active_characters': [],
         'api_key': "",
         'vision_var': False,
         'ptt_var': 'voice_activation',
@@ -1795,22 +1826,25 @@ def load_config() -> Config:
             save_config(defaults)
             return defaults
             
-        with open('config.json', 'r', encoding='utf-8') as file:
-            data = json.load(file)
-            if data:
-                data = migrate(data)
-                merged_config = merge_config_data(defaults, data)
-                if migrate_audio_devices(merged_config):
-                    try:
-                        save_config(merged_config)
-                    except OSError as error:
-                        log('warn', 'Could not save upgraded audio device selections', error)
-                
-                print(f"Configuration loaded successfully. Commander: {merged_config.get('commander_name')}, Characters: {len(merged_config.get('characters', []))}")
-                return cast(Config, merged_config)  # pyright: ignore[reportInvalidCast]
-            else:
-                print("Empty config file, using defaults")
-                return defaults
+        contents = Path('config.json').read_bytes()
+        data = json.loads(contents.decode('utf-8'))
+        if not data:
+            print("Empty config file, using defaults")
+            return defaults
+
+        version = data.get('config_version')
+        if version is None or version < defaults['config_version']:
+            _backup_config(contents)
+        data = migrate(data)
+        merged_config = merge_config_data(defaults, data)
+        if migrate_audio_devices(merged_config):
+            try:
+                save_config(merged_config)
+            except OSError as error:
+                log('warn', 'Could not save upgraded audio device selections', error)
+
+        print(f"Configuration loaded successfully. Commander: {merged_config.get('commander_name')}, Characters: {len(merged_config.get('characters', []))}")
+        return cast(Config, merged_config)  # pyright: ignore[reportInvalidCast]
     except Exception as e:
         print(f'Error loading config.json: {str(e)}')
         print('Restoring default configuration')
@@ -1819,9 +1853,31 @@ def load_config() -> Config:
 
 
 def save_config(config: Config):
+    if (
+        type(config.get('config_version')) is not int
+        or not isinstance(config.get('commander_name'), str)
+        or not isinstance(config.get('characters'), list)
+        or not isinstance(config.get('plugin_settings'), dict)
+    ):
+        raise ValueError('Refusing to save an incomplete application config')
+
     config_file = Path("config.json")
-    with open(config_file, 'w', encoding='utf-8') as f:
-        json.dump(config, f, indent=4)
+    temporary_path = None
+    try:
+        # A reader or a backend killed during shutdown must see a complete config.
+        with NamedTemporaryFile(
+            dir=config_file.parent, prefix='.config.', suffix='.tmp',
+            mode='w', encoding='utf-8', delete=False,
+        ) as file:
+            temporary_path = Path(file.name)
+            json.dump(config, file, indent=4)
+            file.flush()
+            os.fsync(file.fileno())
+        temporary_path.replace(config_file)
+    finally:
+        if temporary_path is not None:
+            with suppress(OSError):
+                temporary_path.unlink(missing_ok=True)
 
 
 def assign_ptt(config: Config, controller_manager, index: int = 0):
@@ -1862,9 +1918,16 @@ def migrate_audio_devices(data: dict) -> bool:
         labels = get_audio_device_labels(direction)
         if selection in labels:
             continue
+        prefixes = (selection,)
+        if sys.platform == 'win32' and not selection.isascii():
+            # PyAudio tried the Windows ANSI code page before UTF-8.
+            try:
+                prefixes += (selection.encode(locale.getencoding()).decode('utf-8'),)
+            except UnicodeError:
+                pass
         matches = [
             identifier for identifier, name in labels.items()
-            if identifier != DEFAULT_DEVICE and name.startswith(selection)
+            if identifier != DEFAULT_DEVICE and name.startswith(prefixes)
         ]
         if len(matches) == 1:
             data[field] = matches[0]
@@ -1927,6 +1990,14 @@ class UpdateCharacterRequest(TypedDict):
 
 def update_character(config: Config, data: UpdateCharacterRequest) -> Config:
     old_config = config.copy()
+    index = data.get('index')
+    if index is not None:
+        if type(index) is not int:
+            return config
+        if 0 <= index < len(config['characters']) and config['characters'][index].get('plugin_guid'):
+            return config
+    if (data.get('character') or {}).get('plugin_guid'):
+        return config
     if data.get('operation') == "add":
         # Add a new character
         if "character" in data and data["character"]:
@@ -1958,6 +2029,11 @@ def update_character(config: Config, data: UpdateCharacterRequest) -> Config:
             if 0 <= index < len(config.get("characters", [])):
                 deleted_name = config["characters"][index].get("name", "unknown")
                 config["characters"].pop(index)
+                if isinstance(config.get('active_characters'), list):
+                    config['active_characters'] = [
+                        member - int(member > index) for member in config['active_characters']
+                        if type(member) is int and member != index
+                    ]
                 print(f"Deleted character at index {index}: {deleted_name}")
                 # Adjust active index if needed
                 if config["active_character_index"] == index:
@@ -1974,10 +2050,13 @@ def update_character(config: Config, data: UpdateCharacterRequest) -> Config:
             if -1 <= index < len(config.get("characters", [])):
                 config["active_character_index"] = index
 
-    return update_config(old_config, {
+    changed = {
         "active_character_index": config["active_character_index"],
         "characters": config["characters"]
-    })
+    }
+    if 'active_characters' in config:
+        changed['active_characters'] = config['active_characters']
+    return update_config(old_config, changed)
 
 def cast_int_float(current: dict, data: dict) -> dict:
     result = {}

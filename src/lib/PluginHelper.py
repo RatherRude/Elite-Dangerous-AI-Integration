@@ -2,16 +2,18 @@ from pydantic.main import BaseModel
 import os
 from typing import Any, Callable, TypeVar
 
-from .Models import LLMModel, STTModel, TTSModel, EmbeddingModel
-from .Logger import log
+from .Models import LLMModel, LLMResponse, STTModel, TTSModel, EmbeddingModel
+from .Logger import ModelUsageStats, log
+from .Reply import ContextLLMModel, ReplyContext, ReplyTool, ToolCall
 from .EDKeys import EDKeys
 from .EventManager import EventManager, Projection as _Projection
 from .ActionManager import ActionManager
 from .SystemDatabase import SystemDatabase
 from .Config import Config, save_config
 from .Event import Event, PluginEvent as _PluginEvent
-from .PromptGenerator import PromptGenerator
+from .PluginHooks import PluginHooks
 from .Assistant import Assistant
+from .TTS import TTSLine
 
 # Type alias for projected states dictionary
 ProjectedStates = dict[str, BaseModel]
@@ -29,14 +31,14 @@ EmbeddingModel = EmbeddingModel
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .PluginManager import PluginManager
-    from .PluginBase import PluginManifest
+    from .PluginBase import PluginBase, PluginManifest
 
 class PluginHelper():
     """Contains all built-inservices and managers that can be used by plugins"""
 
     _plugin_manager: 'PluginManager'
     _assistant: Assistant
-    _prompt_generator: PromptGenerator
+    _hooks: PluginHooks
     _keys: EDKeys
     _vision_model: LLMModel | None = None
     _llm_model: LLMModel
@@ -47,10 +49,10 @@ class PluginHelper():
     _system_db: SystemDatabase
     PLUGIN_DATA_PATH: str = "plugin_data"
 
-    def __init__(self, plugin_manager: 'PluginManager', prompt_generator: PromptGenerator, config: Config, action_manager: ActionManager, event_manager: EventManager, llm_model: LLMModel, vision_model: LLMModel | None,
+    def __init__(self, plugin_manager: 'PluginManager', hooks: PluginHooks, config: Config, action_manager: ActionManager, event_manager: EventManager, llm_model: LLMModel, vision_model: LLMModel | None,
                      system_db: SystemDatabase, ed_keys: EDKeys, assistant: Assistant):
         self._plugin_manager = plugin_manager
-        self._prompt_generator = prompt_generator
+        self._hooks = hooks
         self._keys = ed_keys
         self._system_db = system_db
         self._vision_model = vision_model
@@ -109,6 +111,15 @@ class PluginHelper():
             raise ValueError("Event must be of type PluginEvent")
         self._event_manager.incoming.put(event)
 
+    def queue_utterance(self, plugin: 'PluginBase', response: LLMResponse, *, reaction_event: PluginEvent | None = None,
+                        speak: bool = True, interrupt: bool = False, use_profile_voice: bool = True,
+                        character_id: str | None = None, retain_on_interrupt: bool = False) -> TTSLine | None:
+        """Submit one line from a plugin without waiting for playback or another line."""
+        return self._assistant.queue_plugin_line(
+            plugin, response, reaction_event=reaction_event, speak=speak, interrupt=interrupt,
+            use_profile_voice=use_profile_voice, character_id=character_id, retain_on_interrupt=retain_on_interrupt,
+        )
+
     def send_key(self, key_name: str, *args, **kwargs):
         """Send a key"""
         self._keys.send(key_name, *args, **kwargs)
@@ -120,44 +131,15 @@ class PluginHelper():
         :param should_reply_check: A callable that takes a PluginEvent and returns True if the assistant should reply to it, False otherwise
         :param prompt_generator: A callable that takes a PluginEvent and returns a string prompt to add to the assistant conversation
         """
-        def _prompt_handler(event: Event) -> str| None:
-            if not isinstance(event, PluginEvent):
-                return None
-            if event.plugin_event_name != name:
-                return None
-            try:
-                response = prompt_generator(event)
-            except Exception as e:
-                log('error', f"Plugin prompt_generator raised an exception: {e}")
-                return None
-            return response
-        self._prompt_generator.register_prompt_event_handler(_prompt_handler)
-        
-        def _should_reply_check(event: Event, context: dict[str, Any]) -> bool | None:
-            if not isinstance(event, PluginEvent):
-                return None
-            if event.plugin_event_name != name:
-                return None
-            try:
-                return should_reply_check(event)
-            except Exception as e:
-                log('error', f"Plugin should_reply_check raised an exception: {e}")
-                return False
-        self._assistant.register_should_reply_handler(_should_reply_check)
-        
+        self._hooks.register_event(name, should_reply_check, prompt_generator)
+
     def register_status_generator(self, status_generator: Callable[[ProjectedStates], list[tuple[str, Any]]]):
         """
         Register a status generator callback, for adding stuff to the models status context (Like ship info).
             
         :param status_generator: A callable that takes the current projected states and returns a list of (title, content) tuples.
         """
-        def _status_generator_wrapper(states: ProjectedStates) -> list[tuple[str, Any]]:
-            try:
-                return status_generator(states)
-            except Exception as e:
-                log('error', f"Plugin status_generator raised an exception: {e}")
-                return []
-        self._prompt_generator.register_status_generator(_status_generator_wrapper)
+        self._hooks.status_generators.append(status_generator)
 
     def wait_for_condition(self, projection_name: str, condition_fn, timeout=None):
         """Block until `condition_fn` is satisfied by the current or future

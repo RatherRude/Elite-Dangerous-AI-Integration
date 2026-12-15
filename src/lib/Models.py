@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
-from typing import Any, List, Optional, Iterable
+from dataclasses import dataclass
+from typing import Any, List, Literal, Optional, Iterable
 import io
 import base64
 import json
@@ -12,16 +13,26 @@ from openai.types.audio.speech_create_params import SpeechCreateParams
 from openai import OpenAI, APIStatusError
 from openai.types.chat import ChatCompletion, ChatCompletionMessageFunctionToolCall, ChatCompletionMessageToolCall
 from openai.types import CreateEmbeddingResponse
-from .Logger import log, ModelUsageStats
+from .Logger import log, ModelUsageStats, LatencyUsageStats, TextUsageStats, log_embedding_usage
 
 class LLMError(Exception):
     def __init__(self, message: str, original_error: Exception | None = None):
         super().__init__(message)
         self.original_error = original_error
 
+@dataclass(kw_only=True)
+class LLMResponse:
+    """One complete line of dialogue, not a token delta."""
+
+    text: str
+    character_name: str | None = None
+
+
 class LLMModel(ABC):
     model_name: str
     provider_name: str | None
+    # Set by PluginManager for usage attribution, independently of request metadata.
+    plugin_name: str | None = None
 
     def __init__(self, model_name: str, provider_name: str | None = None):
         self.model_name = model_name
@@ -33,13 +44,34 @@ class LLMModel(ABC):
 
 class EmbeddingModel(ABC):
     model_name: str
+    provider_name: str | None
+    # Set by PluginManager for usage attribution, independently of request metadata.
+    plugin_name: str | None = None
 
-    def __init__(self, model_name: str):
+    def __init__(self, model_name: str, provider_name: str | None = None):
         self.model_name = model_name
+        self.provider_name = provider_name
 
     @abstractmethod
     def create_embedding(self, input_text: str) -> tuple[str, List[float]]:
         pass
+
+
+def create_embedding_with_usage(
+    model: EmbeddingModel, input_text: str, *, context: str,
+) -> tuple[str, List[float]]:
+    """Record embedding usage without changing the plugin's return contract."""
+    started_at = time()
+    model_name, embedding = model.create_embedding(input_text)
+    log_embedding_usage(
+        context,
+        embedding_model=model,
+        model_name=model_name,
+        latency_usage=LatencyUsageStats(response_ms=(time() - started_at) * 1000),
+        text_usage=TextUsageStats(input_chars=len(input_text)),
+    )
+    return model_name, embedding
+
 
 def _model_dump_compatible(value: Any) -> Any:
     if hasattr(value, "model_dump"):
@@ -635,11 +667,14 @@ class OpenAIResponsesLLMModel(LLMModel):
             raise e
 
 class OpenAIEmbeddingModel(EmbeddingModel):
-    def __init__(self, base_url: str, api_key: str, model_name: str, extra_headers: Optional[dict] = None, extra_body: Optional[dict] = None):
-        super().__init__(model_name)
+    def __init__(self, base_url: str, api_key: str, model_name: str, extra_headers: Optional[dict] = None, extra_body: Optional[dict] = None, provider_name: str | None = None):
+        super().__init__(model_name, provider_name=provider_name)
         self.client = OpenAI(base_url=base_url, api_key=api_key)
         self.extra_headers = extra_headers or {}
         self.extra_body = extra_body or {}
+
+    def _prepare_request_params(self, params: dict[str, Any]) -> dict[str, Any]:
+        return params
 
     def create_embedding(self, input_text: str) -> tuple[str, List[float]]:
         params: dict[str, Any] = {
@@ -650,12 +685,14 @@ class OpenAIEmbeddingModel(EmbeddingModel):
         if self.extra_headers:
             params["extra_headers"] = self.extra_headers
             
-        response = self.client.embeddings.create(**params)
+        response = self.client.embeddings.create(**self._prepare_request_params(params))
         return (response.model, response.data[0].embedding)
 
 class STTModel(ABC):
     model_name: str
     provider_name: str | None
+    # Set by PluginManager for usage attribution, independently of request metadata.
+    plugin_name: str | None = None
 
     def __init__(self, model_name: str, provider_name: str | None = None):
         self.model_name = model_name
@@ -665,10 +702,41 @@ class STTModel(ABC):
     def transcribe(self, audio: sr.AudioData) -> str:
         pass
 
+class STTAudioStream(ABC):
+    """One utterance of 16 kHz mono PCM16 audio."""
+
+    @abstractmethod
+    def accept_audio(self, pcm: bytes) -> None:
+        pass
+
+    @abstractmethod
+    def finish(self) -> str:
+        pass
+
+
+class StreamingSTTModel(STTModel):
+    @abstractmethod
+    def create_stream(self) -> STTAudioStream:
+        pass
+
+    def transcribe(self, audio: sr.AudioData) -> str:
+        pcm = audio.get_raw_data(convert_rate=16_000, convert_width=2)
+        if not pcm:
+            return ""
+        stream = self.create_stream()
+        stream.accept_audio(pcm)
+        return stream.finish()
+
+
 class OpenAISTTModel(STTModel):
-    def __init__(self, base_url: str, api_key: str, model_name: str, language: Optional[str] = None, prompt: Optional[str] = None, provider_name: str | None = None):
+    def __init__(
+        self, base_url: str, api_key: str, model_name: str, language: Optional[str] = None,
+        prompt: Optional[str] = None, provider_name: str | None = None, *,
+        audio_format: Literal["ogg", "wav"] = "ogg",
+    ):
         super().__init__(model_name, provider_name=provider_name)
         self.client = OpenAI(base_url=base_url, api_key=api_key)
+        self.audio_format = audio_format
         self.language = language
         self.prompt = prompt
 
@@ -676,22 +744,20 @@ class OpenAISTTModel(STTModel):
         return params
 
     def transcribe(self, audio: sr.AudioData) -> str:
-        audio_raw = audio.get_raw_data(convert_rate=16000, convert_width=2)
-        # Convert raw PCM data to numpy array
-        audio_np = np.frombuffer(audio_raw, dtype=np.int16).astype(np.float32) / 32768.0
-        
-        # Create a BytesIO buffer for the Ogg file
-        audio_ogg = io.BytesIO()
-        
-        # Write as Ogg Vorbis
-        sf.write(audio_ogg, audio_np, 16000, format='OGG', subtype='VORBIS')
-        audio_ogg.seek(0)
-        audio_ogg.name = "audio.ogg"  # OpenAI needs a filename
-        
+        if self.audio_format == "wav":
+            audio_file = io.BytesIO(audio.get_wav_data(convert_rate=16000, convert_width=2))
+        else:
+            audio_raw = audio.get_raw_data(convert_rate=16000, convert_width=2)
+            audio_np = np.frombuffer(audio_raw, dtype=np.int16).astype(np.float32) / 32768.0
+            audio_file = io.BytesIO()
+            sf.write(audio_file, audio_np, 16000, format='OGG', subtype='VORBIS')
+            audio_file.seek(0)
+        audio_file.name = f"audio.{self.audio_format}"
+
         try:
             kwargs: dict[str, Any] = {
                 "model": self.model_name,
-                "file": audio_ogg,
+                "file": audio_file,
                 "language": self.language if self.language else None,
             }
             if self.prompt:
@@ -783,6 +849,8 @@ class OpenAIMultiModalSTTModel(STTModel):
 class TTSModel(ABC):
     model_name: str
     provider_name: str | None
+    # Set by PluginManager for usage attribution, independently of request metadata.
+    plugin_name: str | None = None
 
     def __init__(self, model_name: str, provider_name: str | None = None):
         self.model_name = model_name
@@ -797,11 +865,14 @@ class TTSModel(ABC):
         return self.synthesize(text, str(settings.get("voice") or ""))
 
 class OpenAITTSModel(TTSModel):
-    def __init__(self, base_url: str, api_key: str, model_name: str, speed: float = 1.0, voice_instructions: str | None = None, provider_name: str | None = None):
+    def __init__(self, base_url: str, api_key: str, model_name: str, speed: float | None = 1.0, voice_instructions: str | None = None, provider_name: str | None = None):
         super().__init__(model_name, provider_name=provider_name)
         self.client = OpenAI(base_url=base_url, api_key=api_key)
         self.speed = speed
         self.voice_instructions = voice_instructions
+
+    def _prepare_request_params(self, params: dict[str, Any]) -> dict[str, Any]:
+        return params
 
     def synthesize(self, text: str, voice: str) -> Iterable[bytes]:
         try:
@@ -810,12 +881,13 @@ class OpenAITTSModel(TTSModel):
                 "voice": voice, # pyright: ignore[reportArgumentType]
                 "input": text,
                 "response_format": "pcm",
-                "speed": self.speed
             }
+            if self.speed is not None:
+                kwargs["speed"] = self.speed
             if self.voice_instructions and self.model_name == "gpt-4o-mini-tts":
                 kwargs["instructions"] = self.voice_instructions
             
-            with self.client.audio.speech.with_streaming_response.create(**kwargs) as response:
+            with self.client.audio.speech.with_streaming_response.create(**self._prepare_request_params(kwargs)) as response:
                 for chunk in response.iter_bytes(1024):
                     yield chunk
         except APIStatusError as e:

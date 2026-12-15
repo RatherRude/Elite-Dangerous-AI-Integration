@@ -11,7 +11,7 @@ finish-args:
   - --share=ipc
   # Network access
   - --share=network
-  # SoundCard uses the PulseAudio protocol, including PipeWire's pulse server.
+  # Miniaudio uses PulseAudio (including PipeWire's pulse server), with ALSA fallback.
   - --socket=pulseaudio
   # File access
   - --filesystem=home:rw

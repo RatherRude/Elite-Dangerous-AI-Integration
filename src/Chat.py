@@ -1,6 +1,6 @@
-import copy
 import sys
-from time import sleep
+import asyncio
+from copy import deepcopy
 from typing import Any, cast, final
 import os
 import threading
@@ -10,18 +10,14 @@ import traceback
 import uuid
 from datetime import datetime
 from pathlib import Path
-import yaml
 from openai.types.chat import ChatCompletionMessageFunctionToolCall
 
-from EDMesg.CovasNext import (
-    ExternalChatNotification,
-    ExternalBackgroundChatNotification,
-)
 from lib.Models import (
     LLMModel,
     EmbeddingModel,
     STTModel,
     TTSModel,
+    create_embedding_with_usage,
 )
 
 from lib.PluginHelper import PluginHelper
@@ -41,7 +37,7 @@ from lib.Config import (
     reset_game_events,
 )
 from lib.PluginManager import PluginManager
-from lib.PluginSettingDefinitions import resolve_voice_settings
+from lib.CharacterManager import CharacterManager
 from lib.ActionManager import ActionManager
 
 
@@ -63,30 +59,30 @@ def parse_plugin_provider(provider: str) -> tuple[str, str] | None:
 from lib.actions.Actions import register_actions
 from lib.ControllerManager import ControllerManager
 from lib.EDKeys import EDKeys
+from lib.ElectronPresenter import ElectronPresenter
 from lib.Event import (
-    ConversationEvent,
     Event,
-    ExternalEvent,
     GameEvent,
-    MemoryEvent,
-    QuestEvent,
     ProjectedEvent,
-    StatusEvent,
-    ToolEvent,
-    PluginEvent,
+    QuestEvent,
 )
-from lib.Logger import show_chat_message, configure_stdio
-from lib.Projections import registerProjections
-from lib.PromptGenerator import PromptGenerator
+from lib.Logger import show_chat_message, configure_stdio, use_usage_recorder
+from lib.Projections import ProjectedStates, get_state_dict, registerProjections
+from lib.projections.nav_info import NavInfo
+from lib.PluginHooks import PluginHooks
+from lib.PromptGenerator import NAV_ROUTE_LIMIT, PromptGenerator, StatusContext
+from lib.Runtime import SessionSignal, blocking_worker
 from lib.STT import STT
 from lib.TTS import TTS
 from lib.StatusParser import StatusParser
 from lib.EDJournal import *
-from lib.EventManager import EventManager
+from lib.EventManager import CheckpointBusy, EventManager
 from lib.UI import send_message, emit_message
 from lib.QuestCatalogManager import QuestCatalogManager
 from lib.SystemDatabase import SystemDatabase
-from lib.Database import ModelUsageStore, QuestDatabase, VectorStore
+from lib.SystemLookups import SystemLookups
+from lib.DatabaseWorker import DatabaseWorker
+from lib.Database import KeyValueStore, ModelUsageStore, QuestDatabase, VectorStore
 from lib.Assistant import Assistant
 
 
@@ -127,18 +123,39 @@ def get_model_usage_history_payload(
         return {"error": str(e)}
 
 
+async def _process_events(events: EventManager, submit, stopped: asyncio.Event) -> None:
+    """Retry the same checkpoint without occupying the session worker during backoff."""
+    delay = 0.05
+    while not stopped.is_set():
+        try:
+            await submit(events.process)
+            return
+        except CheckpointBusy as error:
+            log("warn", "Event checkpoint busy, retrying", error)
+            try:
+                await asyncio.wait_for(stopped.wait(), delay)
+            except TimeoutError:
+                delay = min(delay * 2, 2.0)
+
+
 @final
 class Chat:
-    def __init__(self, config: Config, plugin_manager: PluginManager):
+    def __init__(self, config: Config, plugin_manager: PluginManager, *, storage: DatabaseWorker | None = None):
+        self._stopping = threading.Event()
+        self._signal: SessionSignal | None = None
+        self.model_usage_store = storage.store(ModelUsageStore) if storage else ModelUsageStore()
+        with use_usage_recorder(self.model_usage_store.insert):
+            self._initialize(config, plugin_manager, storage)
+
+    def _initialize(self, config: Config, plugin_manager: PluginManager, storage: DatabaseWorker | None):
         self.config = config  # todo: remove
         self.plugin_manager = plugin_manager
         if self.config["api_key"] == "":
             self.config["api_key"] = "-"
-        self.character = self.config["characters"][
-            self.config["active_character_index"]
-        ]
+        self.characters = CharacterManager(config, plugin_manager)
+        self.character = self.characters.primary_profile
 
-        self.backstory = self.character["character"].replace(
+        self.backstory = self.characters.primary.prompt.replace(
             "{commander_name}", self.config["commander_name"]
         )
 
@@ -156,7 +173,8 @@ class Chat:
         self.controller_manager = ControllerManager()
 
         log("debug", "Initializing Action Manager...")
-        self.action_manager = ActionManager()
+        cache = storage.store(KeyValueStore, "action_cache") if storage else KeyValueStore("action_cache")
+        self.action_manager = ActionManager(action_cache=cache)
         # Set enabled action permissions from config. Missing keys are disabled.
         try:
             self.action_manager.set_allowed_actions(
@@ -265,7 +283,7 @@ class Chat:
                 show_chat_message("warning", f"STT provider is not a registered plugin: {self.config['stt_provider']}")
 
         self.ttsModel: TTSModel | None = None
-        tts_voice_settings: dict[str, Any] | None = None
+        primary_playback = self.characters.playback(self.characters.primary)
         if self.config["tts_provider"] != "none":
             tts_plugin = parse_plugin_provider(self.config["tts_provider"])
             if tts_plugin:
@@ -279,28 +297,19 @@ class Chat:
                     )
                 else:
                     self.ttsModel = cast(TTSModel, model)
-                    provider = self.plugin_manager.get_plugin_provider(tts_plugin[0], tts_plugin[1])
-                    grids = provider.get("voice_settings_config", []) if provider else []
-                    stored = self.character.get("tts_voice_settings", {}).get(
-                        self.config["tts_provider"], {}
-                    )
-                    tts_voice_settings = resolve_voice_settings(
-                        grids, self.config.get("plugin_settings", {}).get(tts_plugin[0], {}),
-                        stored if isinstance(stored, dict) else {},
-                    )
             else:
                 show_chat_message("warning", f"TTS provider is not a registered plugin: {self.config['tts_provider']}")
 
         if self.ttsModel is not None:
             if hasattr(self.ttsModel, "speed"):
-                self.ttsModel.speed = float(self.character["tts_speed"])
+                self.ttsModel.speed = primary_playback.speed
 
         self.tts = TTS(
             tts_model=self.ttsModel,
-            voice=str((tts_voice_settings or {}).get("voice") or ""),
-            voice_settings=tts_voice_settings,
-            speed=float(self.character["tts_speed"]),
-            postprocessing_config=self.character.get("tts_postprocessing"),
+            voice=primary_playback.voice,
+            voice_settings=primary_playback.voice_settings,
+            speed=primary_playback.speed,
+            postprocessing_config=primary_playback.postprocessing_layers[0],
             output_device=self.config["output_device_name"],
             output_volume_multiplier=float(
                 self.config.get("output_volume_multiplier", 1.0)
@@ -313,11 +322,14 @@ class Chat:
         )
 
         log("debug", "Initializing SystemDatabase...")
-        self.system_database = SystemDatabase()
+        self._landmark_jump: GameEvent | None = None
+        self._reported_landmarks: set[object] = set()
+        self.system_lookups = SystemLookups()
+        self.system_database = SystemDatabase(
+            connection_provider=storage.provider, run_database_operation=storage.call, lookups=self.system_lookups,
+        ) if storage else SystemDatabase(lookups=self.system_lookups)
         log("debug", "Initializing QuestDatabase...")
-        self.quest_database = QuestDatabase()
-        log("debug", "Initializing ModelUsageStore...")
-        self.model_usage_store = ModelUsageStore()
+        self.quest_database = storage.store(QuestDatabase) if storage else QuestDatabase()
         log("debug", "Initializing EDKeys...")
         self.ed_keys = EDKeys(
             get_ed_appdata_path(config),
@@ -326,17 +338,20 @@ class Chat:
         log("debug", "Initializing status parser...")
         self.status_parser = StatusParser(get_ed_journals_path(config))
         log("debug", "Initializing prompt generator...")
+        plugin_hooks = PluginHooks()
         self.prompt_generator = PromptGenerator(
             self.config["commander_name"],
-            self.character["character"],
+            self.characters,
             important_game_events=self.enabled_game_events,
-            system_db=self.system_database,
+            plugin_hooks=plugin_hooks,
             weapon_types=cast(list[dict], self.config.get("weapon_types", [])),
             disabled_game_events=disabled_events,
         )
 
         log("debug", "Initializing event manager...")
         self.event_manager = EventManager(
+            start_timer=False,
+            storage=storage,
             game_events=self.enabled_game_events,
         )
 
@@ -349,22 +364,27 @@ class Chat:
             llmModel=self.llmModel,
             tts=self.tts,
             prompt_generator=self.prompt_generator,
+            get_status_context=self.get_reply_status_context,
+            plugin_hooks=plugin_hooks,
             embeddingModel=self.embeddingModel,
             disabled_game_events=disabled_events,
+            quest_db=self.quest_database,
+            characters=self.characters,
         )
         self.quest_catalog_manager = QuestCatalogManager(
             reload_callback=self.assistant._load_quests,
         )
-        self.is_replying = False
         self.listening = False
 
         log("debug", "Registering side effect...")
+        self.presenter = ElectronPresenter(send=send_message, chat=show_chat_message)
+        self.event_manager.register_sideeffect(self.presenter.on_event)
         self.event_manager.register_sideeffect(self.on_event)
         self.event_manager.register_sideeffect(self.assistant.on_event)
 
         self.plugin_helper = PluginHelper(
             self.plugin_manager,
-            self.prompt_generator,
+            plugin_hooks,
             config,
             self.action_manager,
             self.event_manager,
@@ -376,108 +396,49 @@ class Chat:
         )
         log("debug", "Plugin helper is ready...")
 
-        self.previous_states = {}
-
     def emit_runtime_state(self):
         _, projected_states = self.event_manager.get_current_state()
+        self.plugin_manager.broadcast_model_providers()
         emit_message("running_config", config=self.config)
         emit_message("system", system=get_system_info())
-        emit_message("states", states=projected_states)
-        self.previous_states = copy.deepcopy(projected_states)
+        self.presenter.snapshot(projected_states)
+
+    def _on_bodies_ready(self, name: str):
+        # The lookup and event callbacks run on the same serialized Chat worker.
+        jump = self._landmark_jump
+        if jump is None or jump.content.get("StarSystem") != name:
+            return
+        self._landmark_jump = None
+        bodies = self.system_database.get_cached_system_info(name).get("bodies")
+        if isinstance(bodies, list):
+            for event in NavInfo.landmark_events(name, jump.content.get("SystemAddress"), bodies):
+                if event.content["BodyName"] not in self._reported_landmarks:
+                    self.event_manager.incoming.put(event)
 
     def on_event(self, event: Event, projected_states: dict[str, Any]):
-        for key, value in projected_states.items():
-            if self.previous_states.get(key, None) != value:
-                send_message(
-                    {
-                        "type": "states",
-                        "states": {key: value},
-                    }
-                )
-        self.previous_states = copy.deepcopy(projected_states)
-        send_message(
-            {
-                "type": "event",
-                "event": event,
-            }
-        )
-        if event.kind == "assistant":
-            event = cast(ConversationEvent, event)
-            show_chat_message("covas", event.content)
-        if event.kind == "user":
-            event = cast(ConversationEvent, event)
-            show_chat_message("cmdr", event.content)
-        if event.kind == "tool":
-            event = cast(ToolEvent, event)
-            show_chat_message(
-                "action",
-                "\n".join(
-                    event.text
-                    if event.text
-                    else [
-                        r.get("function", {}).get("name", "Unknown")
-                        for r in event.request
-                    ]
-                ),
-            )
-        if event.kind == "game":
-            event = cast(GameEvent, event)
-            show_chat_message("event", event.content.get("event", "Unknown"))
-        if event.kind == "status":
-            event = cast(StatusEvent, event)
-            if event.status.get("event", "Unknown") != "Status":
-                show_chat_message("event", event.status.get("event", "Unknown"))
-        if event.kind == "external":
-            event = cast(ExternalEvent, event)
-            show_chat_message("event", event.content.get("event", "Unknown"))
-        if event.kind == "projected":
-            event = cast(ProjectedEvent, event)
-            show_chat_message("event", event.content.get("event", "Unknown"))
-        if event.kind == "memory":
-            event = cast(MemoryEvent, event)
-            show_chat_message("memory", event.content)
-        if event.kind == "plugin":
-            event = cast(PluginEvent, event)
-            plugin_content = event.plugin_event_content if isinstance(event.plugin_event_content, dict) else {}
-            plugin_message = plugin_content.get("text")
-            avatar_url = plugin_content.get("avatar_url")
-            show_chat_message(
-                "plugin",
-                plugin_message if isinstance(plugin_message, str) and plugin_message.strip() else event.plugin_event_name,
-                plugin_event_name=event.plugin_event_name,
-                avatar_url=avatar_url if isinstance(avatar_url, str) and avatar_url else None,
-            )
-        if event.kind == "quest":
-            event = cast(QuestEvent, event)
-            action_value = event.content.get("action") if isinstance(event.content, dict) else None
-            action_name = (
-                action_value
-                if isinstance(action_value, str) and action_value in ["play_sound", "npc_message"]
-                else None
-            )
-            is_audio_quest_action = action_name is not None
-            if not is_audio_quest_action:
-                show_chat_message("quest", event.content)
-            if is_audio_quest_action:
+        if isinstance(event, GameEvent):
+            kind = event.content.get("event")
+            if kind in ("FSDJump", "Location", "CarrierJump", "Shutdown"):
+                self._landmark_jump = event if kind == "FSDJump" else None
+                self._reported_landmarks.clear()
+            if kind in ("FSDTarget", "FSDJump", "Location", "CarrierLocation"):
+                name = event.content.get("Name" if kind == "FSDTarget" else "StarSystem")
+                if isinstance(name, str) and name and name != "Unknown":
+                    self.system_database.get_system_info(name)
+            if kind == "NavRoute" and event.content.get("Route"):
+                route = get_state_dict(projected_states, "NavInfo").get("NavRoute") or []
+                if route:
+                    self.system_database.fetch_multiple_systems_nonblocking([item["StarSystem"] for item in route[:NAV_ROUTE_LIMIT]])
+        if isinstance(event, ProjectedEvent) and event.content.get("event") == "HighValueLandmarksBody":
+            self._reported_landmarks.add(event.content["BodyName"])
+
+        if event.kind == "user" and not self.listening:
+            self.assistant.interrupt_response()
+
+        if isinstance(event, QuestEvent):
+            action_name = event.audio_action
+            if action_name is not None:
                 self._schedule_quest_audio_event(action_name, cast(dict[str, Any], event.content))
-
-        if isinstance(event, GameEvent) and event.content.get("event") == "FSDTarget":
-            if "Name" in event.content:
-                system_name = event.content.get("Name", "Unknown")
-                if system_name != "Unknown" and not self.system_database.has_system(
-                    system_name
-                ):
-                    self.system_database.fetch_system_data_nonblocking(system_name)
-
-        if isinstance(event, GameEvent) and event.content.get("event") in [
-            "Location",
-            "CarrierLocation",
-        ]:
-            system_name = event.content.get("StarSystem", "Unknown")
-            if system_name != "Unknown" and not self.system_database.has_system(
-                system_name
-            ):
-                self.system_database.fetch_system_data_nonblocking(system_name)
 
         if (
             isinstance(event, GameEvent)
@@ -523,6 +484,8 @@ class Chat:
             )
 
     def submit_input(self, input: str):
+        if not input.strip():
+            return
         self.event_manager.add_conversation_event("user", input)
 
     def query_memories(self, query: str, top_k: int = 5):
@@ -532,7 +495,9 @@ class Chat:
 
         try:
             # Create embedding for the query
-            (model_name, embedding) = self.embeddingModel.create_embedding(query)
+            (model_name, embedding) = create_embedding_with_usage(
+                self.embeddingModel, query, context="memory_search",
+            )
 
             # Search the vector store
             results = self.event_manager.long_term_memory.search(
@@ -650,68 +615,33 @@ class Chat:
             log("error", traceback.format_exc())
             return {"error": str(e)}
 
-    def _load_quest_catalog(self) -> dict[str, dict[str, Any]]:
-        quests_path = Path(__file__).resolve().parent / "data" / "quests.yaml"
-        try:
-            with quests_path.open("r", encoding="utf-8") as handle:
-                data = yaml.safe_load(handle) or {}
-        except Exception:
-            return {}
-        raw_quests = data.get("quests", [])
-        if not isinstance(raw_quests, list):
-            return {}
-        quests: dict[str, dict[str, Any]] = {}
-        for quest in raw_quests:
-            if not isinstance(quest, dict):
-                continue
-            quest_id = quest.get("id")
-            if isinstance(quest_id, str):
-                quests[quest_id] = quest
-        return quests
+    async def get_reply_status_context(self, states: ProjectedStates) -> StatusContext:
+        location = get_state_dict(states, "Location").get("StarSystem")
+        if location and location != "Unknown":
+            # Join a prefetch or start a missing/stale lookup. Read the cache
+            # again after the wait to capture partial results even on timeout.
+            cached = await asyncio.to_thread(self.system_database.get_system_info, location)
+            if not cached.get("name"):
+                await self.system_lookups.wait_for(location, timeout=2.0)
+        return await asyncio.to_thread(self.get_status_context, states)
 
-    def _find_stage_def(
-        self, quest_def: dict[str, Any], stage_id: str
-    ) -> dict[str, Any] | None:
-        for stage in quest_def.get("stages", []):
-            if isinstance(stage, dict) and stage.get("id") == stage_id:
-                return stage
-        return None
+    def get_status_context(self, states: ProjectedStates) -> StatusContext:
+        location = get_state_dict(states, "Location").get("StarSystem")
+        route = get_state_dict(states, "NavInfo").get("NavRoute") or []
+        names = [location, *(item.get("StarSystem") for item in route[:NAV_ROUTE_LIMIT])]
+        systems = {
+            name: self.system_database.get_cached_system_info(name)
+            for name in dict.fromkeys(names) if name
+        }
+        quests = self.quest_catalog_manager.active_quests(self.quest_database.get_all())
+        return StatusContext(systems=systems, quests=quests)
 
+    def generate_status_message(self, states: ProjectedStates) -> str:
+        return self.prompt_generator.generate_status_message(states, context=self.get_status_context(states))
 
     def get_quest_overview(self) -> dict[str, Any]:
         try:
-            quest_states = [
-                state for state in self.quest_database.get_all() if state["active"]
-            ]
-            if not quest_states:
-                return {"quests": []}
-            catalog = self._load_quest_catalog()
-            quests: list[dict[str, Any]] = []
-            for state in quest_states:
-                quest_def = catalog.get(state["quest_id"], {})
-                stage_def = (
-                    self._find_stage_def(quest_def, state["stage_id"])
-                    if quest_def
-                    else None
-                )
-                quests.append(
-                    {
-                        "id": state["quest_id"],
-                        "title": quest_def.get("title", state["quest_id"])
-                        if quest_def
-                        else state["quest_id"],
-                        "description": quest_def.get("description")
-                        if quest_def
-                        else None,
-                        "stage_id": state["stage_id"],
-                        "stage_title": stage_def.get("description")
-                        if stage_def
-                        else state["stage_id"],
-                        "instructions": stage_def.get("instructions")
-                        if stage_def
-                        else None,
-                    }
-                )
+            quests = self.quest_catalog_manager.active_quests(self.quest_database.get_all(), include_unknown=True)
             return {"quests": quests}
         except Exception as e:
             log("error", f"Error fetching quest overview: {e}")
@@ -719,6 +649,51 @@ class Chat:
             return {"error": str(e)}
 
     def run(self):
+        """Blocking entry point for the desktop process and existing callers."""
+        asyncio.run(self.run_async())
+
+    def stop(self):
+        self._stopping.set()
+        signal = self._signal
+        if signal is not None:
+            signal.stop()
+
+    async def run_async(self):
+        # Keep synchronous plugins, projections and checkpoints on one worker.
+        with use_usage_recorder(self.model_usage_store.insert), blocking_worker("chat") as submit:
+            self._plugins_started = False
+            self._signal = SessionSignal()
+            try:
+                async with self.system_lookups.session(submit, self._on_bodies_ready):
+                    await self._start_session(submit)
+                    if not self._stopping.is_set():
+                        await self._consume(submit)
+            finally:
+                self._stopping.set()
+                self._signal.close()
+                self._signal = None
+                await submit(self._shutdown)
+
+    def _shutdown(self):
+        for close in (
+            self.controller_manager.close, self.assistant.interrupt_response, self.stt.quit, self.tts.quit,
+            self.jn.close, self.status_parser.close, self.ed_keys.close, self.event_manager.close,
+        ):
+            try:
+                close()
+            except Exception:
+                log("error", "Session shutdown failed", traceback.format_exc())
+
+        if self._plugins_started:
+            self.plugin_manager.on_chat_stop(self.plugin_helper)
+
+    async def _start_session(self, submit):
+        await submit(self._start_inputs)
+        await _process_events(self.event_manager, submit, self._signal.stopped)
+        if not self._stopping.is_set():
+            await submit(self._start_plugins)
+
+    def _start_inputs(self):
         show_chat_message(
             "info",
             f"Initializing CMDR {self.config['commander_name']}'s personal AI...\n",
@@ -793,15 +768,14 @@ class Chat:
             self.character.get("bounty_scanned_min_bounty_var", 1),
         )
 
-        self.event_manager.process()
-
+    def _start_plugins(self):
         log("info", "Register actions...")
         hud_color_matrix = load_hud_color_matrix(self.config)
 
         register_actions(
             actionManager=self.action_manager,
             eventManager=self.event_manager,
-            promptGenerator=self.prompt_generator,
+            generate_status_message=self.generate_status_message,
             llmModel=self.llmModel,
             visionModel=self.visionModel,
             visionModelName=self.visionModel.model_name if self.visionModel else "",
@@ -836,72 +810,101 @@ class Chat:
         show_chat_message("info", "Actions ready.")
 
         # Execute plugin helper ready hooks
+        self._plugins_started = True
         self.plugin_manager.on_chat_start(self.plugin_helper)
         show_chat_message("info", "Plugins ready.")
 
         # Cue the user that we're ready to go.
         show_chat_message("info", "System Ready.")
 
-        while True:
-            try:
-                status = None
-                # check status file for updates
-                while not self.status_parser.status_queue.empty():
-                    status = self.status_parser.status_queue.get()
-                    self.event_manager.add_status_event(status)
+    async def _consume(self, submit):
+        signal = self._signal
+        reply = None
+        tasks = set()
 
-                # mute continuous listening during response
-                self.stt.pause_continuous_listening_for_response(
-                    bool(self.config.get("mute_during_response_var"))
-                    and self.tts.get_is_playing()
-                )
+        def finished(task):
+            tasks.discard(task)
+            if not task.cancelled() and (error := task.exception()) is not None:
+                log("error", f"{task.get_name()} failed", error)
+            if task is reply:
+                signal.notify()
 
-                # check STT recording
-                if self.stt.recording:
-                    if not self.listening:
-                        self.listening = True
-                        self.event_manager.add_user_speaking()
-                    if self.tts.get_is_playing():
-                        log("debug", "interrupting TTS")
-                        self.tts.abort()
-                else:
-                    self.listening = False
+        def start(coroutine, name):
+            task = asyncio.create_task(coroutine, name=name)
+            tasks.add(task)
+            task.add_done_callback(finished)
+            return task
 
-                # check STT result queue
-                if not self.stt.resultQueue.empty():
-                    text = self.stt.resultQueue.get().text
-                    self.tts.abort()
-                    self.event_manager.add_conversation_event("user", text)
+        queues = (self.status_parser.status_queue, self.jn.events, self.event_manager.incoming)
+        for source in queues:
+            source.on_ready = signal.notify
+        self.stt.set_state_callback(signal.notify)
+        self.tts.set_state_callback(signal.notify)
+        try:
+            loop = asyncio.get_running_loop()
+            next_tick = loop.time() + EventManager.TIMER_INTERVAL
+            signal.notify()  # Drain inputs that arrived during startup.
+            while not self._stopping.is_set():
+                try:
+                    async with asyncio.timeout_at(next_tick):
+                        await signal.wait()
+                except TimeoutError:
+                    pass
+                if self._stopping.is_set():
+                    break
+                if loop.time() >= next_tick:
+                    try:
+                        await submit(self.event_manager.process_timer_tick)
+                    except Exception as error:
+                        log("error", "Error running projection timer", error, traceback.format_exc())
+                    if self._stopping.is_set():
+                        break
+                    next_tick = loop.time() + EventManager.TIMER_INTERVAL
+                await self._process_ready(submit)
+                if self._stopping.is_set():
+                    break
+                for job in self.assistant.background:
+                    start(job(), "assistant-background")
+                self.assistant.background.clear()
+                if ((reply is None or reply.done())
+                        and self.assistant.reply_pending and not self.listening
+                        and not self.stt.recording and not self.tts.get_is_playing()):
+                    states = await submit(lambda: deepcopy(self.event_manager.get_current_state()[1]))
+                    if not self._stopping.is_set() and not self.stt.recording:
+                        reply = start(self.assistant.reply(states), "assistant-reply")
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            for source in queues:
+                source.on_ready = None
+            self.stt.set_state_callback(None)
+            self.tts.set_state_callback(None)
 
-                # check EDJournal files for updates
-                while not self.jn.events.empty():
-                    event = self.jn.events.get()
-                    self.event_manager.add_game_event(event)
+    async def _process_ready(self, submit):
+        """Preserve input priority and make one reply decision per wakeup."""
+        for status in self.status_parser.status_queue.drain():
+            self.event_manager.add_status_event(status)
 
-                self.event_manager.process()
+        recording = self.stt.recording
+        self.stt.pause_continuous_listening_for_response(
+            bool(self.config.get("mute_during_response_var")) and not recording and self.tts.get_is_playing()
+        )
+        if recording and not self.listening:
+            self.listening = True
+            self.tts.set_playback_paused(True)
+            await submit(self.assistant.interrupt_response)
+            self.event_manager.add_user_speaking()
 
-                if (
-                    self.assistant.reply_pending
-                    and not self.assistant.is_replying
-                    and not self.stt.recording
-                    and not self.tts.get_is_playing()
-                ):
-                    _events, projected_states = self.event_manager.get_current_state()
-                    self.assistant.reply(projected_states)
+        for result in self.stt.resultQueue.drain():
+            self.submit_input(result.text)
+        for event in self.jn.events.drain():
+            self.event_manager.add_game_event(event)
+        await _process_events(self.event_manager, submit, self._signal.stopped)
 
-                # Infinite loops are bad for processors, must sleep.
-                sleep(0.1)
-            except KeyboardInterrupt:
-                break
-            except Exception as e:
-                log("error", e, traceback.format_exc())
-                break
-
-        # Teardown TTS
-        self.tts.quit()
-
-        # Execute plugin chat stop hooks
-        self.plugin_manager.on_chat_stop(self.plugin_helper)
+        if self.listening and not recording:
+            self.listening = False
+            self.tts.set_playback_paused(False)
 
     def web_search(self, query: str):
         """Perform a web search using the assistant's action manager"""
@@ -1003,19 +1006,42 @@ class Chat:
             )
 
 
-def read_stdin(chat: Chat):
-    log("debug", "Reading stdin...")
+def change_character(config: Config, manager: PluginManager, data: dict) -> Config:
+    if 'plugin_guid' not in data:
+        return update_character(config, data)
+    # Other settings commands can replace the config object between edits.
+    manager.config = config
+    saved = data.get('operation') == 'update' and manager.update_plugin_character(
+        data.get('plugin_guid'), data.get('plugin_character_id'), data.get('character'),
+    )
+    if isinstance(data.get('request_id'), str):
+        emit_message('character_saved', request_id=data['request_id'], saved=saved)
+    return config
+
+
+async def read_stdin(chat: Chat):
     emit_message("command_ready")
-    emit_message("running_config", config=config)
-    while True:
-        line = sys.stdin.readline().strip()
-        if line:
+    emit_message("running_config", config=chat.config)
+    with blocking_worker("stdin") as call:
+        while not chat._stopping.is_set():
+            line = await call(sys.stdin.readline)
+            if not line:
+                chat.stop()
+                return
+            await call(handle_command, chat, line)
+
+
+def handle_command(chat: Chat, line: str):
+    try:
+        if line.strip():
             data = json.loads(line)
             if data.get("type") == "change_config":
                 partial = data.get("config")
                 if isinstance(partial, dict):
                     chat.config = update_config(chat.config, partial)
                     chat.assistant.config = chat.config
+                    chat.characters.config = chat.config
+                    chat.plugin_helper._config = chat.config
                     chat.plugin_manager.on_settings_changed(chat.config)
                     if "output_volume_multiplier" in partial:
                         chat.tts.set_output_volume_multiplier(
@@ -1023,8 +1049,12 @@ def read_stdin(chat: Chat):
                         )
             if data.get("type") == "submit_input":
                 chat.submit_input(data["input"])
+            if data.get("type") == "change_character" and "plugin_guid" in data:
+                change_character(chat.config, chat.plugin_manager, data)
             if data.get("type") == "run_action":
                 chat.run_action(data["action"], data.get("arguments"))
+            if data.get("type") == "plugin_search_options":
+                chat.plugin_manager.search_settings_options(data)
             if data.get("type") == "plugin_settings_button":
                 plugin_guid = data.get("plugin_guid")
                 key = data.get("key")
@@ -1066,17 +1096,19 @@ def read_stdin(chat: Chat):
                     data=results,
                 )
             if data.get("type") == "clear_history":
-                chat.event_manager.clear_conversation_history()
-                chat.assistant.clear_conversation_state()
+                with chat.event_manager.processing_lock:
+                    chat.assistant.clear_conversation_state()
+                    chat.event_manager.clear_conversation_history()
                 emit_message("history_cleared", scope="conversation")
             if data.get("type") == "reset_state_machine":
-                chat.event_manager.reset_state_machine()
-                chat.assistant.reset_runtime_state()
-                chat.previous_states = {}
+                with chat.event_manager.processing_lock:
+                    chat.assistant.reset_runtime_state()
+                    chat.event_manager.reset_state_machine()
+                    chat.presenter.reset()
                 emit_message("history_cleared", scope="state_machine")
             if data.get("type") == "delete_current_logbook":
                 try:
-                    chat.event_manager.long_term_memory.delete_all()
+                    chat.assistant.delete_logbook()
                     emit_message("logbook_deleted", success=True)
                 except Exception as e:
                     log("error", f"Failed to delete current logbook: {e}")
@@ -1120,17 +1152,28 @@ def read_stdin(chat: Chat):
                 query = data.get("query", "")
                 if query:
                     chat.web_search(query)
+    except Exception as error:
+        log("error", "Could not process desktop command", error, traceback.format_exc())
 
 
-def check_zombie_status():
-    """Checks if the current process is a zombie and exits if it is."""
-    log("debug", "Starting zombie process checker thread...")
-    while True:
-        if os.getppid() == 1:
-            log("info", "Parent process exited. Exiting.")
-            sleep(1)  # Give some time for the parent to exit
-            os._exit(0)  # Use os._exit to avoid cleanup issues in threads
-        sleep(5)  # Check every 5 seconds
+async def watch_parent(chat: Chat):
+    while os.getppid() != 1:
+        await asyncio.sleep(5)
+    log("info", "Parent process exited. Stopping Chat.")
+    chat.stop()
+
+
+async def run_desktop(chat: Chat):
+    with use_usage_recorder(chat.model_usage_store.insert):
+        async with asyncio.TaskGroup() as tasks:
+            reader = tasks.create_task(read_stdin(chat))
+            parent = tasks.create_task(watch_parent(chat)) if sys.platform.startswith(("linux", "darwin")) else None
+            try:
+                await chat.run_async()
+            finally:
+                reader.cancel()
+                if parent is not None:
+                    parent.cancel()
 
 
 if __name__ == "__main__":
@@ -1165,11 +1208,10 @@ if __name__ == "__main__":
         startup_phase = "waiting_for_start_signal"
         emit_message("command_ready")
         while True:
-            # print(f"Waiting for command...")
-            line = sys.stdin.readline().strip()
-            # print(f"Received command: {line}")
+            line = sys.stdin.readline()
             if not line:
-                continue
+                ed_keys.close()
+                sys.exit(0)
 
             try:
                 data = json.loads(line)
@@ -1197,7 +1239,7 @@ if __name__ == "__main__":
                         config, data["section"], data["event"], data["value"]
                     )
                 if data.get("type") == "change_character":
-                    config = update_character(config, data)
+                    config = change_character(config, plugin_manager, data)
                 if data.get("type") == "reset_game_events":
                     config = reset_game_events(config, data["character_index"])
                 if data.get("type") == "clear_history":
@@ -1215,6 +1257,7 @@ if __name__ == "__main__":
                 if data.get("type") == "refresh_system_info":
                     emit_message("system", system=get_system_info())
                 if data.get("type") == "init_overlay":
+                    plugin_manager.broadcast_model_providers()
                     update_config(config, {}) # Ensure that the overlay gets a new config on start
                 if data.get("type") == "get_quest_catalog":
                     results = quest_catalog_manager.get_catalog()
@@ -1255,6 +1298,8 @@ if __name__ == "__main__":
                     except Exception as e:
                         log("error", f"Failed to reset quest progress: {e}")
                         emit_message("quest_progress_reset", success=False, message=str(e))
+                if data.get("type") == "plugin_search_options":
+                    plugin_manager.search_settings_options(data)
                 if data.get("type") == "plugin_settings_button":
                     plugin_guid = data.get("plugin_guid")
                     key = data.get("key")
@@ -1270,26 +1315,21 @@ if __name__ == "__main__":
             except json.JSONDecodeError:
                 continue
 
-        # Once start signal received, initialize and run chat
+        # The chat session owns its own bindings watcher.
+        ed_keys.close()
         save_config(config)
         plugin_manager.on_settings_changed(config)
         emit_message("start")
 
         startup_phase = "assistant_initialization"
-        chat = Chat(config, plugin_manager)
-        # run chat in a thread
-        stdin_thread = threading.Thread(target=read_stdin, args=(chat,), daemon=True)
-        stdin_thread.start()
-
-        if sys.platform.startswith(("linux", "darwin")):
-            zombie_check_thread = threading.Thread(
-                target=check_zombie_status, daemon=True
-            )
-            zombie_check_thread.start()
-
-        log("debug", "Running chat...")
-        startup_phase = "running"
-        chat.run()
+        storage = DatabaseWorker()
+        try:
+            chat = Chat(config, plugin_manager, storage=storage)
+            log("debug", "Running chat...")
+            startup_phase = "running"
+            asyncio.run(run_desktop(chat))
+        finally:
+            storage.close()
     except Exception as e:
         details = traceback.format_exc()
         if startup_phase != "running":

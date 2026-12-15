@@ -1,6 +1,9 @@
 import sys
 import traceback
-from typing import Any, Literal, cast
+from typing import Any, Literal, Mapping, Protocol, cast
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 import io
 import datetime
 import logging
@@ -335,6 +338,7 @@ class ModelUsageStats:
     time_to_first_token_ms: float | None = None
     output_chars: int | None = None
     retry_attempts: int = 0
+    prompt_usage: PromptUsageStats | None = None
 
 
 def _to_usage_payload_dict(value: Any) -> dict[str, Any] | None:
@@ -352,15 +356,70 @@ def _normalize_optional_string(value: Any) -> str | None:
     return None
 
 
+def _resolve_usage_identity(
+    model: Any | None,
+    provider: str | None,
+    model_name: str | None,
+) -> tuple[str | None, str | None]:
+    # Attribute plugin requests to their owner without replacing the model
+    # identity reported for an individual (possibly delegated) request.
+    return (
+        _normalize_optional_string(getattr(model, "plugin_name", None))
+        or _normalize_optional_string(provider)
+        or _normalize_optional_string(getattr(model, "provider_name", None)),
+        _normalize_optional_string(model_name)
+        or _normalize_optional_string(getattr(model, "model_name", None)),
+    )
+
+
+class UsageRecorder(Protocol):
+    def __call__(
+        self, *, timestamp: str, usage_kind: str, payload: Mapping[str, Any]
+    ) -> object: ...
+
+
+_usage_recorder: ContextVar[UsageRecorder | None] = ContextVar("usage_recorder", default=None)
+
+
+@contextmanager
+def use_usage_recorder(recorder: UsageRecorder) -> Iterator[None]:
+    """Provide persistence for usage reported by calls in this context."""
+    token = _usage_recorder.set(recorder)
+    try:
+        yield
+    finally:
+        _usage_recorder.reset(token)
+
+
+def bind_usage_recorder(target):
+    """Capture only the caller's usage sink when starting a session thread."""
+    recorder = _usage_recorder.get()
+    if recorder is None:
+        return target
+
+    @wraps(target)
+    def run(*args, **kwargs):
+        with use_usage_recorder(recorder):
+            return target(*args, **kwargs)
+    return run
+
+
+def _default_usage_recorder() -> UsageRecorder:
+    from .Database import ModelUsageStore
+
+    return ModelUsageStore().insert
+
+
 def _persist_and_send_usage(
     *,
     usage_kind: str,
     message: dict[str, Any],
 ) -> None:
     try:
-        from .Database import ModelUsageStore
-
-        ModelUsageStore().insert(
+        recorder = _usage_recorder.get()
+        if recorder is None:
+            recorder = _default_usage_recorder()
+        recorder(
             timestamp=message["timestamp"],
             usage_kind=usage_kind,
             payload=message,
@@ -415,12 +474,9 @@ def log_llm_usage(
     response_text: str | None = None,
 ) -> None:
     timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    provider = _normalize_optional_string(getattr(llm_model, "provider_name", None))
-    if provider is None:
-        provider = _normalize_optional_string(model_usage.provider)
-    model_name = _normalize_optional_string(getattr(llm_model, "model_name", None))
-    if model_name is None:
-        model_name = _normalize_optional_string(model_usage.model_name)
+    provider, model_name = _resolve_usage_identity(
+        llm_model, model_usage.provider, model_usage.model_name,
+    )
     model_usage_data = {
         "input_tokens": model_usage.input_tokens,
         "output_tokens": model_usage.output_tokens,
@@ -469,13 +525,15 @@ def log_llm_usage(
 def log_stt_usage(
     context: str,
     *,
-    provider: str | None,
-    model_name: str | None,
+    provider: str | None = None,
+    model_name: str | None = None,
+    stt_model: Any | None = None,
     latency_usage: LatencyUsageStats | None = None,
     audio_usage: AudioUsageStats | None = None,
     text_usage: TextUsageStats | None = None,
 ) -> None:
     timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    provider, model_name = _resolve_usage_identity(stt_model, provider, model_name)
     message = _build_usage_message(
         message_type="stt_usage",
         timestamp=timestamp,
@@ -493,13 +551,15 @@ def log_stt_usage(
 def log_tts_usage(
     context: str,
     *,
-    provider: str | None,
-    model_name: str | None,
+    provider: str | None = None,
+    model_name: str | None = None,
+    tts_model: Any | None = None,
     latency_usage: LatencyUsageStats | None = None,
     audio_usage: AudioUsageStats | None = None,
     text_usage: TextUsageStats | None = None,
 ) -> None:
     timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    provider, model_name = _resolve_usage_identity(tts_model, provider, model_name)
     message = _build_usage_message(
         message_type="tts_usage",
         timestamp=timestamp,
@@ -512,6 +572,30 @@ def log_tts_usage(
     )
 
     _persist_and_send_usage(usage_kind="tts", message=message)
+
+
+def log_embedding_usage(
+    context: str,
+    *,
+    provider: str | None = None,
+    model_name: str | None = None,
+    embedding_model: Any | None = None,
+    latency_usage: LatencyUsageStats | None = None,
+    text_usage: TextUsageStats | None = None,
+) -> None:
+    timestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    provider, model_name = _resolve_usage_identity(embedding_model, provider, model_name)
+    message = _build_usage_message(
+        message_type="embedding_usage",
+        timestamp=timestamp,
+        context=context,
+        provider=provider,
+        model_name=model_name,
+        latency_usage=_to_usage_payload_dict(latency_usage),
+        text_usage=_to_usage_payload_dict(text_usage),
+    )
+
+    _persist_and_send_usage(usage_kind="embedding", message=message)
 
 
 def log_action_cache_usage(

@@ -1,0 +1,18 @@
+:host {
+  display: block;
+}
+
+.plugin-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+}
+
+.tab-icon {
+  margin-right: 8px;
+}
+
+.plugins-info-link {
+  margin: 0;
+}

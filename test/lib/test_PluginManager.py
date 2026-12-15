@@ -13,7 +13,7 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from lib.PluginBase import PluginBase, PluginManifest
+from lib.PluginBase import PluginBase, PluginManifest, PluginCharacter
 from lib.PluginManager import PluginManager
 from lib.Logger import ModelUsageStats
 from lib.Models import EmbeddingModel, LLMModel, OpenAILLMModel, OpenAIResponsesLLMModel, STTModel, TTSModel
@@ -30,6 +30,134 @@ class MigratingPlugin(PluginBase):
 
     def migrate_settings(self, settings: dict[str, Any], from_version: int) -> None:
         settings[f"migration_{from_version}"] = True
+
+
+class CharacterPlugin(MigratingPlugin):
+    character_config = {
+        key: PluginCharacter(
+            name=name, avatar=f'{key}.png', description='Traffic control',
+            settings_config=[{'key': 'radio', 'label': 'Radio', 'fields': [
+                {'key': 'name', 'type': 'text', 'default_value': 'Callsign'},
+                {'key': 'announce', 'type': 'toggle', 'default_value': False},
+            ]}],
+        ) for key, name in [('tower', 'Tower'), ('ground', 'Ground')]
+    }
+
+    def is_character_active(self, character_id):
+        return character_id != 'ground' or self.settings.get('enabled', False)
+
+
+@pytest.fixture
+def character_manager(tmp_path, monkeypatch):
+    from lib import Config as ConfigModule
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(ConfigModule, 'get_audio_device_labels', lambda direction: {'default': 'System default'})
+    emitted = MagicMock()
+    monkeypatch.setattr("lib.PluginManager.emit_message", emitted)
+    manager = PluginManager(ConfigModule.load_config())
+    plugin = CharacterPlugin(PluginManifest('{"guid": "radio", "name": "Radio"}'))
+    manager.plugin_list['radio.entrypoint'] = manager._initialize_plugin_settings(plugin)
+    manager.register_settings()
+    return manager, plugin, emitted
+
+
+def test_plugin_controls_character_visibility_through_lifecycle(character_manager, monkeypatch):
+    manager, plugin, emitted = character_manager
+    saved = deepcopy(manager.config)
+    save = MagicMock()
+    monkeypatch.setattr("lib.PluginManager.save_config", save)
+    visible = {'tower'}
+    plugin.is_character_active = lambda character_id: character_id in visible
+    plugin.on_chat_start = lambda helper: visible.add('ground')
+    plugin.on_chat_stop = lambda helper: visible.clear()
+    plugin.on_settings_button = lambda key: visible.add(key)
+
+    def shown():
+        assert emitted.call_args.args == ('plugin_settings_configs',)
+        profiles = emitted.call_args.kwargs['character_configs']
+        return [row['plugin_character_id'] for row in profiles if row['active']]
+
+    manager.on_chat_start(MagicMock())
+    assert shown() == ['tower', 'ground']
+    manager.on_chat_stop(MagicMock())
+    assert shown() == []
+    manager.on_settings_button('radio', 'ground')
+    assert shown() == ['ground']
+    assert manager.config == saved
+    save.assert_not_called()
+
+
+def test_characters_persist_by_owner_and_id_across_rename_and_reorder(character_manager):
+    from lib.Config import load_config
+    manager, plugin, emitted = character_manager
+    assert plugin.character is None
+    assert [row['active'] for row in manager._character_configs()] == [True, False]
+    assert plugin.get_character_settings('tower') == {'name': 'Callsign', 'announce': False}
+    assert plugin.characters['tower']['tts_voice_settings'] is not plugin.characters['ground']['tts_voice_settings']
+    assert not Path('plugin_data').exists()
+    assert not any(call.args[0] == 'plugin_characters' for call in emitted.call_args_list)
+    plugin.on_character_changed = MagicMock()
+    assert manager.update_plugin_character('radio', 'tower', {
+        'name': 'Ground', 'plugin_guid': 'other', 'plugin_character_id': 'ground',
+        'tts_voice_settings': {'synth': {'voice': 'A'}}, 'tts_postprocessing': {'volume': 0.3},
+        'tts_environment_srv_effects_var': True, 'color': '#abcdef',
+        'plugin_settings': {'radio': {'name': 'ATC', 'announce': True, 'unknown': 1}, 'other': {'x': 1}},
+    })
+    plugin.on_character_changed.assert_called_once_with('tower')
+    assert emitted.call_args.args == ('plugin_settings_configs',)
+    assert [entry['plugin_character_id'] for entry in emitted.call_args.kwargs['character_configs']] == ['tower', 'ground']
+    config = load_config()
+    assert config['characters'][1] == plugin.characters['tower']
+    assert plugin.characters['tower']['tts_environment_srv_effects_var'] is True
+    assert plugin.characters['tower']['color'] == ''
+    assert config['characters'][1]['plugin_settings'] == {'radio': {'name': 'ATC', 'announce': True}}
+    config['characters'][1:] = reversed(config['characters'][1:])
+    config['plugin_settings']['radio']['enabled'] = True
+    manager.on_settings_changed(config)
+    assert [row['active'] for row in manager._character_configs()] == [True, True]
+    assert len(config['characters']) == 3
+    assert plugin.characters['tower']['name'] == plugin.characters['ground']['name'] == 'Ground'
+    assert plugin.get_character_settings('tower')['announce'] is True
+    assert plugin.get_character_settings('ground')['announce'] is False
+    assert plugin.characters['ground']['tts_voice_settings'] == {}
+    assert plugin.character_config['tower'].name == 'Tower'
+
+
+def test_character_save_failure_and_unknown_ids_leave_config_unchanged(character_manager, monkeypatch):
+    manager, plugin, emitted = character_manager
+    before = deepcopy(manager.config)
+    plugin.on_character_changed = MagicMock()
+    save = MagicMock(side_effect=OSError('full'))
+    monkeypatch.setattr('lib.PluginManager.save_config', save)
+    assert not manager.update_plugin_character('radio', 'missing', {'name': 'X'})
+    assert not manager.update_plugin_character('missing', 'tower', {'name': 'X'})
+    assert manager.update_plugin_character('radio', 'tower', {'name': 'Tower', 'unknown': 'X'})
+    save.assert_not_called()
+    assert not manager.update_plugin_character('radio', 'tower', {'name': 'X'})
+    assert manager.config == before
+    assert plugin.characters['tower']['name'] == 'Tower'
+    plugin.on_character_changed.assert_not_called()
+
+
+def test_character_schema_changes_preserve_unknown_values(character_manager):
+    manager, plugin, _ = character_manager
+    row = manager.config['characters'][1]
+    row['plugin_settings'] = {'radio': {'future': 5}, 'other': {'a': 1}}
+    manager.on_settings_changed(manager.config)
+    assert manager.update_plugin_character('radio', 'tower', {'plugin_settings': {'radio': {'announce': True}}})
+    assert plugin.characters['tower']['plugin_settings'] == {
+        'radio': {'future': 5, 'announce': True, 'name': 'Callsign'}, 'other': {'a': 1},
+    }
+
+
+def test_plugin_profiles_cannot_be_selected_overwritten_or_deleted_as_assistants(character_manager):
+    from lib.Config import update_character
+    manager, plugin, _ = character_manager
+    before = deepcopy(manager.config)
+    for operation in ['set_active', 'delete', 'update']:
+        update_character(manager.config, {'operation': operation, 'index': 1, 'character': {'name': 'X'}})
+    assert manager.config == before
 
 
 class CompatibleLLM(LLMModel):
@@ -268,8 +396,14 @@ def test_mixed_legacy_provider_keys_are_not_assigned_to_the_wrong_plugin() -> No
     assert google.create_model("agent-llm", google.settings).client.api_key == "google-override"
 
 
-def test_default_provider_plugins_register_and_create_models() -> None:
-    manager = PluginManager({"plugin_settings": {}})  # type: ignore[arg-type]
+def test_default_provider_plugins_register_and_create_models(monkeypatch, tmp_path) -> None:
+    from lib import Config as ConfigModule
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ConfigModule, 'get_audio_device_labels', lambda direction: {'default': 'System default'})
+    config = ConfigModule.load_config()
+    config['commander_name'] = 'Keep commander settings'
+    manager = PluginManager(config)
     manager.load_default_plugins()
     manager.register_settings()
 
@@ -277,6 +411,10 @@ def test_default_provider_plugins_register_and_create_models() -> None:
 
     assert isinstance(model, OpenAIResponsesLLMModel)
     assert OPENAI_PLUGIN_GUID in manager.builtin_plugin_guids
+    persisted = json.loads((tmp_path / 'config.json').read_text(encoding='utf-8'))
+    assert persisted['commander_name'] == 'Keep commander settings'
+    assert persisted['characters'] == config['characters']
+    assert persisted['plugin_settings'][OPENAI_PLUGIN_GUID]['settings_version'] == OpenAIPlugin.settings_schema_version
 
 
 @pytest.mark.parametrize("guid", [OPENAI_PLUGIN_GUID, GOOGLE_AI_STUDIO_PLUGIN_GUID])
@@ -315,6 +453,7 @@ def test_first_run_detected_shared_key_reaches_every_selected_provider(guid, mon
         model = manager.create_plugin_model(selected_guid, provider_id, kind)
         assert model is not None
         assert model.client.api_key == key
+        assert model.plugin_name == manager.plugin_list[guid].plugin_manifest.name
 
 
 def test_metadata_free_third_party_provider_contract_remains_compatible() -> None:
@@ -327,6 +466,9 @@ def test_metadata_free_third_party_provider_contract_remains_compatible() -> Non
     model = manager.create_plugin_model(guid, "llm", "llm")
 
     assert isinstance(model, CompatibleLLM)
+    assert model.plugin_name == "Compatible"
+    assert model.model_name == "compatible-model"
+    assert model.provider_name is None
     text, received_tools, _ = model.generate(
         [{"role": "user", "content": "hello"}],
         [{"type": "function", "function": {"name": "test"}}],
@@ -344,6 +486,13 @@ def test_metadata_free_third_party_provider_contract_remains_compatible() -> Non
     assert isinstance(tts, CompatibleTTS) and b"nova:hello" == b"".join(tts.synthesize("hello", "nova"))
     assert isinstance(embedding, CompatibleEmbedding)
     assert embedding.create_embedding("hello") == ("compatible-embedding", [5.0])
+    for service_model, expected_name in (
+        (openai_compatible, "compatible-model"), (stt, "compatible-stt"),
+        (tts, "compatible-tts"), (embedding, "compatible-embedding"),
+    ):
+        assert service_model.plugin_name == "Compatible"
+        assert service_model.model_name == expected_name
+        assert service_model.provider_name is None
 
 
 def test_unchanged_elevenlabs_plugin_loads_creates_and_executes_tts() -> None:
@@ -383,3 +532,143 @@ def test_unchanged_elevenlabs_plugin_loads_creates_and_executes_tts() -> None:
             "use_speaker_boost": True,
         },
     )
+
+
+def test_multi_character_speech_routes_by_id_even_with_identical_names(character_manager):
+    import queue
+    from threading import RLock
+    from lib.Assistant import Assistant
+    from lib.CharacterManager import CharacterManager
+    from lib.Event import PluginEvent
+    from lib.EventManager import EventManager
+    from lib.Models import LLMResponse
+    from lib.PluginHelper import PluginHelper
+
+    manager, plugin, _ = character_manager
+    manager.config['tts_provider'] = 'synth'
+    for key in ('ground', 'tower'):
+        manager.update_plugin_character('radio', key, {
+            'name': 'Control', 'tts_voice_settings': {'synth': {'voice': key}},
+        })
+    events = EventManager.__new__(EventManager)
+    events.incoming = queue.Queue()
+    events.processed, events.projections = [], []
+    assistant = Assistant.__new__(Assistant)
+    assistant.characters = CharacterManager(manager.config, manager)
+    assistant.event_manager = events
+    assistant.tts = MagicMock()
+    assistant._turn_lock = RLock()
+    assistant._generation = assistant._last_reset = 0
+    helper = PluginHelper.__new__(PluginHelper)
+    helper._assistant = assistant
+    for key in (None, 'missing'):
+        helper.queue_utterance(plugin, LLMResponse(text='Unroutable'), character_id=key, interrupt=True)
+    assistant.tts.say.assert_not_called()
+    for key in ('ground', 'tower'):
+        helper.queue_utterance(plugin, LLMResponse(text='Report'), character_id=key,
+                               reaction_event=PluginEvent(plugin_event_name='Report', plugin_event_content={}))
+        call = assistant.tts.say.call_args.kwargs
+        assert call['voice'] == key
+        call['on_start']()
+        speaking, line, reaction = [events.incoming.get_nowait() for _ in range(3)]
+        assert line.character_name == 'Control'
+        assert line.avatar_url == key + '.png'
+        assert line.plugin_character_id == reaction.plugin_character_id == key
+        assert line.plugin_guid == reaction.plugin_guid == 'radio'
+
+
+def test_settings_hook_receives_selected_providers_and_refreshes_ui(monkeypatch) -> None:
+    import lib.PluginManager as module
+
+    guid = 'configured'
+    config: Any = {'llm_provider': f'plugin:{guid}:llm', 'plugin_settings': {guid: {'model': 'first'}}}
+    manager = PluginManager(config)
+    plugin = MetadataFreeProviderPlugin(PluginManifest(json.dumps({'guid': guid, 'name': 'Configured'})))
+    manager.plugin_list[guid] = manager._initialize_plugin_settings(plugin)
+    calls = []
+    emitted = []
+
+    def changed():
+        calls.append((deepcopy(plugin.active_model_providers), deepcopy(plugin.settings)))
+        plugin.model_providers[0]['label'] = plugin.settings.get('model', 'default')
+
+    plugin.on_settings_changed = changed
+    plugin.create_model = MagicMock(side_effect=AssertionError('Configuration must not create models'))
+    monkeypatch.setattr(module, 'emit_message', lambda kind, **kwargs: emitted.append((kind, deepcopy(kwargs))))
+    manager.register_settings()
+    assert calls == [({'llm': 'llm'}, {'model': 'first'})]
+    assert manager.get_plugin_provider(guid, 'llm')['label'] == 'first'
+
+    config['agent_llm_provider'] = config['llm_provider']
+    config['tts_provider'] = f'plugin:{guid}:tts'
+    config['plugin_settings'][guid]['model'] = 'second'
+    manager.on_settings_changed(config)
+    assert calls[-1] == ({'llm': 'llm', 'agent_llm': 'llm', 'tts': 'tts'}, {'model': 'second'})
+    assert emitted[-1][0] == 'plugin_model_providers'
+    assert emitted[-1][1]['providers'][0]['label'] == 'second'
+
+    # Unrelated changes still notify the plugin; it controls discovery caching.
+    config['commander_name'] = 'Changed'
+    manager.on_settings_changed(config)
+    assert len(calls) == 3
+    for slot in ('llm', 'agent_llm', 'tts'):
+        config[f'{slot}_provider'] = 'none'
+    manager.on_settings_changed(config)
+    assert calls[-1][0] == {}
+    plugin.create_model.assert_not_called()
+
+
+def test_settings_hook_ignores_invalid_selections_and_isolates_errors(monkeypatch) -> None:
+    import lib.PluginManager as module
+
+    guid = 'configured'
+    config: Any = {'plugin_settings': {}, 'tts_provider': f'plugin:{guid}:llm',
+                   'llm_provider': f'plugin:{guid}:restricted', 'stt_provider': 'plugin:missing:stt'}
+    manager = PluginManager(config)
+    plugin = MetadataFreeProviderPlugin(PluginManifest(json.dumps({'guid': guid, 'name': 'Configured'})))
+    plugin.model_providers.append({'id': 'restricted', 'kind': 'llm', 'label': 'Restricted',
+                                   'slots': ['agent_llm'], 'settings_config': []})
+    plugin.on_settings_changed = MagicMock(side_effect=RuntimeError('offline'))
+    other = MetadataFreeProviderPlugin(PluginManifest(json.dumps({'guid': 'other', 'name': 'Other'})))
+    other.on_settings_changed = MagicMock()
+    manager.plugin_list = {guid: plugin, 'other': other}
+    monkeypatch.setattr(module, 'emit_message', lambda *args, **kwargs: None)
+    manager.register_settings()
+    assert plugin.active_model_providers == {}
+    other.on_settings_changed.assert_called_once_with()
+    config['stt_provider'] = f'plugin:{guid}:stt'
+    manager.on_settings_changed(config)
+    assert plugin.active_model_providers == {'stt': 'stt'}
+    assert other.active_model_providers == {}
+    assert other.on_settings_changed.call_count == 2
+
+
+def test_search_callback_is_registered_bounded_and_errors_are_correlated(monkeypatch):
+    import lib.PluginManager as module
+    guid = 'searchable'
+    plugin = MetadataFreeProviderPlugin(PluginManifest(json.dumps({'guid': guid, 'name': 'Searchable'})))
+    plugin.model_providers[0]['settings_config'] = [{'key': 'models', 'label': 'Models', 'fields': [{
+        'key': 'model', 'type': 'search_select', 'search_callback': 'models', 'result_limit': 2,
+        'default_value': '', 'multi_select': False,
+    }]}]
+    plugin.search_settings_options = MagicMock(return_value=[
+        {'value': 'a', 'label': 'First'}, {'value': 'a', 'label': 'Duplicate'},
+        {'value': {}, 'label': 'Invalid'}, {'value': 'b', 'label': 'Second'}, {'value': 'c', 'label': 'Third'},
+    ])
+    manager = PluginManager({'plugin_settings': {}})
+    manager.plugin_list[guid] = plugin
+    emitted = []
+    monkeypatch.setattr(module, 'emit_message', lambda kind, **kwargs: emitted.append((kind, kwargs)))
+    request = {'request_id': 'request', 'plugin_guid': guid, 'callback': 'models', 'query': 'gpt'}
+    manager.search_settings_options(request)
+    plugin.search_settings_options.assert_called_once_with('models', 'gpt', 2)
+    assert [o['value'] for o in emitted[-1][1]['options']] == ['a', 'b']
+    assert emitted[-1][1]['request_id'] == 'request'
+    assert emitted[-1][1]['error'] is None
+    for invalid in ({'callback': 'unregistered'}, {'plugin_guid': 'other'}, {'query': 'x' * 257}):
+        manager.search_settings_options({**request, **invalid})
+        assert emitted[-1][1]['options'] == [] and emitted[-1][1]['error']
+    assert plugin.search_settings_options.call_count == 1
+    plugin.search_settings_options.side_effect = RuntimeError('private exception')
+    manager.search_settings_options(request)
+    assert emitted[-1][1]['error'] == 'Unable to search options.'

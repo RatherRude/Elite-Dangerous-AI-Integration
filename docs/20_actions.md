@@ -652,7 +652,9 @@ This is a list of all currently supported actions the AI can perform. Just talk 
     - EjectAllCargo
     </details>
 
-5. **Toggle landing gear**
+5. **Deploy, retract, or toggle landing gear**
+
+    - Explicit deploy/retract requests leave the gear unchanged if it is already in the requested state.
 
     <details>
     <summary>Examples</summary>
