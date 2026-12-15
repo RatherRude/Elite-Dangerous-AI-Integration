@@ -849,7 +849,10 @@ export class TauriService {
         this.isInstallingUpdate = true;
         const progress = this.snackBar.open("Preparing update…");
         try {
-            await desktop.invoke("install_windows_update", update.releaseTag);
+            await desktop.invoke("install_windows_update", {
+                tag: update.releaseTag,
+                currentVersion: this.buildInfo.channel === 'stable' ? this.buildInfo.version : null,
+            });
         } catch (error) {
             console.error("Could not prepare installer:", error);
             this.snackBar.open(

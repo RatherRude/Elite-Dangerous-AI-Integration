@@ -651,6 +651,9 @@
                             @case ('update') {
                                 @if (availableUpdate$ | async; as update) {
                                     <p class="preflight-helper-text"><strong>{{ update.releaseName }}</strong> is available.</p>
+                                    @if (buildInfo.channel === 'stable') {
+                                        <p class="preflight-helper-text">{{ buildInfo.version }} → {{ update.releaseTag }}</p>
+                                    }
                                 } @else if (buildInfo.channel === 'beta') {
                                     <p class="preflight-helper-text">
                                         Beta build{{ buildInfo.version ? ' ' + buildInfo.version : '' }} from {{ buildInfo.builtAt | date:'mediumDate' }}.
