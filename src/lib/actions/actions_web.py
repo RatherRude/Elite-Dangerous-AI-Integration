@@ -1,14 +1,14 @@
 import datetime
 import math
 from collections import Counter
-from typing import cast, Any, List, Dict
+from functools import partial
+from typing import Callable, cast, Any, List, Dict
 
 import requests
 import yaml
 import traceback
 import sys
 
-from ..PromptGenerator import PromptGenerator
 from .data import *
 from ..ActionManager import ActionManager
 from ..EventManager import EventManager
@@ -19,8 +19,6 @@ from ..Projections import get_state_dict, ProjectedStates
 llm_model: LLMModel = cast(LLMModel, None)
 embedding_model: EmbeddingModel = cast(EmbeddingModel, None)
 event_manager: EventManager = cast(EventManager, None)
-prompt_generator: PromptGenerator = cast(PromptGenerator, None)
-agent_max_tries: int = 7
 
 
 def extract_http_error_details(response):
@@ -104,7 +102,7 @@ def format_web_request_error(action_name, error, response=None):
 def web_search_agent(
         obj,
         projected_states,
-        prompt_generator,
+        status_message: Callable[[ProjectedStates], str],
         llm_model: LLMModel | None = None,
         max_loops: int = 7,
      ):
@@ -372,7 +370,7 @@ def web_search_agent(
 
     messages: List[Dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": f"Current game state is:\n{prompt_generator.generate_status_message(projected_states)}\n\nUser query: {query}"}
+        {"role": "user", "content": f"Current game state is:\n{status_message(projected_states)}\n\nUser query: {query}"}
     ]
 
     for iter in range(max_loops):
@@ -471,16 +469,6 @@ def web_search_agent(
             )
 
     return "The request could not be completed within the allowed number of steps."
-
-def web_search(obj, projected_states):
-    res = yield from web_search_agent(
-        obj,
-        projected_states,
-        prompt_generator=prompt_generator,
-        llm_model=llm_model,
-        max_loops=agent_max_tries,
-    )
-    return res
 
 # returns summary of galnet news
 def get_galnet_news(obj, projected_states):
@@ -2713,16 +2701,14 @@ def body_finder(obj, projected_states):
 
 
 def register_web_actions(actionManager: ActionManager, eventManager: EventManager, 
-                        promptGenerator: PromptGenerator,
+                         generate_status_message: Callable[[ProjectedStates], str],
                          llmModel: LLMModel | None,
                          embeddingModel: EmbeddingModel | None,
                          agentMaxTries: int = 7):
-    global event_manager, llm_model, embedding_model, prompt_generator, agent_max_tries
+    global event_manager, llm_model, embedding_model
     event_manager = eventManager
-    prompt_generator = promptGenerator
     llm_model = cast(LLMModel, llmModel)
     embedding_model = cast(EmbeddingModel, embeddingModel)
-    agent_max_tries = agentMaxTries
 
     actionManager.registerAction(
         'web_search_agent',
@@ -2737,7 +2723,7 @@ def register_web_actions(actionManager: ActionManager, eventManager: EventManage
             },
             "required": ["query"]
         },
-        web_search,
+        partial(web_search_agent, status_message=generate_status_message, llm_model=llmModel, max_loops=agentMaxTries),
         'web',
         input_template=lambda i, s: f"Searching: {i.get('query', '')}",
     )

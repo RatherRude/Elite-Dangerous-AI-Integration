@@ -34,7 +34,7 @@ def consume(generator):
 @pytest.fixture
 def transfer(monkeypatch):
     connection = sqlite3.connect(":memory:")
-    monkeypatch.setattr(Database, "get_connection", lambda: connection)
+    monkeypatch.setattr(Database.default_connection_provider, "get_connection", lambda: connection)
     messages = []
     monkeypatch.setattr(actions_genui, "send_message", messages.append)
     calls = []

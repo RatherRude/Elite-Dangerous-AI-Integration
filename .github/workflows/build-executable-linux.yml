@@ -54,6 +54,8 @@ jobs:
     name: Build Electron App
     needs: pyinstaller-build
     runs-on: ubuntu-24.04
+    outputs:
+      build-channel: ${{ steps.build-info.outputs.channel }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v2
@@ -92,23 +94,13 @@ jobs:
         working-directory: .
         run: npm run install:ui
 
-      - name: Replace Commit HASH in environment.prod.ts
-        working-directory: ui
-        run: |
-          sed -i "s/__COMMIT_HASH_PLACEHOLDER__/${{ github.sha }}/g" src/environments/environment.prod.ts
-
-      #- name: Set Tauri version
-      #  working-directory: ui
-      #  run: |
-      #    SHORT_HASH=$(echo ${{ github.sha }} | cut -c1-7)
-      #    npx tauri-version "0.0.0-$SHORT_HASH"
-      #    echo "Using version: 0.0.0-$SHORT_HASH"
+      - name: Stamp build metadata
+        id: build-info
+        run: node ui/scripts/stamp-build-info.mjs
 
       - name: Build UI
         working-directory: .
         run: npm run build:ui
-        env:
-          COMMIT_HASH: ${{ github.sha }}
 
       - name: Build Electron App
         run: npm run package:dir
@@ -216,7 +208,7 @@ jobs:
 
   draft-release:
     name: Add Linux Artifacts to Draft Release
-    needs: [flatpak-bundle, e2e]
+    needs: [electron-build, flatpak-bundle, e2e]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     concurrency:
@@ -238,6 +230,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ needs.electron-build.outputs.build-channel == 'beta' }}
         run: |
           TAG="${GITHUB_REF_NAME}"
 
@@ -250,7 +243,7 @@ jobs:
               return
             fi
 
-            gh release create "$TAG" --draft --title "COVAS NEXT $TAG" --notes "Draft release for $TAG" || {
+            gh release create "$TAG" --draft --prerelease="$PRERELEASE" --title "COVAS NEXT $TAG" --notes "Draft release for $TAG" || {
               gh release view "$TAG" >/dev/null
               if [ "$(gh release view "$TAG" --json isDraft --jq '.isDraft')" != "true" ]; then
                 echo "Release $TAG already exists and is not a draft. Refusing to attach assets."
@@ -260,5 +253,5 @@ jobs:
           }
 
           ensure_draft_release
-          gh release edit "$TAG" --title "COVAS NEXT $TAG"
+          gh release edit "$TAG" --prerelease="$PRERELEASE" --title "COVAS NEXT $TAG"
           gh release upload "$TAG" release-assets/* --clobber

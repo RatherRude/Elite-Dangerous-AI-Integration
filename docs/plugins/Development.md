@@ -282,7 +282,204 @@ def create_model(self, provider_id: str, settings: dict[str, Any]):
 
 Provider references use `plugin:<plugin-guid>:<provider-id>`. `create_model` receives the same provider ID and the plugin's flat `plugin_settings[plugin_guid]` dictionary. The existing `LLMModel`, `STTModel`, `TTSModel`, and `EmbeddingModel` interfaces remain the model contracts; in particular, LLM implementations receive `generate(messages, tools, tool_choice)`. Optional provider metadata such as `slots` and `api_key_detection` is not required for existing plugins.
 
+Plugins can override `on_settings_changed()` to react to configuration changes.
+It runs at settings registration (including saved selections before chat starts)
+and after subsequent config updates. `self.settings` holds the current plugin
+settings, and `self.active_model_providers` maps application slots to the selected
+provider IDs belonging to this plugin, for example `{"llm": "llm", "stt": "stt"}`.
+An empty map means none of this plugin's providers are selected. The mapping
+reflects configured selections, not whether an inference request is running.
+
+Use that mapping to skip catalog requests for unused providers. The hook runs on
+unrelated config changes too, so cache discovery results and failures rather than
+fetching on every notification. Keep constructors free of network discovery. Hooks
+run synchronously; use bounded request timeouts. Updating or replacing entries in
+`self.model_providers` automatically refreshes provider metadata in the settings UI.
+Hook exceptions are logged without interrupting other plugins or configuration.
+
+Background updaters can call `self.notify_settings_updated()` after replacing
+`self.settings_config` or `self.model_providers`. The manager publishes the updated
+global plugin settings and provider metadata without running config hooks again.
+
+The bundled OpenRouter plugin uses this for its model list updater. It restores
+`.cache/openrouter-models.json` on startup and refreshes the public catalog in the
+background every six hours while any OpenRouter provider is selected. Its global
+plugin settings include **Refresh model list now** and a status showing the last
+successful update, next attempt, cached model count, and errors. Manual refresh
+also works while OpenRouter is unused. Failed updates preserve the previous list
+and retry after 15 minutes while selected. Catalog requests send no API key;
+the cache contains catalog metadata and pricing, not credentials. Catalog search results
+mark explicitly zero-priced entries as free and retain configured model IDs;
+catalog membership does not guarantee current provider availability.
+
+For large option lists, use a `search_select` field instead of sending every option
+in the settings schema:
+
+```python
+{
+    "key": "model", "label": "Model", "type": "search_select",
+    "readonly": False, "placeholder": "Search models",
+    "default_value": "example/default", "multi_select": False,
+    "search_callback": "models", "result_limit": 10, "allow_custom": True,
+}
+
+def search_settings_options(self, callback: str, query: str, limit: int):
+    if callback == "models":
+        return search_options(self.cached_model_options, query, limit)
+    return []
+```
+
+`search_options` is a fuzzy ranking helper in `plugins.ProviderPluginHelpers`;
+plugins may supply their own ranking. Return standard select options with string
+IDs in `value`, display text in `label`, and optional `disabled`. Callback names
+are scoped to the owning plugin and must be declared in its global, provider, or
+voice settings schema. The backend caps results at the field's limit (default 10,
+maximum 50). Queries are debounced by 200 ms; stale responses are ignored.
+Search callbacks should use cached data and avoid network requests on keystrokes.
+Set `multi_select` to `True` and `default_value` to a list to store multiple IDs;
+the UI shows removable selections. With `allow_custom`, users can explicitly
+choose an exact typed ID. Typing in the search alone never changes the saved setting.
+
+To keep a curated `select` dropdown and search the full catalog only under **Other**,
+set `custom_value_label` and `custom_search_callback` on the select field. Its static
+`select_options` remain in the upper dropdown; choosing **Other** opens a separate
+searchable input using that callback. `result_limit` also
+applies to these custom-input callbacks. Set `custom_option_label` to override the
+default **Other** label.
+
+OpenRouter persists a separate `<role>_preset` selection. Its static **Presets**
+dropdown includes **Custom**, which reveals **Full model ID** catalog search and
+**Extra request parameters (JSON)**. Existing saved model IDs migrate to the
+matching preset or Custom. Custom fields are retained when selecting a static
+preset, and request overrides apply only in Custom mode.
+
+The reusable `json` field renders a free-text JSON object editor. It validates and
+formats the object on blur, saving the formatted string only after successful
+validation. Invalid drafts stay visible without replacing the saved value; an
+empty editor becomes `{}`. OpenRouter uses `<role>_request_parameters` for these
+objects and merges them into the final request body after generated parameters.
+This supports both standard fields (such as `temperature`, `model`, or `tools`)
+and OpenRouter fields (such as `provider`). Supplied top-level keys replace the
+generated values, including complete nested objects. Each role has independent
+overrides, covering chat, agent, vision, STT, TTS, and embedding requests.
+
+OpenRouter's default STT preset is **Free (prefer lowest latency)**
+(`free-low-latency`). It discovers transcription models whose published price
+components are all explicitly zero, rather than pinning a specific model ID.
+Explicit saved paid and Custom selections remain unchanged. The old fixed free
+preset migrates to this dynamic preset. STT offers only this free
+preset and Custom; OpenRouter TTS offers only Custom. Neither speech list contains
+hard-coded individual model IDs, and both Custom searches start empty. Existing
+speech model presets migrate to Custom with their model IDs preserved. Edge TTS
+remains the recommended TTS provider. Preset labels consistently use readable
+names, with `(prefer lowest latency)` or `(prefer reasoning)` where applicable.
+
+API-key detection is applied by the application on first detection and explicit
+key paste, but not on subsequent typing for the same provider. Plugins declare
+only the roles they want to auto-configure in `provider_selections`; omitted roles
+are filled by application policy. The app selects Edge TTS when its bundled
+provider is available, otherwise None. Omitted vision, STT, and embedding roles
+use None; omitted main/agent LLM roles retain their existing selection, or None
+when unset. An explicit selection, including `"none"`, takes precedence over the
+fallback. OpenRouter omits TTS and embedding selections, so it does not depend on
+another plugin's identity. OpenAI and Google likewise leave the TTS fallback to
+the application.
+
+The app collects `default_value` from the detected plugin's provider
+`settings_config` schemas, including hidden Custom fields, and applies them
+atomically with the new credential and provider selections. Plugins do not need
+to duplicate schema defaults in key-detection metadata. Optional `settings_defaults`
+can override schema defaults for exceptional/global settings. Credential values
+come from the pasted key; internal schema versions and character voice settings
+are not reset. For OpenRouter this restores all presets, temperatures, reasoning
+efforts, tool toggles, STT language, Custom IDs, and request JSON.
+
+The main LLM offers **Free (prefer lowest latency)** and **Auto (prefer lowest
+latency)**, using `openrouter/free` and `openrouter/auto` with
+`provider.sort: "latency"`. Free is the default, with reasoning effort `none`.
+Agent and vision both offer **Free** (default), **Auto**, and **Auto-coding**,
+using `openrouter/free`, `openrouter/auto`, and `openrouter/auto-code`. Their
+reasoning effort defaults to `high`, without forcing latency sorting. Custom
+model search and request JSON remain available for each role. Removed preset IDs
+migrate to Custom without losing the selected model.
+
+These defaults also apply when an OpenRouter key is pasted. Explicit reasoning
+settings are respected, and Custom request JSON can supply its own routing
+preferences. Key detection selects Edge TTS, the free low-latency STT preset,
+and **None** for embeddings. OpenRouter embeddings remain available for manual
+configuration.
+
+While the free preset is selected, endpoint latency metadata refreshes in the
+background every five minutes and persists in `.cache/openrouter-stt-latency.json`.
+Recent locally observed transcription latency takes precedence over endpoint
+measurements. Measured candidates are ordered from lowest latency to highest;
+unknown or expired measurements sort afterward with a stable ID tie-breaker.
+Failed candidates are deprioritized for one minute. Latency polling stops when
+the free preset is no longer selected; catalog polling retains its six-hour cycle.
+The model list updater status reports the candidate priority and how many have
+latency measurements. Its refresh button also requests a latency refresh while
+this preset is active.
+
+Each transcription re-evaluates the verified-free candidates, supplies the first
+as `model`, and sends the remaining ordered IDs as `models` in the same JSON
+request. Client-side failover follows that order as well, so models are still
+retried if the transcription endpoint ignores the native list. If the endpoint
+explicitly rejects `models`, the same primary is retried without it before local
+failover. SDK retries are disabled for this route and each attempt has a bounded
+timeout within a 20-second retry budget. Authentication errors stop immediately.
+When no verified free model exists, the request fails with an actionable message;
+it never substitutes a paid model or an unverified hard-coded model.
+
 TTS providers may optionally add `voice_settings_config`, using the same `SettingsGrid` format as provider settings. These values are stored per character and provider rather than in the plugin's global settings. Use `voice` as the primary field key when the provider has one; its label and field type may represent a named voice, a description, or a reference-audio path. Providers without a voice concept may omit that field, while an explicit empty list declares that the provider has no character-level voice controls. Omitting `voice_settings_config` entirely retains the legacy `synthesize(text, voice)` behavior.
+
+### Building conversation prompts in a provider
+
+Return a `ContextLLMModel` from `create_model` to build your own conversation prompt.
+The host calls `generate_reply(context)` synchronously on the reply worker. Keep implementing
+`generate(messages, tools, tool_choice)` for auxiliary tasks such as summarizing memories.
+Existing `LLMModel` providers keep receiving the built-in prompt.
+
+This example wraps an existing model for auxiliary tasks. It replies through the primary
+character and uses only the latest user message as a demonstration.
+
+```python
+from lib.PluginHelper import ContextLLMModel, LLMResponse, ReplyContext
+
+
+class ExampleModel(ContextLLMModel):
+    def __init__(self, backend):
+        super().__init__(backend.model_name)
+        self.backend = backend
+
+    def generate(self, messages, tools=None, tool_choice=None):
+        return self.backend.generate(messages, tools, tool_choice)
+
+    def generate_reply(self, context: ReplyContext):
+        name, instructions = context.characters[0]
+        question = next((e.content for e in reversed(context.pending_events) if e.kind == "user"), None)
+        if question:
+            text, _, usage = self.generate([
+                {"role": "system", "content": instructions.format(commander_name=context.commander_name)},
+                {"role": "user", "content": question},
+            ])
+            yield usage
+            if text:
+                yield LLMResponse(text=text, character_name=name)
+```
+
+The provider receives a copy of the turn. `characters` contains active (name, prompt) pairs,
+primary first. `events` contains chronological domain events, including raw plugin events
+and past tool results. Skip plugin events with `has_conversation_line` when rendering
+dialogue that already appears in history. `pending_events` identifies unanswered events.
+The other inputs are `memories`, `projected_states`, `status.systems`, `status.quests`,
+`plugin_status` and `tools`. Each tool has a name, description and parameters schema.
+
+Yield complete `LLMResponse` lines, `ToolCall(id=..., name=..., arguments=...)` with a
+dictionary of arguments, and one `ModelUsageStats` per model request in any order.
+Import these types from `lib.PluginHelper`. The host checks that each tool is still
+enabled before execution. Results arrive in subsequent history. The iterator ends the
+turn when exhausted and can be closed on interruption. Context providers bypass the
+built-in prompt's action cache.
 
 ### Voice settings namespace and conditions
 
@@ -347,6 +544,86 @@ Existing implementations only need `synthesize(text, voice)`. Providers that req
 ## PluginHelper Methods
 
 The `PluginHelper` class provides several methods for interacting with the COVAS:NEXT system:
+
+### Plugin characters and speech
+
+Declare a speaker in your plugin constructor after calling `super().__init__(plugin_manifest)`. The host supplies the character editor and stores the user's choices in `config.json`.
+
+```python
+from lib.PluginBase import PluginCharacter
+from lib.PluginHelper import LLMResponse
+
+self.character_config = PluginCharacter(
+    name="Tower", avatar="assets/tower.png", color="#46bfd1",
+    description="Station traffic announcements",
+)
+```
+
+Once the host has initialized the plugin, read the current profile through `self.character` and your character-specific values through `self.character_settings`. Submit a complete line with `helper.queue_utterance(self, LLMResponse(text="Pad clear."))`. The single-character form uses the ID `default`.
+
+#### Multiple characters
+
+Use a mapping with stable IDs. The following example gives each speaker its own commentary toggle.
+
+```python
+from lib.PluginSettingDefinitions import SettingsGrid, ToggleSetting
+
+def radio_character(name):
+    return PluginCharacter(
+        name=name,
+        settings_config=[SettingsGrid(
+            key="radio", label="Radio", fields=[
+                ToggleSetting(
+                    key="announce", label="Read announcements aloud",
+                    type="toggle", default_value=True, readonly=False, placeholder=None,
+                ),
+            ],
+        )],
+    )
+
+self.character_config = {
+    "tower": radio_character("Tower"),
+    "ground": radio_character("Ground Control"),
+}
+```
+
+Read each resolved profile with `self.characters[character_id]`. Pass the same ID when speaking, even when only one entry in the mapping is active. The host drops lines with missing or unknown IDs for mapped characters.
+
+```python
+settings = self.get_character_settings("tower")
+helper.queue_utterance(
+    self, LLMResponse(text="Pad clear."), character_id="tower",
+    speak=settings["announce"],
+)
+```
+
+Each profile lives in `characters[]` under the pair `plugin_guid` and `plugin_character_id`. Keep IDs stable across releases. Display names can change or match another character. To retain a single speaker when adding more, use `default` as its mapping key.
+
+- The host stores name, avatar, color, speed, voice settings and effects on the character. Each TTS provider has its own entry in `tts_voice_settings`.
+- The plugin's grid values live in `character["plugin_settings"][guid]`. Global plugin options remain in `self.settings`. Read the current values when handling an event because the host replaces profiles after edits.
+- The host calls `on_character_changed(self, character_id)` after saving an edit.
+- The host always displays the standard character controls. Plugin grids can conditionally show their own fields. The plugin decides when to speak.
+
+Playback is asynchronous. The host records the line when playback starts, or immediately for `speak=False`. To let the assistant react, pass a `reaction_event` registered with `register_event`. The helper dispatches it once with `plugin_guid` and `plugin_character_id`. A reply handler can use `self.get_character_settings(event.plugin_character_id)` to check the originating speaker's reply preference. The model sees the recorded speaker label and line once.
+
+A TTS provider that owns presentation outside COVAS:NEXT can declare `handles_speech_presentation=True` in its provider definition. While selected, the host hides its chat/avatar overlay; main-window chat is unaffected. Other providers need not declare anything.
+
+Spoken lines do not interrupt an active reply unless `interrupt=True`. Interrupting discards the obsolete reply; generation waits for a fresh reply-triggering event. Pass `retain_on_interrupt=True` only for plugin lines that should stay queued across later interruptions. This does not replay audio that has already started, and clearing or resetting history discards retained lines. These options do not change text-only playback (`speak=False`).
+
+The plugin GUID identifies the source, and the profile name is the display label. A plugin's `LLMResponse.character_name` does not select a model crew member. The helper routes plugin lines through `Assistant.queue_plugin_line()`. For model callers, `CharacterManager.active_prompts` exposes the primary-first active roster; `Assistant.queue_model_line()` uses the primary for unnamed responses and warns and drops explicit labels not in that roster. The current model still generates only a primary response.
+
+#### Character visibility
+
+Override `is_character_active` to decide which characters appear in **Characters**. The host checks each ID at registration, after settings changes, and when chat starts or stops. A single character receives the ID `default`.
+
+```python
+def is_character_active(self, character_id: str) -> bool:
+    return self.settings.get("enabled", False) and (
+        character_id == "tower" or self.settings.get("ground_enabled", False)
+    )
+```
+
+Hiding a character preserves its saved profile. Visibility affects the editor only. The plugin decides when to submit speech.
 
 ### Event Management
 

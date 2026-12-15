@@ -9,7 +9,6 @@ from typing import Optional, Dict, cast, Any, Callable
 from pydantic import BaseModel
 from ..ActionManager import ActionManager
 from ..EventManager import EventManager
-from ..PromptGenerator import PromptGenerator
 from ..Models import LLMModel
 from ..UI import send_message
 from ..Logger import log
@@ -372,7 +371,6 @@ def _generate_ui_action(obj: Dict, projected_states: ProjectedStates) -> str:
 def register_genui_actions(
     actionManager: ActionManager, 
     eventManager: EventManager,
-    promptGenerator: PromptGenerator,
     llmModel: LLMModel | None,
     maxRetries: int = 3,
     is_enabled: Callable[[], bool] | None = None,

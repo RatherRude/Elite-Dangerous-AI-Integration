@@ -6,8 +6,7 @@ from typing import Mapping
 import pytest
 from unittest.mock import MagicMock, patch, ANY
 import io
-import queue
-from threading import Event
+from threading import Event, Thread
 from time import sleep
 import openai
 from src.lib.Models import StreamingSTTModel
@@ -66,24 +65,104 @@ def mock_stt_model():
     return mock
 
 @pytest.fixture
-def mock_vad_detector():
-    """Mock SileroVoiceActivityDetector class"""
-    mock = MagicMock()
-    return mock
-
-@pytest.fixture
 def mock_openai():
     """Mock OpenAI client (not used but referenced by test signatures)"""
     mock = MagicMock()
     return mock
 
 @pytest.fixture
-def stt(mock_stt_model, mock_vad, mock_vad_detector, mock_audio_input, monkeypatch):
-    """Create STT instance with mocked dependencies"""
-    monkeypatch.setattr('pysilero_vad.SileroVoiceActivityDetector', mock_vad_detector)
-    stt =  STT(mock_stt_model, "TestDevice")
-    stt.vad = mock_vad
-    return stt
+def stt(mock_stt_model, mock_vad, mock_audio_input, monkeypatch):
+    """Create STT instances without loading the real voice detector."""
+    monkeypatch.setattr("src.lib.STT.SileroVoiceActivityDetector", lambda: mock_vad)
+    instance = STT(mock_stt_model, "TestDevice")
+    yield instance
+    instance.quit()
+
+
+def test_transcripts_are_isolated_between_sessions(stt):
+    other = STT(None, "OtherDevice")
+    result = STTResult("first session", MagicMock(), 1.0)
+    stt.resultQueue.put(result)
+
+    assert other.resultQueue.empty()
+    assert stt.resultQueue.get_nowait() is result
+
+
+def test_state_callback_observes_recording_and_results(stt):
+    states = []
+    stt.set_state_callback(lambda: states.append((stt.recording, stt.resultQueue.qsize())))
+    stt.recording = True
+    stt.recording = True
+    stt.resultQueue.put_nowait(STTResult("transcript", MagicMock(), 1.0))
+    stt.recording = False
+    stt.set_state_callback(None)
+    stt.resultQueue.put(STTResult("another transcript", MagicMock(), 2.0))
+
+    assert states == [(True, 0), (True, 1), (False, 1)]
+
+
+def test_quit_wakes_blocked_capture_and_joins_worker(stt, mock_audio_input):
+    reading = Event()
+    interrupted = Event()
+    source = mock_audio_input["stream"]
+
+    def read(_frames):
+        reading.set()
+        assert interrupted.wait(2)
+        return b""
+
+    source.read.side_effect = read
+    source.interrupt.side_effect = interrupted.set
+    stt.listen_once_start()
+    assert reading.wait(2)
+    stt.quit()
+    stt.listen_once_start()
+    stt.listen_continuous()
+
+    assert not stt._worker.is_alive()
+    assert not stt.recording
+    source.close.assert_called_once()
+    assert stt.resultQueue.empty()
+    stt.stt_model.transcribe.assert_not_called()
+
+
+def test_quit_releases_capture_during_streaming_transcription(stt, mock_audio_input):
+    finishing = Event()
+    release = Event()
+    capture_closed = Event()
+    stream = MagicMock()
+
+    def finish():
+        finishing.set()
+        assert release.wait(2)
+        return "late transcript"
+
+    stream.finish.side_effect = finish
+    model = MagicMock(spec=StreamingSTTModel)
+    model.create_stream.return_value = stream
+    stt.stt_model = model
+    source = mock_audio_input["stream"]
+    source.close.side_effect = capture_closed.set
+    silence = b"\x00\x00" * stt.frames_per_buffer
+    speech = b"\xff\xff" * stt.frames_per_buffer
+    source.read.side_effect = [speech] * 20 + [silence] * 32
+
+    stt.listen_continuous()
+    shutdown = Thread(target=stt.quit)
+    try:
+        assert finishing.wait(2)
+        shutdown.start()
+        assert capture_closed.wait(2)
+    finally:
+        release.set()
+        if shutdown.ident is not None:
+            shutdown.join(2)
+
+    assert not shutdown.is_alive()
+    assert not stt._worker.is_alive()
+    assert not stt.recording
+    assert stt.resultQueue.empty()
+
 
 def test_get_microphone_device_selection(mock_audio_input, stt):
     stream = stt._get_microphone()
@@ -137,7 +216,6 @@ def test_voice_detection_streams_audio_before_the_end_of_the_phrase(stt, mock_au
     model = MagicMock(spec=StreamingSTTModel)
     model.create_stream.return_value = stream
     stt.stt_model = model
-    stt.resultQueue = queue.Queue()
     stt.listening = True
 
     silence = b"\x00\x00" * stt.frames_per_buffer
@@ -229,6 +307,22 @@ def test_push_to_talk(stt, mock_audio_input, mock_openai, monkeypatch):
     assert isinstance(result, STTResult)
     assert result.text == "Test transcription asd"
 
+
+def test_push_to_talk_publishes_once_per_recording_before_releasing_gate(stt, mock_audio_input, monkeypatch):
+    mock_audio_input["stream"].read.side_effect = [b"", b""]
+    monkeypatch.setattr(stt, "_transcribe", lambda audio: "Repeat")
+    states = []
+    stt.set_state_callback(lambda: states.append((stt.recording, stt.resultQueue.qsize())))
+
+    for _ in range(2):
+        stt.listening = True
+        stt._listen_once_thread()
+        assert stt.resultQueue.get_nowait().text == "Repeat"
+        assert stt.resultQueue.empty()
+
+    assert states == [(True, 0), (True, 1), (False, 1)] * 2
+
+
 def test_transcribe(stt, mock_openai, mock_vad):
     """Test VAD filtering of silent audio"""
     import speech_recognition as sr
@@ -246,7 +340,7 @@ def test_transcribe_passes_model_for_plugin_usage_attribution(stt, monkeypatch):
     import speech_recognition as sr
 
     usage_logger = MagicMock()
-    monkeypatch.setattr('src.lib.STT.log_stt_usage', usage_logger)
+    monkeypatch.setattr(stt, "_log_usage", usage_logger)
     stt.stt_model.plugin_name = "Speech Plugin"
     stt.stt_model.model_name = "transcription-model"
     audio = sr.AudioData(b'\xff\xff' * 16000, 16000, 2)
@@ -311,4 +405,13 @@ def test_push_to_talk_read_failure_closes_source(stt, mock_audio_input):
     stt._listen_once_thread()
     mock_audio_input['stream'].close.assert_called_once()
     assert not stt.listening
+    assert not stt.recording
+
+
+def test_push_to_talk_worker_starting_after_shutdown_stays_idle(stt):
+    states = []
+    stt.set_state_callback(lambda: states.append(stt.recording))
+    stt.quit()
+    stt._listen_once_thread()
+    assert states == []
     assert not stt.recording

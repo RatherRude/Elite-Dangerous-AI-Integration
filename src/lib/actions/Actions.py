@@ -2,7 +2,7 @@ import json
 import platform
 import threading
 from time import sleep
-from typing import Any, Literal, cast, Callable
+from typing import Any, Callable, Literal, cast
 
 import openai
 from pydantic import BaseModel
@@ -17,7 +17,6 @@ from ..Screenshot import get_windows_game_window_handle, screenshot_game_window,
 from ..EDKeys import EDKeys
 from ..EventManager import EventManager
 from ..ActionManager import ActionManager
-from ..PromptGenerator import PromptGenerator
 from ..Models import LLMModel, EmbeddingModel
 from ..Projections import get_state_dict, ProjectedStates
 from ..HudColorMatrix import HudColorMatrix
@@ -1476,7 +1475,7 @@ def target_subsystem(args, projected_states):
     return f"The submodule {args['subsystem']} is being targeted."
 
 
-def register_actions(actionManager: ActionManager, eventManager: EventManager, promptGenerator: PromptGenerator ,llmModel: LLMModel,
+def register_actions(actionManager: ActionManager, eventManager: EventManager, generate_status_message: Callable[[ProjectedStates], str], llmModel: LLMModel,
                      visionModel: LLMModel | None, visionModelName: str | None,
                      embeddingModel: EmbeddingModel | None,
                      edKeys: EDKeys, discovery_primary_var_flag: bool = True, discovery_firegroup_var_flag: int = 1,
@@ -2702,7 +2701,7 @@ def register_actions(actionManager: ActionManager, eventManager: EventManager, p
 
     register_web_actions(
         actionManager, eventManager,
-        promptGenerator, agent_llm_model,
+        generate_status_message, agent_llm_model,
         embedding_model,
         agent_llm_max_tries
     )
@@ -2715,7 +2714,7 @@ def register_actions(actionManager: ActionManager, eventManager: EventManager, p
     # locked, while keeping the saved layout available for display and transfer.
     register_genui_actions(
         actionManager, eventManager,
-        promptGenerator, agent_llm_model,
+        agent_llm_model,
         agent_llm_max_tries,
         is_enabled=genui_is_enabled or (lambda: overlay_show_hud),
     )

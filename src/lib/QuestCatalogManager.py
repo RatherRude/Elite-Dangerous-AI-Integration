@@ -3,6 +3,7 @@ from typing import Any, Callable
 import traceback
 import yaml
 
+from .Database import QuestState
 from .Logger import log
 
 FALLBACK_STAGE_ID = "__fallback__"
@@ -413,6 +414,32 @@ class QuestCatalogManager:
                         f"Quest '{quest.get('id', quest_index + 1)}' stage '{source_stage_id}' plan step #{step_number} action #{action_number} cannot advance to fallback stage '{FALLBACK_STAGE_ID}'.",
                     )
         return errors
+
+    def active_quests(self, states: list[QuestState], *, include_unknown: bool = False) -> list[dict[str, Any]]:
+        active = [state for state in states if state["active"]]
+        if not active:
+            return []
+        catalog = self.get_catalog().get("catalog", {})
+        definitions = {
+            quest["id"]: quest for quest in catalog.get("quests", [])
+            if isinstance(quest, dict) and isinstance(quest.get("id"), str)
+        }
+        quests = []
+        for state in active:
+            quest_id, stage_id = state["quest_id"], state["stage_id"]
+            quest = definitions.get(quest_id, {})
+            if not quest and not include_unknown:
+                continue
+            stage = next((s for s in quest.get("stages", []) if isinstance(s, dict) and s.get("id") == stage_id), {})
+            quests.append({
+                "id": quest_id,
+                "title": quest.get("title", quest_id),
+                "description": quest.get("description"),
+                "stage_id": stage_id,
+                "stage_title": stage.get("description", stage_id),
+                "instructions": stage.get("instructions"),
+            })
+        return quests
 
     def get_catalog(self) -> dict[str, Any]:
         quests_path = self.get_catalog_path()

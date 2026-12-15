@@ -1,3 +1,5 @@
+import asyncio
+from concurrent.futures import Future, InvalidStateError
 import queue
 import math
 import re
@@ -5,11 +7,13 @@ import random
 import threading
 import traceback
 from collections import deque
+from contextlib import closing
+from copy import deepcopy
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from time import sleep, time
-from typing import Any, Callable, Generator, Optional, cast, final
+from time import time
+from typing import Any, Callable, Generator, Iterable, Iterator, Optional, cast, final
 import wave
 
 from audiostretchy.stretch import AudioStretch
@@ -31,6 +35,7 @@ from .Config import (
     get_default_character_tts_postprocessing,
     map_character_tts_postprocessing,
 )
+from .Logger import bind_usage_recorder
 from .Logger import log, observe, show_chat_message
 from .Logger import AudioUsageStats, LatencyUsageStats, TextUsageStats, log_tts_usage
 from .Models import TTSModel, OpenAITTSModel
@@ -39,29 +44,36 @@ from .Models import TTSModel, OpenAITTSModel
 class TTSLine:
     def __init__(self) -> None:
         self._speaking = threading.Event()
-        self._completed = threading.Event()
+        self._completed: Future[None] = Future()
 
     def mark_speaking(self) -> None:
         self._speaking.set()
 
     def mark_completed(self) -> None:
-        self._completed.set()
+        try:
+            self._completed.set_result(None)
+        except InvalidStateError:
+            pass  # Playback and abort may both finish the same line.
 
     def is_speaking(self) -> bool:
-        return self._speaking.is_set() and not self._completed.is_set()
+        return self._speaking.is_set() and not self._completed.done()
 
     def is_completed(self) -> bool:
-        return self._completed.is_set()
+        return self._completed.done()
 
     def wait_for_speaking(self) -> bool:
         while not self._speaking.is_set():
-            if self._completed.is_set():
+            if self._completed.done():
                 return False
             self._speaking.wait(0.1)
         return True
 
     def wait_for_completion(self) -> None:
-        self._completed.wait()
+        self._completed.result()
+
+    async def wait_completed(self) -> None:
+        # Interrupting one waiter must not cancel the shared playback result.
+        await asyncio.shield(asyncio.wrap_future(self._completed))
 
 
 @dataclass
@@ -126,6 +138,9 @@ class TTS:
         
         self._shutdown = threading.Event()
         self._queue_lock = threading.Lock()
+        self._queue_changed = threading.Condition(self._queue_lock)
+        self._state_callback: Callable[[], None] | None = None
+        self._playback_paused = False
         self.output_device = output_device
         self.output_volume_multiplier = max(0.0, min(1.5, float(output_volume_multiplier)))
         self.read_queue = queue.Queue()
@@ -143,7 +158,7 @@ class TTS:
         )
         self._glitch_state = GlitchState(history=deque(maxlen=64))
 
-        thread = threading.Thread(target=self._playback_thread)
+        thread = threading.Thread(target=bind_usage_recorder(self._playback_thread))
         thread.daemon = True
         self._thread = thread
         thread.start()
@@ -171,11 +186,13 @@ class TTS:
                 "file_path": item.get("file_path"),
                 "voice": item.get("voice"),
                 "voice_settings": item.get("voice_settings"),
+                "speed": item.get("speed"),
                 "postprocessing": item.get("postprocessing"),
                 "postprocessing_layers": item.get("postprocessing_layers"),
                 "on_start": item.get("on_start"),
                 "on_complete": item.get("on_complete"),
                 "drop_if": item.get("drop_if"),
+                "retain_on_interrupt": item.get("retain_on_interrupt", False),
                 "line": item.get("line"),
             }
         return {
@@ -195,6 +212,18 @@ class TTS:
 
     def set_output_volume_multiplier(self, value: float) -> None:
         self.output_volume_multiplier = max(0.0, min(1.5, float(value)))
+
+    def set_state_callback(self, callback: Callable[[], None] | None) -> None:
+        """Set a wakeup callback that may run on the playback worker."""
+        self._state_callback = callback
+
+    def _notify_state(self) -> None:
+        callback = self._state_callback
+        if callback is not None:
+            try:
+                callback()
+            except Exception as error:
+                log("warn", "TTS state callback failed", error)
 
     def _apply_output_gain_pcm16(self, chunk: bytes) -> bytes:
         g = self.output_volume_multiplier
@@ -222,19 +251,16 @@ class TTS:
             interrupted=lambda: self.is_aborted or self._shutdown.is_set(),
         )
         while not self._shutdown.is_set():
-            with self._queue_lock:
+            with self._queue_changed:
+                self._queue_changed.wait_for(
+                    lambda: self._shutdown.is_set() or (not self._playback_paused and not self.read_queue.empty())
+                )
                 if self._shutdown.is_set():
                     break
-                try:
-                    queued_item = self.read_queue.get_nowait()
-                except queue.Empty:
-                    queued_item = None
-                if queued_item is not None:
-                    self.is_aborted = False
-                    self._is_playing = True
-            if queued_item is None:
-                self._shutdown.wait(0.02)
-                continue
+                queued_item = self.read_queue.get_nowait()
+                self.is_aborted = False
+                self._is_playing = True
+            self._notify_state()
             item = self._normalize_queue_item(queued_item)
             item_type = item.get("type")
             text = item.get("text")
@@ -248,13 +274,13 @@ class TTS:
             on_complete = item.get("on_complete")
             drop_if = item.get("drop_if")
             line = item.get("line")
-            if callable(drop_if) and drop_if():
-                if isinstance(line, TTSLine):
-                    line.mark_completed()
-                self._is_playing = False
-                continue
             requeued = False
+            started = False
             try:
+                dropped = callable(drop_if) and drop_if()
+                if dropped or self.is_aborted or self._shutdown.is_set():
+                    continue
+                started = True
                 if isinstance(line, TTSLine):
                     line.mark_speaking()
                 if callable(on_start):
@@ -277,22 +303,26 @@ class TTS:
                         cast(CharacterTTSPostprocessingConfig | None, postprocessing if isinstance(postprocessing, dict) else None),
                         cast(list[CharacterTTSPostprocessingConfig | None] | None, postprocessing_layers if isinstance(postprocessing_layers, list) else None),
                         voice_settings_override=voice_settings if isinstance(voice_settings, dict) else None,
+                        speed=item.get('speed'),
                     )
                 stream.finish()
-            except Exception as e:
+            except Exception:
                 with self._queue_lock:
                     if not self.is_aborted and not self._shutdown.is_set():
                         self.read_queue.put(item)
                         requeued = True
-                raise e
+                raise
             finally:
                 try:
                     stream.close()
                 finally:
-                    self._is_playing = False
                     if isinstance(line, TTSLine) and not requeued:
                         line.mark_completed()
-                    if callable(on_complete):
+                    with self._queue_changed:
+                        self._is_playing = False
+                        self._queue_changed.notify_all()
+                    self._notify_state()
+                    if started and callable(on_complete):
                         try:
                             on_complete()
                         except Exception as callback_error:
@@ -308,6 +338,7 @@ class TTS:
         postprocessing_override: CharacterTTSPostprocessingConfig | None = None,
         postprocessing_layers: list[CharacterTTSPostprocessingConfig | None] | None = None,
         voice_settings_override: dict[str, Any] | None = None,
+        speed: float | None = None,
     ):
         # Fix numberformatting for different providers
         text = re.sub(r"\d+(,\d{3})*(\.\d+)?", self._number_to_text, text)
@@ -325,18 +356,17 @@ class TTS:
             "response_ms": None,
             "time_to_first_byte_ms": None,
         }
-        audio_stream = self._stream_audio(text, voice_override, stream_metrics, voice_settings_override)
-        if postprocessing:
-            audio_stream = self._postprocess_audio(audio_stream, postprocessing)
-
-        for chunk in audio_stream:
-            total_audio_bytes += len(chunk)
-            if first_byte_time is None:
-                first_byte_time = time()
-                log('debug', f'Response time TTS', first_byte_time - start_time)
-            if self.is_aborted:
-                break
-            stream.write(self._apply_output_gain_pcm16(chunk))
+        with closing(self._stream_audio(text, voice_override, stream_metrics, voice_settings_override, speed)) as audio:
+            processed = self._postprocess_audio(audio, postprocessing) if postprocessing else audio
+            with closing(processed):
+                for chunk in self._until_interrupted(processed):
+                    total_audio_bytes += len(chunk)
+                    if first_byte_time is None:
+                        first_byte_time = time()
+                        log('debug', f'Response time TTS', first_byte_time - start_time)
+                    if self.is_aborted or self._shutdown.is_set():
+                        break
+                    stream.write(self._apply_output_gain_pcm16(chunk))
 
         output_audio_duration_ms = 0.0
         if total_audio_bytes > 0:
@@ -374,7 +404,7 @@ class TTS:
         postprocessing_override: CharacterTTSPostprocessingConfig | None,
         postprocessing_layers: list[CharacterTTSPostprocessingConfig | None] | None = None,
     ) -> CharacterTTSPostprocessingConfig:
-        if postprocessing_override is None and not postprocessing_layers:
+        if postprocessing_override is None and postprocessing_layers is None:
             return self.postprocessing_config
 
         settings: list[CharacterTTSPostprocessingConfig | None] = []
@@ -509,6 +539,14 @@ class TTS:
             if overlay_effect.get('mode') == 'hard' or not base_enabled:
                 base_effect['mode'] = overlay_effect['mode']
 
+    def _until_interrupted(self, audio: Iterable[bytes]) -> Iterator[bytes]:
+        iterator = iter(audio)
+        while not self.is_aborted and not self._shutdown.is_set():
+            chunk = next(iterator, None)
+            if chunk is None:
+                return
+            yield chunk
+
     @observe()
     def _stream_audio(
         self,
@@ -516,11 +554,12 @@ class TTS:
         voice_override: str | None = None,
         metrics: dict[str, float | None] | None = None,
         voice_settings_override: dict[str, Any] | None = None,
+        speed: float | None = None,
     ):
         started_at = time()
         if self.tts_model is None:
             word_count = len(text.split())
-            words_per_minute = 150 * float(self.speed)
+            words_per_minute = 150 * float(self.speed if speed is None else speed)
             audio_duration = word_count / words_per_minute * 60
             # generate silent audio for the duration of the text
             for _ in range(int(audio_duration * 24_000 / 1024)):
@@ -530,25 +569,38 @@ class TTS:
             if metrics is not None:
                 metrics["response_ms"] = (time() - started_at) * 1000
         else:
+            model = self.tts_model
+            previous_speed = getattr(model, 'speed', None)
             try:
-                selected_voice = voice_override if voice_override else self.voice
+                if speed is not None and previous_speed is not None:
+                    setattr(model, 'speed', speed)
+                selected_voice = self.voice if voice_override is None else voice_override
                 selected_settings = voice_settings_override if voice_settings_override is not None else self.voice_settings
                 if selected_settings is not None:
                     settings = dict(selected_settings)
                     if voice_override is not None and "voice" in settings:
                         settings["voice"] = voice_override
-                    audio = self.tts_model.synthesize_with_settings(text, settings)
+                    audio = model.synthesize_with_settings(text, settings)
                 else:
-                    audio = self.tts_model.synthesize(text, selected_voice)
-                for chunk in audio:
-                    if metrics is not None and metrics.get("time_to_first_byte_ms") is None:
-                        metrics["time_to_first_byte_ms"] = (time() - started_at) * 1000
-                    yield chunk
+                    audio = model.synthesize(text, selected_voice)
+                audio_iterator = iter(audio)
+                try:
+                    for chunk in self._until_interrupted(audio_iterator):
+                        if metrics is not None and metrics.get("time_to_first_byte_ms") is None:
+                            metrics["time_to_first_byte_ms"] = (time() - started_at) * 1000
+                        yield chunk
+                finally:
+                    close = getattr(audio_iterator, "close", None)
+                    if close is not None:
+                        close()
                 if metrics is not None:
                     metrics["response_ms"] = (time() - started_at) * 1000
             except Exception as e:
                 log('error', 'TTS synthesis error', e, traceback.format_exc())
                 show_chat_message('error', 'TTS synthesis error:', str(e))
+            finally:
+                if speed is not None and previous_speed is not None:
+                    setattr(model, 'speed', previous_speed)
 
     @observe()
     def _playback_audio_file(self, file_path: str, stream: PCMOutput):
@@ -563,12 +615,17 @@ class TTS:
             sample_rate=24000,
             frames_to_read=frames_to_read,
         )
-        for frame in pcm_stream:
-            if self.is_aborted:
-                break
-            stream.write(
-                self._apply_output_gain_pcm16(frame.tobytes()),
-            )
+        try:
+            for frame in pcm_stream:
+                if self.is_aborted or self._shutdown.is_set():
+                    break
+                stream.write(
+                    self._apply_output_gain_pcm16(frame.tobytes()),
+                )
+        finally:
+            close = getattr(pcm_stream, "close", None)
+            if close is not None:
+                close()
 
     def _number_to_text(self, match: re.Match[str]):
         """Converts numbers like 100,203.12 to one hundred thousand two hundred three point one two"""
@@ -1338,14 +1395,16 @@ class TTS:
         context: str = "speech",
         voice: str | None = None,
         voice_settings: dict[str, Any] | None = None,
+        speed: float | None = None,
         postprocessing: CharacterTTSPostprocessingConfig | None = None,
         postprocessing_layers: list[CharacterTTSPostprocessingConfig | None] | None = None,
         on_start: Callable[[], None] | None = None,
         on_complete: Callable[[], None] | None = None,
         drop_if: Callable[[], bool] | None = None,
+        retain_on_interrupt: bool = False,
     ) -> TTSLine:
         line = TTSLine()
-        with self._queue_lock:
+        with self._queue_changed:
             if self._shutdown.is_set():
                 line.mark_completed()
                 return line
@@ -1354,15 +1413,19 @@ class TTS:
                     "text": text,
                     "context": context,
                     "voice": voice,
-                    "voice_settings": dict(voice_settings) if voice_settings is not None else None,
-                    "postprocessing": postprocessing,
-                    "postprocessing_layers": postprocessing_layers,
+                    "voice_settings": deepcopy(voice_settings),
+                    "speed": speed,
+                    "postprocessing": deepcopy(postprocessing),
+                    "postprocessing_layers": deepcopy(postprocessing_layers),
                     "on_start": on_start,
                     "on_complete": on_complete,
                     "drop_if": drop_if,
+                    "retain_on_interrupt": retain_on_interrupt,
                     "line": line,
                 },
             )
+            self._queue_changed.notify_all()
+        self._notify_state()
         return line
 
     def play_audio_file(
@@ -1373,7 +1436,7 @@ class TTS:
         on_complete: Callable[[], None] | None = None,
         drop_if: Callable[[], bool] | None = None,
     ):
-        with self._queue_lock:
+        with self._queue_changed:
             if self._shutdown.is_set():
                 return
             self.read_queue.put(
@@ -1387,6 +1450,8 @@ class TTS:
                     "drop_if": drop_if,
                 },
             )
+            self._queue_changed.notify_all()
+        self._notify_state()
 
     def set_postprocessing_config(
         self,
@@ -1396,34 +1461,49 @@ class TTS:
             postprocessing_config or get_default_character_tts_postprocessing(),
         )
 
-    def abort(self):
-        with self._queue_lock:
+    def set_playback_paused(self, paused: bool) -> None:
+        with self._queue_changed:
+            self._playback_paused = paused
+            self._queue_changed.notify_all()
+
+    def abort(self, *, preserve_retained: bool = False) -> None:
+        with self._queue_changed:
             self.is_aborted = True
+            retained = []
             while True:
                 try:
                     item = self._normalize_queue_item(self.read_queue.get_nowait())
                 except queue.Empty:
                     break
+                if preserve_retained and item.get("retain_on_interrupt") and not self._shutdown.is_set():
+                    retained.append(item)
+                    continue
                 line = item.get("line")
                 if isinstance(line, TTSLine):
                     line.mark_completed()
+            for item in retained:
+                self.read_queue.put(item)
+            self._queue_changed.notify_all()
+        self._notify_state()
 
     def get_is_playing(self):
-        return self._is_playing or not self.read_queue.empty()
+        with self._queue_lock:
+            return self._is_playing or not self.read_queue.empty()
 
     def has_queued_items(self) -> bool:
         return not self.read_queue.empty()
 
     @observe()
     def wait_for_completion(self):
-        while self.get_is_playing():
-            sleep(0.2)
+        with self._queue_changed:
+            self._queue_changed.wait_for(lambda: not self._is_playing and self.read_queue.empty())
 
     def quit(self):
         self._shutdown.set()
         self.abort()
-        if threading.current_thread() is not self._thread:
-            self._thread.join(timeout=2)
+        if threading.current_thread() is self._thread:
+            return
+        self._thread.join(timeout=2)
         if self._thread.is_alive():
             log('warn', 'Audio worker is still waiting for a backend or synthesis call to return')
 

@@ -1,49 +1,80 @@
-import copy
+import asyncio
 import json
 import traceback
-from collections.abc import Iterator
+from collections.abc import Awaitable, Coroutine, Generator, Iterator
+from functools import cached_property, partial
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from datetime import datetime
-from openai.types.chat import ChatCompletion, ChatCompletionMessageToolCall
+from openai.types.chat import ChatCompletionMessageFunctionToolCall, ChatCompletionMessageToolCall
 from time import time
 
-from pydantic import BaseModel
-from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage
+from .Models import LLMModel, EmbeddingModel, LLMError, create_embedding_with_usage, LLMResponse
+from .Runtime import provider_worker
 from .Logger import (
-    CacheUsageStats,
+    ModelUsageStats,
     PromptUsageStats,
     log,
-    log_action_cache_usage,
     log_llm_usage,
     observe,
+    tracer,
     show_chat_message,
 )
-from .Config import (
-    Config,
-    CharacterTTSPostprocessingConfig,
-    TTS_ENVIRONMENT_EFFECTS_IN_SRV,
-    TTS_ENVIRONMENT_EFFECTS_ON_FOOT,
-    TTS_ENVIRONMENT_EFFECTS_OVERHEATING,
-)
+from .Config import Config
+from .CharacterManager import CharacterManager, ResolvedCharacter
 from .Database import QuestDatabase, QuestState
-from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, ExternalEvent, ProjectedEvent, MemoryEvent, QuestEvent
+from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, PluginEvent, ProjectedEvent, MemoryEvent, QuestEvent
 from .EventManager import EventManager
 from .ActionManager import ActionManager
+from .PluginHooks import PluginHooks
+from .Reply import ReplyContext, StatusContext, ToolCall
+from .OpenAICompatibleLLMAdapter import reply_provider
 from .PromptGenerator import PromptGenerator
-from .TTS import TTS
-from typing import Any,  Callable, final
+from .TTS import TTS, TTSLine
+from typing import Any, Callable, TYPE_CHECKING, final
 import yaml
-from threading import Thread
 from .actions.Actions import engine_boost, set_speed, fire_weapons, get_visuals
 from .Projections import get_state_dict, ProjectedStates
-from .projections.loadout import VOICE_DAMAGE_THRESHOLD
 from .QuestCatalogManager import remove_orphaned_quest_states
+
+if TYPE_CHECKING:
+    from .PluginBase import PluginBase
 
 FALLBACK_STAGE_ID = "__fallback__"
 
 @final
 class Assistant:
-    def __init__(self, config: Config, enabled_game_events: list[str], event_manager: EventManager, action_manager: ActionManager, llmModel: LLMModel, tts: TTS, prompt_generator: PromptGenerator, embeddingModel: EmbeddingModel | None = None, disabled_game_events: list[str] | None = None):
+    _reply_task: asyncio.Task | None = None
+    _memory_generation = 0
+
+    @cached_property
+    def _model_slots(self):
+        # Allow one replacement while an interrupted synchronous request drains.
+        return asyncio.Semaphore(2)
+
+    @cached_property
+    def _vision_slots(self):
+        return asyncio.Semaphore(2)
+
+    def __init__(
+        self,
+        config: Config,
+        enabled_game_events: list[str],
+        event_manager: EventManager,
+        action_manager: ActionManager,
+        llmModel: LLMModel,
+        tts: TTS,
+        prompt_generator: PromptGenerator,
+        embeddingModel: EmbeddingModel | None = None,
+        disabled_game_events: list[str] | None = None,
+        characters: CharacterManager | None = None,
+        *,
+        plugin_hooks: PluginHooks,
+        get_status_context: Callable[[ProjectedStates], Awaitable[StatusContext]],
+        quest_db: QuestDatabase | None = None,
+    ):
+        self.characters = characters if characters is not None else CharacterManager(config)
         self.config = config
         self.enabled_game_events = enabled_game_events
         self.disabled_game_events = disabled_game_events if disabled_game_events is not None else []
@@ -52,14 +83,18 @@ class Assistant:
         self.llmModel = llmModel
         self.tts = tts
         self.prompt_generator = prompt_generator
+        self.get_status_context = get_status_context
         self.embeddingModel = embeddingModel
-        self.is_replying = False
+        self._turn_lock = event_manager.processing_lock
+        self._generation = 0
+        self._last_reset = 0
         self.reply_pending = False
         self.pending: list[Event] = []
-        self.registered_should_reply_handlers: list[Callable[[Event, dict[str, Any]], bool | None]] = []
+        self.plugin_hooks = plugin_hooks
         self.is_summarizing = False
+        self.background: list[Callable[[], Coroutine]] = []
         self.short_term_memories = []
-        self.quest_db = QuestDatabase()
+        self.quest_db = quest_db if quest_db is not None else QuestDatabase()
         self.quest_catalog: dict[str, dict[str, Any]] = {}
         self.quest_actors: dict[str, dict[str, Any]] = {}
         self.quests_loaded = False
@@ -72,8 +107,12 @@ class Assistant:
             if event_type in self.disabled_game_events:
                 return
 
-        self.pending.append(event)
-        self.reply_pending = self.should_reply(projected_states)
+        with self._turn_lock:
+            generation = self._generation
+            self.pending.append(event)
+            should_reply = self.should_reply(projected_states)
+            if self._is_current(generation):
+                self.reply_pending = should_reply
 
         if isinstance(event, MemoryEvent):
             self.short_term_memories.append(event)
@@ -106,25 +145,14 @@ class Assistant:
         try:
             if (isinstance(event, GameEvent) and event.content.get('event') == 'SupercruiseDestinationDrop' and
                     'MarketID' in event.content and self.config.get('qol_autoboost', False)):
-                Thread(target=engine_boost, args=({}, projected_states, True), daemon=True).start()
+                self.background.append(partial(asyncio.to_thread, engine_boost, {}, projected_states, True))
         except Exception as e:
             log('error', 'Auto boost on SupercruiseDestinationDrop failed', e, traceback.format_exc())
 
-        # Auto action on Screenshot: get visual description
-        try:
-            if (isinstance(event, GameEvent) and event.content.get('event') == 'Screenshot' and
-                    self.config.get("vision_provider", '') != 'none') and self.config['characters'][0].get('event_reactions', {}).get('Screenshot') == 'on':
-
-                visual_args = {"query": "Describe what you see in the game."}
-                visual_result = get_visuals(visual_args, projected_states)
-
-                request = [{"id": "auto-screenshot-1", "type": "function", "function": {"name": "getVisuals", "arguments": json.dumps(visual_args)}}]
-                results = [{"tool_call_id": "auto-screenshot-1", "role": "tool", "name": "getVisuals", "content": visual_result}]
-                descriptions = ["Analyzing screenshot"]
-                
-                self.event_manager.add_tool_call(request, results, descriptions)
-        except Exception as e:
-            log('error', 'Auto action on Screenshot failed', e, traceback.format_exc())
+        if (isinstance(event, GameEvent) and event.content.get('event') == 'Screenshot' and
+                self.config.get("vision_provider", '') != 'none' and
+                self.characters.primary_profile.get('event_reactions', {}).get('Screenshot') == 'on'):
+            self.background.append(partial(self._describe_screenshot, projected_states, self._last_reset))
 
         if isinstance(event, ConversationEvent) and event.kind == 'assistant':
             short_term = self.event_manager.get_short_term_memory(1000)
@@ -136,7 +164,7 @@ class Assistant:
             if (len(conversational_messages) > 40 or len(short_term) > 120) and not self.is_summarizing and (time() - last_memory_time) >= 300:
                 log('info', f'Starting summarization of {len(short_term[30:])} events into long-term memory')
                 self.is_summarizing = True
-                Thread(target=self.summarize_memory, args=(short_term[30:],), daemon=True).start()
+                self.background.append(partial(self.summarize_memory, short_term[30:], self._memory_generation))
 
         if (isinstance(event, GameEvent) and event.content.get('event') == 'LoadGame'):
             self._load_quests()
@@ -146,17 +174,44 @@ class Assistant:
         except Exception as e:
             log('error', 'Quest processing failed', e, traceback.format_exc())
 
+    async def _describe_screenshot(self, states: ProjectedStates, reset: int):
+        args = {"query": "Describe what you see in the game."}
+        async with provider_worker(self._vision_slots) as call:
+            result = await call(get_visuals, args, states)
+        if reset != self._last_reset:
+            return
+        self.event_manager.add_tool_call(
+            [{"id": "auto-screenshot-1", "type": "function",
+              "function": {"name": "getVisuals", "arguments": json.dumps(args)}}],
+            [{"tool_call_id": "auto-screenshot-1", "role": "tool", "name": "getVisuals", "content": result}],
+            ["Analyzing screenshot"],
+        )
+
     def clear_conversation_state(self):
-        self.pending = [
-            event for event in self.pending
-            if not isinstance(event, (ConversationEvent, ToolEvent))
-        ]
-        self.reply_pending = False
+        with self._turn_lock:
+            self._invalidate_response(preserve_retained=False)
 
     def reset_runtime_state(self):
-        self.pending = []
+        with self._turn_lock:
+            self._invalidate_response(preserve_retained=False)
+            self.short_term_memories = []
+
+    def interrupt_response(self) -> None:
+        """Discard obsolete output, but leave unanswered history for the next trigger."""
+        with self._turn_lock:
+            self._invalidate_response(preserve_retained=True)
+
+    def _invalidate_response(self, *, preserve_retained: bool) -> None:
+        self._generation += 1
+        if not preserve_retained:
+            self._memory_generation += 1
+            self._last_reset = self._generation
+        task, self._reply_task = self._reply_task, None
+        if task is not None and not task.cancelling():
+            task.get_loop().call_soon_threadsafe(task.cancel)
         self.reply_pending = False
-        self.short_term_memories = []
+        self.pending = []
+        self.tts.abort(preserve_retained=preserve_retained)
 
     def _get_quests_path(self) -> Path:
         return Path(__file__).resolve().parent.parent / "data" / "quests.yaml"
@@ -164,105 +219,87 @@ class Assistant:
     def _get_quest_audio_dir(self) -> Path:
         return Path(__file__).resolve().parent.parent / "data" / "audio"
 
-    def _get_active_character_tts_postprocessing(self) -> CharacterTTSPostprocessingConfig | None:
-        characters = self.config.get('characters') or []
-        if not characters:
+    def queue_model_line(self, response: LLMResponse, projected_states: ProjectedStates | None = None, *,
+                         reasons: list[str] | None = None, processed_at: float = 0.0) -> TTSLine | None:
+        if not response.text or not response.text.strip():
             return None
-        idx = self.config.get('active_character_index', 0)
-        idx = max(0, min(idx, len(characters) - 1))
-        character = characters[idx] if isinstance(characters[idx], dict) else None
-        postprocessing = character.get('tts_postprocessing') if character else None
-        return postprocessing if isinstance(postprocessing, dict) else None
+        with self._turn_lock:
+            character = self.characters.resolve_model(response.character_name)
+            if character is None:
+                log('warn', f'Skipping utterance for inactive or unknown speaker: {response.character_name!r}')
+                return None
+            return self._queue_line(response.text, character, projected_states, reasons=reasons, processed_at=processed_at)
 
-    def _get_active_character(self) -> dict[str, Any] | None:
-        characters = self.config.get('characters') or []
-        if not characters:
+    def queue_plugin_line(self, plugin: 'PluginBase', response: LLMResponse, *, reaction_event: PluginEvent | None = None,
+                          speak: bool = True, interrupt: bool = False, use_profile_voice: bool = True,
+                          character_id: str | None = None, retain_on_interrupt: bool = False) -> TTSLine | None:
+        if not response.text or not response.text.strip():
             return None
-        idx = self.config.get('active_character_index', 0)
-        idx = max(0, min(idx, len(characters) - 1))
-        character = characters[idx]
-        return character if isinstance(character, dict) else None
+        if not plugin.plugin_manifest.guid.strip():
+            log('warn', 'Skipping plugin utterance without a plugin GUID')
+            return None
+        with self._turn_lock:
+            character = self.characters.resolve_plugin(plugin, character_id)
+            if character is None:
+                log('warn', f'Unknown or missing character ID {character_id!r} for {plugin.plugin_manifest.guid}')
+                return None
+            if speak and interrupt:
+                self.interrupt_response()
+            _, states = self.event_manager.get_current_state() if speak else (None, None)
+            return self._queue_line(response.text, character, states, reaction_event=reaction_event,
+                                    speak=speak, use_profile_voice=use_profile_voice, retain_on_interrupt=retain_on_interrupt)
 
-    def _get_environment_tts_postprocessing_layers(
-        self,
-        projected_states: ProjectedStates,
-    ) -> list[CharacterTTSPostprocessingConfig]:
-        current_status = get_state_dict(projected_states, "CurrentStatus")
-        loadout = get_state_dict(projected_states, "Loadout")
-        character = self._get_active_character() or {}
-        flags = current_status.get("flags", {}) if isinstance(current_status, dict) else {}
-        flags2 = current_status.get("flags2", {}) if isinstance(current_status, dict) else {}
-        voice_health = loadout.get("VoiceHealth") if isinstance(loadout, dict) else None
-        damage_effects_enabled = bool(character.get("tts_environment_damage_effects_var", True))
-        helmet_effects_enabled = bool(character.get("tts_environment_helmet_effects_var", True))
-        srv_effects_enabled = bool(character.get("tts_environment_srv_effects_var", True))
+    def _queue_line(self, text: str, character: ResolvedCharacter, states: ProjectedStates | None, *,
+                    reasons: list[str] | None = None, processed_at: float = 0.0,
+                    reaction_event: PluginEvent | None = None, speak: bool = True,
+                    use_profile_voice: bool = True, retain_on_interrupt: bool = False) -> TTSLine | None:
+        generation = self._generation
+        recorded = False
 
-        layers: list[CharacterTTSPostprocessingConfig] = []
-        if damage_effects_enabled and isinstance(flags, dict) and flags.get("OverHeating"):
-            layers.append(TTS_ENVIRONMENT_EFFECTS_OVERHEATING)
-        elif damage_effects_enabled and isinstance(voice_health, (int, float)) and voice_health <= VOICE_DAMAGE_THRESHOLD:
-            layers.append(self._get_scaled_damage_tts_postprocessing(float(voice_health)))
-        if srv_effects_enabled and isinstance(flags, dict) and flags.get("InSRV"):
-            layers.append(TTS_ENVIRONMENT_EFFECTS_IN_SRV)
-        if helmet_effects_enabled and isinstance(flags2, dict) and flags2.get("OnFoot"):
-            layers.append(TTS_ENVIRONMENT_EFFECTS_ON_FOOT)
-        return layers
+        def was_interrupted() -> bool:
+            return generation < self._last_reset if retain_on_interrupt else generation != self._generation
 
-    def _get_scaled_damage_tts_postprocessing(
-        self,
-        voice_health: float,
-    ) -> CharacterTTSPostprocessingConfig:
-        intensity = 1.0 - max(0.0, min(1.0, voice_health))
-        scaled = copy.deepcopy(TTS_ENVIRONMENT_EFFECTS_OVERHEATING)
-        effects = scaled.get("effects", {})
+        def drop_if() -> bool:
+            with self._turn_lock:
+                return was_interrupted()
 
-        distortion = effects.get("distortion") if isinstance(effects, dict) else None
-        if isinstance(distortion, dict) and distortion.get("enabled"):
-            if isinstance(distortion.get("drive"), (int, float)):
-                distortion["drive"] = float(distortion["drive"]) * intensity
-            if isinstance(distortion.get("mix"), (int, float)):
-                distortion["mix"] = min(1.0, float(distortion["mix"]) * intensity)
-            if isinstance(distortion.get("clip"), (int, float)) and float(distortion["clip"]) > 0.0:
-                distortion["clip"] = max(0.05, float(distortion["clip"]) / intensity)
+        def record() -> None:
+            nonlocal recorded
+            with self._turn_lock:
+                if recorded or was_interrupted():
+                    return
+                recorded = True
+                if speak:
+                    self.event_manager.add_assistant_speaking()
+                self.event_manager.add_conversation_event(
+                    'assistant', text, processed_at=processed_at, reasons=reasons, character_name=character.name,
+                    character_color=character.profile.get('color'), avatar_url=character.profile.get('avatar') if speak else None,
+                    plugin_guid=character.plugin_guid, plugin_character_id=character.plugin_character_id,
+                    plugin_event_name=reaction_event.plugin_event_name if reaction_event else None,
+                )
+                if reaction_event is not None:
+                    self.event_manager.incoming.put(replace(
+                        reaction_event, plugin_guid=character.plugin_guid,
+                        plugin_character_id=character.plugin_character_id, has_conversation_line=True,
+                    ))
 
-        glitch = effects.get("glitch") if isinstance(effects, dict) else None
-        if isinstance(glitch, dict) and glitch.get("enabled"):
-            if isinstance(glitch.get("probability"), (int, float)):
-                glitch["probability"] = min(1.0, float(glitch["probability"]) * intensity)
-            if isinstance(glitch.get("repeat_min"), (int, float)):
-                glitch["repeat_min"] = max(1, int(round(float(glitch["repeat_min"]) * intensity)))
-            if isinstance(glitch.get("repeat_max"), (int, float)):
-                glitch["repeat_max"] = max(1, int(round(float(glitch["repeat_max"]) * intensity)))
-            if isinstance(glitch.get("min_seconds"), (int, float)):
-                glitch["min_seconds"] = float(glitch["min_seconds"]) * intensity
-            if isinstance(glitch.get("max_seconds"), (int, float)):
-                glitch["max_seconds"] = float(glitch["max_seconds"]) * intensity
-            if isinstance(glitch.get("detune_base"), (int, float)):
-                glitch["detune_base"] = float(glitch["detune_base"]) * intensity
-            if isinstance(glitch.get("detune_peak"), (int, float)):
-                glitch["detune_peak"] = float(glitch["detune_peak"]) * intensity
+        if not speak:
+            record()
+            return None
 
-            repeat_min = glitch.get("repeat_min")
-            repeat_max = glitch.get("repeat_max")
-            if isinstance(repeat_min, int) and isinstance(repeat_max, int) and repeat_max < repeat_min:
-                glitch["repeat_max"] = repeat_min
+        def complete() -> None:
+            with self._turn_lock:
+                if recorded and generation >= self._last_reset and not self.tts.has_queued_items():
+                    self.event_manager.add_assistant_complete_event()
 
-            min_seconds = glitch.get("min_seconds")
-            max_seconds = glitch.get("max_seconds")
-            if isinstance(min_seconds, (int, float)) and isinstance(max_seconds, (int, float)) and max_seconds < min_seconds:
-                glitch["max_seconds"] = min_seconds
+        settings = self.characters.playback(character, states, use_profile_voice=use_profile_voice)
+        plugin_options = {'retain_on_interrupt': retain_on_interrupt} if character.plugin_guid else {}
+        return self.tts.say(text, context='speech' if character.plugin_guid else 'assistant',
+                            on_start=record, on_complete=complete, drop_if=drop_if, **settings.kwargs(), **plugin_options)
 
-        return scaled
-
-    def _get_tts_postprocessing_layers(
-        self,
-        projected_states: ProjectedStates,
-    ) -> list[CharacterTTSPostprocessingConfig | None]:
-        layers: list[CharacterTTSPostprocessingConfig | None] = [
-            self._get_active_character_tts_postprocessing(),
-        ]
-        layers.extend(self._get_environment_tts_postprocessing_layers(projected_states))
-        return layers
+    def _play_special(self, text: str, states: ProjectedStates, *, context: str) -> TTSLine:
+        settings = self.characters.playback(self.characters.primary, states)
+        return self.tts.say(text, context=context, **settings.kwargs())
 
     def _resolve_quest_audio_path(self, file_name: str) -> Path | None:
         normalized_name = file_name.replace("\\", "/")
@@ -702,292 +739,295 @@ class Assistant:
             except ValueError:
                 parts.append(0)
         return tuple(parts)
-    @observe()
-    def summarize_memory(self, memory: list[Event]):
+
+    def delete_logbook(self):
+        with self._turn_lock:
+            self._memory_generation += 1
+            self.event_manager.long_term_memory.delete_all()
+            self.short_term_memories.clear()
+
+    def _commit_summary(self, generation, **summary):
+        with self._turn_lock:
+            if generation == self._memory_generation:
+                self.event_manager.add_memory_event(**summary)
+
+    async def summarize_memory(self, memory: list[Event], generation: int):
         try:
-            memory_until = 0.0
-            memory_since = float("inf")
-            for event in memory:
-                memory_since = min(memory_since, event.processed_at) if event.processed_at > 0 else memory_since
-                memory_until = max(memory_until, event.processed_at)
-
-            if memory_since > memory_until:
-                memory_since = memory_until
-
-            chat = []
-
-            for event in memory:
-                if isinstance(event, GameEvent) or isinstance(event, ProjectedEvent):
-                    if event.content.get('event') in self.disabled_game_events:
-                        continue
-                    event_description = self.prompt_generator.get_event_template(event)
-                    if event_description:
-                        chat.append(f"{event.content.get('timestamp', '')}: {event_description}")
-                elif isinstance(event, StatusEvent):
-                    if event.status.get('event') in self.disabled_game_events:
-                        continue
-                    if event.status.get('event','').lower() == 'status':
-                        continue
-                    event_description = self.prompt_generator.get_status_event_template(event)
-                    if event_description:
-                        chat.append(f"{event.status.get('timestamp', '')}: {event_description}")
-                elif isinstance(event, ConversationEvent):
-                    if event.kind not in ['user', 'assistant']:
-                        continue
-                    chat.append(event.timestamp +' '+ event.kind +': '+ event.content)
-            for mem in self.short_term_memories:
-                chat.append(mem.timestamp +' [Previous Memory]: '+ mem.content)
-
-            chat_text = '\n'.join(reversed(chat))
-            
-            if not self.llmModel:
-                log('warn', 'LLM model not configured, cannot summarize memories.')
-                return
-            
-            if not self.embeddingModel:
-                log('warn', 'Embeddings model not configured, cannot summarize memories.')
-                return
-
-            system_prompt = (
-                "You are a helpful assistant in Elite Dangerous that summarizes events and conversation into short concise notes for long-term memory storage. "
-                "Only include important information that is not already stored in long-term memory. "
-                "Do not include unimportant information, irrelevant details or repeated information. "
-                "Do not include any timestamps in the summary.\n"
-                "Keep it short to about 5 sentences."
-            )
-            user_prompt = "Summarize the following events into short concise notes for long-term memory storage:\n<conversation>\n" + (chat_text) + "\n</conversation>"
-
-            response_text, _, model_usage = self.llmModel.generate(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-            )
-
-            prompt_usage = PromptUsageStats(system_chars=len(system_prompt), memory_chars=len(user_prompt))
-            log_llm_usage("memory_create", model_usage=model_usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
-
-            (model_name, embedding) = create_embedding_with_usage(
-                self.embeddingModel, response_text or "", context="memory_create",
-            )
-
-            self.event_manager.add_memory_event(
-                model_name=model_name,
-                last_processed_at=memory_until,
-                content=response_text or 'Error',
-                metadata={"original_text": chat_text, "event_count": len(memory), "time_until": memory_until, "time_since": memory_since},
-                embedding=embedding
-            )
-            log('info', f'Summarized {len(memory)} events into long-term memory up to {memory_until}')
-        except Exception as e:
-            log("error", "Error during memory summarization:", e, traceback.format_exc())
+            async with provider_worker(self._model_slots) as call:
+                if generation != self._memory_generation:
+                    return
+                result = await call(self._summarize, memory)
+                if result is None or generation != self._memory_generation:
+                    return
+                response_text, metadata = result
+                model_name, embedding = await call(
+                    create_embedding_with_usage, self.embeddingModel, response_text, context="memory_create",
+                )
+                await call(
+                    self._commit_summary, generation, model_name=model_name,
+                    last_processed_at=metadata["time_until"], content=response_text or "Error",
+                    metadata=metadata, embedding=embedding,
+                )
+        except Exception as error:
+            log("error", "Error during memory summarization:", error, traceback.format_exc())
         finally:
             self.is_summarizing = False
 
+    @observe()
+    def _summarize(self, memory: list[Event]):
+        memory_until = 0.0
+        memory_since = float("inf")
+        for event in memory:
+            memory_since = min(memory_since, event.processed_at) if event.processed_at > 0 else memory_since
+            memory_until = max(memory_until, event.processed_at)
+        if memory_since > memory_until:
+            memory_since = memory_until
+        chat = []
+        for event in memory:
+            if isinstance(event, GameEvent) or isinstance(event, ProjectedEvent):
+                if event.content.get('event') in self.disabled_game_events:
+                    continue
+                event_description = self.prompt_generator.get_event_template(event)
+                if event_description:
+                    chat.append(f"{event.content.get('timestamp', '')}: {event_description}")
+            elif isinstance(event, StatusEvent):
+                if event.status.get('event') in self.disabled_game_events:
+                    continue
+                if event.status.get('event','').lower() == 'status':
+                    continue
+                event_description = self.prompt_generator.get_status_event_template(event)
+                if event_description:
+                    chat.append(f"{event.status.get('timestamp', '')}: {event_description}")
+            elif isinstance(event, ConversationEvent):
+                if event.kind not in ['user', 'assistant']:
+                    continue
+                message = PromptGenerator.conversation_message(event)
+                speaker = (event.character_name or '').strip() if event.kind == 'assistant' else ''
+                prefix = '' if event.kind == 'assistant' and event.plugin_guid else f'{speaker or event.kind}: '
+                chat.append(f"{event.timestamp} {prefix}{message['content']}")
+        for mem in self.short_term_memories:
+            chat.append(mem.timestamp +' [Previous Memory]: '+ mem.content)
+        chat_text = '\n'.join(reversed(chat))
+
+        if not self.llmModel:
+            log('warn', 'LLM model not configured, cannot summarize memories.')
+            return
+
+        if not self.embeddingModel:
+            log('warn', 'Embeddings model not configured, cannot summarize memories.')
+            return
+        system_prompt = (
+            "You are a helpful assistant in Elite Dangerous that summarizes events and conversation into short concise notes for long-term memory storage. "
+            "Only include important information that is not already stored in long-term memory. "
+            "Do not include unimportant information, irrelevant details or repeated information. "
+            "Do not include any timestamps in the summary.\n"
+            "Keep it short to about 5 sentences."
+        )
+        user_prompt = "Summarize the following events into short concise notes for long-term memory storage:\n<conversation>\n" + (chat_text) + "\n</conversation>"
+        response_text, _, model_usage = self.llmModel.generate(
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        )
+        prompt_usage = PromptUsageStats(system_chars=len(system_prompt), memory_chars=len(user_prompt))
+        log_llm_usage("memory_create", model_usage=model_usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
+        return response_text or "", {
+            "original_text": chat_text, "event_count": len(memory),
+            "time_until": memory_until, "time_since": memory_since,
+        }
 
     @observe()
     def execute_actions(self, actions: list[ChatCompletionMessageToolCall], projected_states: ProjectedStates, available_tools: list[dict] | None = None):
-        action_descriptions: list[str | None] = []
-        action_results: list[Any] = []
+        self._execute_actions(actions, projected_states, available_tools)
+
+    def _execute_actions(self, actions: list[ChatCompletionMessageToolCall], projected_states: ProjectedStates,
+                         available_tools: list[dict] | None, *, generation: int | None = None,
+                         processed_at: float | None = None):
+        def report_processing(tool_call_id: str, name: str, content: object) -> None:
+            with self._turn_lock:
+                if self._is_current(generation):
+                    self.event_manager.add_tool_processing(tool_call_id, name, content)
+
+        announced_acting = False
         for action in actions:
+            with self._turn_lock:
+                if not self._is_current(generation):
+                    return
             if available_tools is not None and not any(
                 tool.get("function", {}).get("name") == action.function.name for tool in available_tools
             ):
                 log('error', f"Model requested unavailable tool: {action.function.name}")
                 continue
             action_input_desc = self.action_manager.getActionDesc(action, projected_states)
-            action_descriptions.append(action_input_desc)
-            if action_input_desc:
-                spoken_action_desc = (
-                    "Searching"
-                    if self.config.get("mute_search", False) and action.function.name == "web_search_agent"
-                    else action_input_desc
-                )
-                self.tts.say(
-                    spoken_action_desc,
-                    context="assistant_acting",
-                    postprocessing_layers=self._get_tts_postprocessing_layers(projected_states),
-                )
+            with self._turn_lock:
+                if not self._is_current(generation):
+                    return
+                if generation is not None and not announced_acting:
+                    self.event_manager.add_assistant_acting()
+                    announced_acting = True
+                if action_input_desc:
+                    spoken_action_desc = (
+                        "Searching"
+                        if self.config.get("mute_search", False) and action.function.name == "web_search_agent"
+                        else action_input_desc
+                    )
+                    self._play_special(spoken_action_desc, projected_states, context="assistant_acting")
             action_result = self.action_manager.runAction(
                 action,
                 projected_states,
-                processing_callback=self.event_manager.add_tool_processing,
+                processing_callback=report_processing,
             )
-            action_results.append(action_result)
-
-            self.event_manager.add_tool_call([action.model_dump()], [action_result], [action_input_desc] if action_input_desc else None)
-
-
-    def verify_action(self, user_input: str, action: ChatCompletionMessageToolCall, prompt: list, tools: list):
-        """ Verify the action prediction by sending the user input without any context to the model and check if the action is still predicted """
-        log("debug", "Cache: Verifying action", user_input, action)
-        
-        cache_state = self.action_manager.has_action_in_cache(user_input, action, tools)
-        if cache_state == False:
-            self.action_manager.suggest_action_for_cache(user_input, action, tools)
-            return
-        
-        if cache_state == "confirmed":
-            log("debug", "Cache: Action already confirmed in cache, skipping verification")
-            return
-        
-        # confirm the action by sending the user input to the model without any context
-
-        try:
-            _, response_actions, model_usage = self.llmModel.generate(
-                messages=[prompt[0]] + [{"role": "user", "content": user_input}],
-                tools=tools
-            )
-
-            prompt_usage = PromptUsageStats(system_chars=len(prompt[0].get('content', '') or ""), conversation_chars=len(user_input))
-            log_llm_usage("action_verification", model_usage=model_usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
-            
-            if response_actions:
-                self.action_manager.confirm_action_in_cache(user_input, response_actions[0], tools)
-        except LLMError as e:
-            log("error", "Cache: error during action verification:", e, traceback.format_exc())
-            return
-
-
-    def reply(self, projected_states: ProjectedStates):
-        if self.is_replying:
-            log('debug', 'Cache: Reply already in progress, skipping new reply')
-            return
-        thread = Thread(target=self.reply_thread, args=(projected_states,), daemon=True)
-        thread.start()
-        
-    @observe()
-    def reply_thread(self, projected_states: ProjectedStates):
-        self.reply_pending = False
-        self.is_replying = True
-        try:
-            events = self.event_manager.get_short_term_memory(150)
-            events = list(reversed(events))
-            new_events = [event for event in events if event.responded_at == None]
-            self.pending = []
-            
-            memories = self.event_manager.get_latest_memories(limit=5)
-
-
-            log('debug', 'Starting reply...')
-            max_conversation_processed = max([event.processed_at for event in events]+[0.0])
-            prompt, prompt_usage = self.prompt_generator.generate_prompt(events=events, projected_states=projected_states, pending_events=new_events, memories=memories)
-
-            user_input: list[str] = [event.content for event in new_events if isinstance(event, ConversationEvent) and event.kind == 'user']
-            tool_uses: int = len([event for event in new_events if event.kind == 'tool'])
-            reasons = []
-            for event in new_events:
-                if event.kind in ['user', 'game', 'tool', 'status']:
-                    if isinstance(event, GameEvent):
-                        reasons.append(event.content.get('event', event.kind))
-                    else:
-                        reasons.append(event.kind)
-            
-            current_status = get_state_dict(projected_states, "CurrentStatus")
-            ship_info = get_state_dict(projected_states, "ShipInfo")
-            flags = current_status.get("flags", {})
-            flags2 = current_status.get("flags2", {})
-
-            active_mode = None
-            if flags:
-                if flags.get("InMainShip"):
-                    active_mode = "mainship"
-                elif flags.get("InSRV") and ship_info.get("fighter_loadout") == "base":
-                    active_mode = "nomad"
-                elif flags.get("InFighter"):
-                    active_mode = "fighter"
-                elif flags.get("InSRV"):
-                    active_mode = "buggy"
-            if flags2:
-                if flags2.get("OnFoot"):
-                    active_mode = "humanoid"
-
-            uses_actions = self.config["game_actions_var"]
-            uses_web_actions = self.config["web_search_actions_var"]
-            uses_ui_actions = self.config["ui_actions_var"]
-            allowed_actions = self.config.get("allowed_actions", {})
-            in_station = bool(flags.get("Docked"))
-            # Only user requests and tool follow-ups may offer actions to the model.
-            use_tools = bool(user_input or tool_uses)
-            tool_list = self.action_manager.getToolsList(
-                active_mode,
-                uses_actions,
-                uses_web_actions,
-                uses_ui_actions,
-                allowed_actions,
-                in_station,
-            ) if use_tools else []
-            predicted_actions = None
-            if tool_list and user_input and not tool_uses and self.config["use_action_cache_var"]:
-                predicted_actions = self.action_manager.predict_action(user_input[-1], tool_list)
-                
-            if predicted_actions:
-                #log('info', 'predicted_actions', predicted_actions)
-                response_text = None
-                response_actions = predicted_actions
-                log_action_cache_usage(
-                    "assistant",
-                    provider=getattr(self.llmModel, "provider_name", None),
-                    model_name=getattr(self.llmModel, "model_name", None),
-                    cache_usage=CacheUsageStats(llm_calls_saved=1),
-                )
-            else:
-                start_time = time()
-                    
-                try:
-                    response_text, response_actions, model_usage = self.llmModel.generate(
-                        messages=prompt,
-                        tools=tool_list,  # pyright: ignore[reportArgumentType]
-                    )
-
-                    log_llm_usage("assistant", model_usage=model_usage, prompt_usage=prompt_usage, llm_model=self.llmModel)
-
-                    if not response_text and not response_actions:
-                        response_text = "..."
-                    end_time = time()
-                    log('debug', 'Response time LLM', end_time - start_time)
-                except LLMError as e:
-                    show_chat_message('error', 'LLM Error:', str(e))
+            with self._turn_lock:
+                if not self._is_current(generation):
                     return
-
-            if response_text and not response_actions:
-                line = self.tts.say(
-                    response_text,
-                    context="assistant",
-                    postprocessing_layers=self._get_tts_postprocessing_layers(projected_states),
+                self.event_manager.add_tool_call(
+                    [action.model_dump()], [action_result], [action_input_desc] if action_input_desc else None,
+                    processed_at=processed_at,
                 )
-                line.wait_for_speaking()
-                self.event_manager.add_assistant_speaking()
-                self.event_manager.add_conversation_event('assistant', response_text, reasons=reasons, processed_at=max_conversation_processed)
-                line.wait_for_completion()
-                self.event_manager.add_assistant_complete_event()
 
-            if response_actions:
-                # A toggle may have changed while the model request was in flight.
-                current_tools = self.action_manager.getToolsList(
-                    active_mode,
-                    self.config["game_actions_var"],
-                    self.config["web_search_actions_var"],
-                    self.config["ui_actions_var"],
-                    self.config.get("allowed_actions", {}),
-                    in_station,
-                ) if use_tools else []
-                available_tools = [tool for tool in tool_list if tool in current_tools]
-                self.event_manager.add_assistant_acting(processed_at=max_conversation_processed)
-                self.execute_actions(response_actions, projected_states, available_tools=available_tools)
 
-                if not predicted_actions and self.config["use_action_cache_var"] and tool_list:
-                    if len(response_actions) == 1 and len(user_input):
-                        self.verify_action(user_input[-1], response_actions[0], prompt, tool_list)
-                    
-        except Exception as e:
-            log("debug", "LLM error during reply:", e, traceback.format_exc())
-            show_chat_message("error", "LLM error: An unknown error occurred during reply")
+    def _is_current(self, generation: int | None) -> bool:
+        return generation is None or generation == self._generation
+
+    @property
+    def is_replying(self) -> bool:
+        return self._reply_task is not None
+
+    def _reserve_reply(self, task: asyncio.Task):
+        with self._turn_lock:
+            if self._reply_task is not task or not self.reply_pending:
+                return None
+            self.reply_pending = False
+            events = list(reversed(self.event_manager.get_short_term_memory(150)))
+            self.pending = []
+            return self._generation, events
+
+    def _reply_tools(self, states: ProjectedStates) -> list[dict]:
+        status = get_state_dict(states, "CurrentStatus")
+        flags = status.get("flags") or {}
+        mode = None
+        if (status.get("flags2") or {}).get("OnFoot"):
+            mode = "humanoid"
+        elif flags.get("InMainShip"):
+            mode = "mainship"
+        elif flags.get("InSRV") and get_state_dict(states, "ShipInfo").get("fighter_loadout") == "base":
+            mode = "nomad"
+        elif flags.get("InFighter"):
+            mode = "fighter"
+        elif flags.get("InSRV"):
+            mode = "buggy"
+        return self.action_manager.getToolsList(
+            mode, self.config["game_actions_var"], self.config["web_search_actions_var"],
+            self.config["ui_actions_var"], self.config.get("allowed_actions", {}), bool(flags.get("Docked")),
+        )
+
+    def _reply_outputs(
+        self, events: list[Event], pending: list[Event], states: ProjectedStates, tools: list[dict], generation: int,
+        status: StatusContext,
+    ) -> Generator[LLMResponse | ToolCall | ModelUsageStats, None, None]:
+        context = deepcopy(ReplyContext(
+            commander_name=self.config["commander_name"], characters=self.characters.active_prompts,
+            events=events, pending_events=pending, memories=self.event_manager.get_latest_memories(limit=5),
+            projected_states=states, status=status,
+            plugin_status=list(self.plugin_hooks.status_entries(states)), tools=[tool["function"] for tool in tools],
+            plugin_prompts={
+                index: list(self.plugin_hooks.event_prompts(event))
+                for index, event in enumerate(events)
+                if isinstance(event, PluginEvent) and not event.has_conversation_line
+            },
+        ))
+        with self._turn_lock:
+            if not self._is_current(generation):
+                return
+        provider = reply_provider(
+            self.llmModel, self.prompt_generator, self.action_manager,
+            use_cache=self.config["use_action_cache_var"], lock=self._turn_lock,
+            is_current=lambda: self._is_current(generation),
+        )
+        yield from provider.generate_reply(context)
+
+    def _publish_line(self, generation, output, states, reasons, processed_at):
+        with self._turn_lock:
+            if self._is_current(generation):
+                return self.queue_model_line(output, states, reasons=reasons, processed_at=processed_at)
+
+    def _dispatch_tools(self, output, states, tools, generation, processed_at):
+        if isinstance(output, ToolCall):
+            actions = [ChatCompletionMessageFunctionToolCall(
+                id=output.id, type="function",
+                function={"name": output.name, "arguments": json.dumps(output.arguments)},
+            )]
+        else:
+            raise LLMError(f"Unexpected reply output: {type(output).__name__}")
+        # A toggle may have changed since the model was offered these tools.
+        enabled = self._reply_tools(states) if tools else []
+        available = [tool for tool in tools if tool in enabled]
+        self._execute_actions(actions, states, available, generation=generation, processed_at=processed_at)
+
+    @tracer.start_as_current_span("assistant.reply")
+    async def reply(self, projected_states: ProjectedStates) -> None:
+        """Consume attributed lines, usage and actions in provider order."""
+        task = asyncio.current_task()
+        assert task is not None
+        if self.is_replying or not self.reply_pending:
+            return
+        self._reply_task = task
+        try:
+            async with provider_worker(self._model_slots) as call:
+                turn = await call(self._reserve_reply, task)
+                if turn is None:
+                    return
+                generation, events = turn
+                pending = [event for event in events if event.responded_at is None]
+                processed_at = max((event.processed_at for event in events), default=0.0)
+                reasons = [
+                    event.content.get("event", event.kind) if isinstance(event, GameEvent) else event.kind
+                    for event in pending if event.kind in ("user", "game", "tool", "status")
+                ]
+                use_tools = any(event.kind in ("user", "tool") for event in pending)
+                tools = await call(self._reply_tools, projected_states) if use_tools else []
+                status = await self.get_status_context(projected_states)
+                outputs = self._reply_outputs(events, pending, projected_states, tools, generation, status)
+                last_line = None
+                end = object()
+                try:
+                    while self._is_current(generation):
+                        output = await call(next, outputs, end)
+                        if output is end or not self._is_current(generation):
+                            break
+                        if isinstance(output, LLMResponse):
+                            line = await call(self._publish_line, generation, output, projected_states, reasons, processed_at)
+                            if line is not None:
+                                last_line = line
+                        elif isinstance(output, ModelUsageStats):
+                            await call(log_llm_usage, "assistant", model_usage=output,
+                                       prompt_usage=output.prompt_usage or PromptUsageStats(), llm_model=self.llmModel)
+                        else:
+                            await call(self._dispatch_tools, output, projected_states, tools, generation, processed_at)
+                finally:
+                    close = call(outputs.close)
+                    if not task.cancelling():
+                        await asyncio.shield(close)
+            if last_line is not None and self._is_current(generation):
+                await last_line.wait_completed()
+        except asyncio.CancelledError:
+            if self._reply_task is task:
+                await asyncio.to_thread(self.interrupt_response)
+                raise
+            if task.uncancel():  # Only consume the interruption for this turn.
+                raise
+        except Exception as error:
+            log("debug", "LLM error during reply:", error, traceback.format_exc())
+            if self._reply_task is task:
+                message = str(error) if isinstance(error, LLMError) else "An unknown error occurred during reply"
+                show_chat_message("error", "LLM Error:", message)
         finally:
-            self.is_replying = False
+            if self._reply_task is task:
+                self._reply_task = None
 
     def should_reply(self, states:dict[str, Any]):
-        character = self.config['characters'][self.config['active_character_index']]
+        character = self.characters.primary_profile
         if len(self.pending) == 0:
             return False
 
@@ -1067,20 +1107,10 @@ class Assistant:
                 if 'quest' in self.enabled_game_events:
                     return True
 
-            # run should_reply handlers for each plugin
-            for handler in self.registered_should_reply_handlers:
-                should_reply_according_to_plugins = handler(event, states)
-                if should_reply_according_to_plugins :
-                    return True
-                elif should_reply_according_to_plugins is False:
-                    pass
-                else:
-                    continue
+            if isinstance(event, PluginEvent) and self.plugin_hooks.should_reply(event):
+                return True
 
         return False
-    
-    def register_should_reply_handler(self, handler: Callable[[Event, ProjectedStates], bool | None]):
-        self.registered_should_reply_handlers.append(handler)
 
     @observe()
     def web_search(self, query: str, projected_states: ProjectedStates):
@@ -1103,10 +1133,10 @@ class Assistant:
                 "arguments": json.dumps(args)
             }
         }]
-        self.tts.say(
+        self._play_special(
             spoken_search_text,
+            projected_states,
             context="web_search",
-            postprocessing_layers=self._get_tts_postprocessing_layers(projected_states),
         )
         
         try:

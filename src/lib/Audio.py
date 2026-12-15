@@ -242,7 +242,7 @@ class PCMInput:
                 continue
             raw = memoryview(chunk).tobytes()
             with self._condition:
-                if self._closed:
+                if self._closed or self._stopped:
                     return
                 self._buffer.extend(raw)
                 if len(self._buffer) > self._max_buffer_bytes:
@@ -267,6 +267,13 @@ class PCMInput:
             chunk = bytes(self._buffer[:needed])
             del self._buffer[:needed]
             return chunk
+
+    def interrupt(self) -> None:
+        """Wake a blocked read so the capture worker can close its device."""
+        with self._condition:
+            self._stopped = True
+            self._buffer.clear()
+            self._condition.notify_all()
 
     def close(self) -> None:
         with self._condition:
