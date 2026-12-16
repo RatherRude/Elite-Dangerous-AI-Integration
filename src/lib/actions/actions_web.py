@@ -339,8 +339,8 @@ def web_search_agent(
 
     If you are uncertain if something is a material or a commodity, search for both.
     If the user asks for a specific commodity or module, search explicitly for that in stations, rather than with fitting economies or service that could supply that.
-    For a purchase or availability question about a named module, call station_finder with that name before drawing conclusions. Do not substitute a different module just because its name or effect sounds similar. If the tool rejects the name, check its suggestions against what the user asked for; report any unresolved name or missing results without claiming the module does not exist.
-    Scanner Scrambler and Manifest Scan Neutraliser are distinct modules, not aliases. To identify an installed module, use the Name shown next to its Item in the loadout when available; do not infer an official name from an unfamiliar journal symbol.
+    For a purchase or availability question about a named module, call station_finder with that name before drawing conclusions. Preserve the module identity the user asked about: similar names or effects alone do not establish that two modules are equivalent. If the tool rejects a name, check its suggestions against the request; if the identity remains uncertain, say so rather than inventing an alias or claiming the module does not exist.
+    To identify an installed module, use the Name shown next to its Item in the loadout when available. Treat Item as a journal symbol, not as evidence for an unverified alias.
     Explore both options for commodity procurement: mining from planet ring's hotspots or buying it from a station's market.
     
     material_finder returns inventory counts, trade-in calculations, and drop locations.
