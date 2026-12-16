@@ -52,6 +52,13 @@ from .Event import (
 )
 from .Logger import log, observe, PromptUsageStats
 
+
+_UTILITY_MODULE_LABELS = {
+    "hpt_scanjammer": "Scanner Scrambler 0F",
+    "hpt_manifestscanneutraliser": "Manifest Scan Neutraliser 0E",
+    "hpt_heatsinklauncher_turret_tiny": "Heat Sink Launcher 0I",
+}
+
 # Add these new type definitions along with the other existing types
 DockingCancelledEvent = dict
 DockingTimeoutEvent = dict
@@ -3219,6 +3226,8 @@ class PromptGenerator:
                             # "Slot": slot,
                             "Item": item
                         }
+                        if isinstance(item, str) and (name := _UTILITY_MODULE_LABELS.get(item.casefold())):
+                            module_info["Name"] = name
 
                         # Add simplified ammo information if available
                         if module.get('AmmoInHopper') is not None:

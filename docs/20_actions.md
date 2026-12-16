@@ -1495,7 +1495,7 @@ These call external services or game APIs (Galnet, Spansh):
     - `include_planetary_stations`: include planetary stations. Defaults to `true`; set to `false` to return only non-planetary stations.
     - `material_trader`: look for Raw, Manufactured, or Encoded material traders.
     - `technology_broker`: look for Human or Guardian tech brokers.
-    - `modules`: search for outfitting items by their Spansh name (e.g. `Scanner Scrambler`); can further narrow by class and rating. A station listing does not confirm purchase eligibility or ship compatibility. For example, the Manifest Scan Neutraliser and Emissions Sink Stabiliser can only be fitted to the Copperhead.
+    - `modules`: search for outfitting items by their Spansh name; case and separator variants such as `scanner-scrambler` match `Scanner Scrambler`. You can narrow the search by class and rating. Scanner Scrambler and Manifest Scan Neutraliser are distinct items. A station listing does not confirm purchase eligibility or ship compatibility. For example, the Manifest Scan Neutraliser and Emissions Sink Stabiliser can only be fitted to the Copperhead.
     - `commodities`: search for markets buying or selling a named commodity, with requested amount.
     - `market_days_old`: maximum age in days for commodity market data. Used only with `commodities` and defaults to `2`; results state the effective limit.
     - `ships`: search for shipyards stocking a named ship.

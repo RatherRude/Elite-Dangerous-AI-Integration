@@ -542,6 +542,13 @@ def test_station_request_accepts_law_and_disorder_modules(name: str, classes: li
     assert request["filters"]["has_large_pad"] == {"value": True}
 
 
+@pytest.mark.parametrize("name", ["scanner-scrambler", "Scanner_Scrambler", "  scanner   scrambler "])
+def test_station_request_normalizes_module_name_separators(name: str) -> None:
+    request = actions_web.prepare_station_request({"modules": [{"name": name}]}, {})
+
+    assert request["filters"]["modules"] == [{"name": "Scanner Scrambler"}]
+
+
 def test_station_request_uses_default_commodity_market_data_age() -> None:
     request = actions_web.prepare_station_request({
         "commodities": [{"name": "Tritium", "amount": 100, "transaction": "Buy"}],
