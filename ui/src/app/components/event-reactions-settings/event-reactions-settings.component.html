@@ -297,12 +297,12 @@
                                 <div class="event-suboptions">
                                     <div class="event-suboption">
                                         <mat-form-field appearance="outline">
-                                            <mat-label>Minimum Bounty (credits)</mat-label>
+                                            <mat-label>Minimum bounty or fine (credits)</mat-label>
                                             <input matInput type="number"
                                                    [ngModel]="getCharacterProperty('bounty_scanned_min_bounty_var', 1)"
                                                    (ngModelChange)="setCharacterProperty('bounty_scanned_min_bounty_var', $event)"
                                                    min="1">
-                                            <mat-hint>Only react when the scanned bounty is at least this amount.</mat-hint>
+                                            <mat-hint>Each bounty or fine is checked separately, including unconfirmed amounts.</mat-hint>
                                         </mat-form-field>
                                     </div>
                                 </div>

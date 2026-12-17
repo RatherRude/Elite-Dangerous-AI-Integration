@@ -25,6 +25,15 @@ export class StatusContainerComponent implements OnInit, OnDestroy {
   inCombat: any = null;
   friends: any = null;
   target: any = null;
+  targetPenalties: string[] = [];
+  private readonly penaltyLabels: Record<string, string> = {
+    GlobalBounty: 'Global bounty',
+    GlobalFine: 'Global fine',
+    LocalUnconfirmedFactionBounty: 'Unconfirmed local faction bounty',
+    LocalUnconfirmedFactionFine: 'Unconfirmed local faction fine',
+    LocalUnconfirmedPowerBounty: 'Unconfirmed local power bounty',
+    LocalUnconfirmedPowerFine: 'Unconfirmed local power fine',
+  };
   exobiologyScan: any = null;
   cargo: any = null;
   backpack: any = null;
@@ -103,6 +112,9 @@ export class StatusContainerComponent implements OnInit, OnDestroy {
       
       this.projectionsService.target$.subscribe(target => {
         this.target = target;
+        this.targetPenalties = Object.entries(this.penaltyLabels)
+          .filter(([key]) => this.target?.[key] > 0)
+          .map(([key, label]) => `${label}: ${this.target[key].toLocaleString()} CR`);
       }),
       this.projectionsService.exobiologyScan$.subscribe(scan => {
         this.exobiologyScan = scan;

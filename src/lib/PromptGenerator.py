@@ -36,6 +36,7 @@ from .EventModels import (
 )
 
 from .Projections import LocationState, MissionsState, ShipInfoState, NavInfo, TargetState, CurrentStatus, CargoState
+from .projections.target import TARGET_PENALTIES
 
 from .EDJournal import *
 from .Event import (
@@ -1719,19 +1720,23 @@ class PromptGenerator:
         if event_name == 'CommitCrime':
             crime_event = cast(Dict[str, Any], content)
             crime_type = crime_event.get('CrimeType', 'unknown crime')
-            faction = crime_event.get('Faction', 'local authorities')
-
-            details = ""
-            if crime_event.get('Victim'):
-                details += f" against {crime_event.get('Victim')}"
-
-            punishment = ""
-            if crime_event.get('Bounty'):
-                punishment = f" A bounty of {crime_event.get('Bounty'):,} credits has been issued."
-            elif crime_event.get('Fine'):
-                punishment = f" A fine of {crime_event.get('Fine'):,} credits has been issued."
-
-            return f"{self.commander_name} has committed a crime: {crime_type}{details} against {faction}.{punishment}"
+            victim = crime_event.get('Victim_Localised') or crime_event.get('Victim')
+            details = f" against {victim}" if victim else ""
+            summary = [f"{self.commander_name} committed a crime: {crime_type}{details}."]
+            for entry in crime_event.get('Jurisdictions') or [crime_event]:
+                name = entry.get('Name_Localised') or entry.get('Name') or entry.get('Faction', 'Local authorities')
+                kind = entry.get('Type')
+                if kind in ('Faction', 'Power'):
+                    name = f"{kind} {name}"
+                elif kind == 'PilotsFederation' and not entry.get('Name_Localised'):
+                    name = "Pilots' Federation"
+                amounts = [f"{key.lower()}: {entry[key]:,} credits" for key in ('Bounty', 'Fine') if entry.get(key, 0) > 0]
+                if 'Confirmed' in entry:
+                    amounts.append('confirmed' if entry['Confirmed'] else 'unconfirmed')
+                if 'Hostile' in entry:
+                    amounts.append('hostile' if entry['Hostile'] else 'not hostile')
+                summary.append(f"{name} — current {', '.join(amounts)}." if amounts else f"Jurisdiction: {name}.")
+            return ' '.join(summary)
 
         # if event_name == 'Continued':
         #     continued_event = cast(Dict[str, Any], content)
@@ -2309,10 +2314,15 @@ class PromptGenerator:
         if event_name == 'RememberLimpets':
             return f"{self.commander_name} has cargo capacity available to buy limpets. Remember to buy more."
         if event_name == 'BountyScanned':
-            bounty_value = (content or {}).get('Bounty')
-            if isinstance(bounty_value, (int, float)):
-                return f"{self.commander_name} has scanned a wanted ship with a bounty of {int(bounty_value):,} credits."
-            return f"{self.commander_name} has scanned a wanted ship with a bounty."
+            summary = [f"{self.commander_name} scanned a ship."]
+            status = content.get('LegalStatus')
+            if status and status != 'None':
+                summary.append(f"Legal status: {status}.")
+            for key, label in TARGET_PENALTIES.items():
+                amount = content.get(key)
+                if isinstance(amount, int) and amount > 0:
+                    summary.append(f"{label.capitalize()}: {amount:,} credits.")
+            return ' '.join(summary)
         if event_name == 'CombatEntered':
             return f"{self.commander_name} is now in combat."
         if event_name == 'CombatExited':
@@ -3365,6 +3375,9 @@ class PromptGenerator:
             target_info = get_state_dict(projected_states, 'Target').copy()
             target_info.pop('EventID', None)
             target_info.pop('ScanStage', None)
+            for key in TARGET_PENALTIES:
+                if not target_info.get(key):
+                    target_info.pop(key, None)
             if target_info.get('Ship', False):
                 status_entries.append(("Weapons' target", target_info))
 
