@@ -2855,7 +2855,7 @@ class PromptGenerator:
             normalized["services"] = [
                 service
                 for service in station.get("services", [])
-                if service in {"Market", "Outfitting", "Shipyard", "Black Market", "Interstellar Factors Contact"}
+                if service in {"Market", "Outfitting", "Shipyard", "Black Market", "Record Cleaner"}
             ]
 
         government = station.get("government") or ""

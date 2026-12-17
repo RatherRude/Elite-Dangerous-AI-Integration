@@ -166,13 +166,6 @@
                 "4": {"cost": {"Conductive Components": 1, "Phase Alloys": 1, "Proto Light Alloys": 1}, "engineers": ["Tiana Fortune"]},
                 "5": {"cost": {"Conductive Ceramics": 1, "Proto Light Alloys": 1, "Proto Radiolic Alloys": 1}, "engineers": ["Tiana Fortune"]}
             },
-            "Kill Warrant Scanner": {
-                "1": {"cost": {"Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "2": {"cost": {"Manganese": 1, "Salvaged Alloys": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "3": {"cost": {"Conductive Ceramics": 1, "Manganese": 1, "Salvaged Alloys": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "4": {"cost": {"Conductive Components": 1, "Phase Alloys": 1, "Proto Light Alloys": 1}, "engineers": ["Tiana Fortune"]},
-                "5": {"cost": {"Conductive Ceramics": 1, "Proto Light Alloys": 1, "Proto Radiolic Alloys": 1}, "engineers": ["Tiana Fortune"]}
-            },
             "Life Support": {
                 "1": {"cost": {"Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Etienne Dorn"]},
                 "2": {"cost": {"Manganese": 1, "Salvaged Alloys": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Etienne Dorn"]},
@@ -279,13 +272,6 @@
                 "1": {"cost": {"Iron": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
                 "2": {"cost": {"Hybrid Capacitors": 1, "Iron": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
                 "3": {"cost": {"Hybrid Capacitors": 1, "Iron": 1, "Unexpected Emission Data": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "4": {"cost": {"Decoded Emission Data": 1, "Electrochemical Arrays": 1, "Germanium": 1}, "engineers": ["Tiana Fortune"]},
-                "5": {"cost": {"Abnormal Compact Emissions Data": 1, "Niobium": 1, "Polymer Capacitors": 1}, "engineers": ["Tiana Fortune"]}
-            },
-            "Kill Warrant Scanner": {
-                "1": {"cost": {"Iron": 1}, "engineers": ["Bill Turner", "Juri Ishmaak", "Lori Jameson", "Tiana Fortune"]},
-                "2": {"cost": {"Hybrid Capacitors": 1, "Iron": 1}, "engineers": ["Bill Turner", "Juri Ishmaak", "Lori Jameson", "Tiana Fortune"]},
-                "3": {"cost": {"Hybrid Capacitors": 1, "Iron": 1, "Unexpected Emission Data": 1}, "engineers": ["Bill Turner", "Juri Ishmaak", "Lori Jameson", "Tiana Fortune"]},
                 "4": {"cost": {"Decoded Emission Data": 1, "Electrochemical Arrays": 1, "Germanium": 1}, "engineers": ["Tiana Fortune"]},
                 "5": {"cost": {"Abnormal Compact Emissions Data": 1, "Niobium": 1, "Polymer Capacitors": 1}, "engineers": ["Tiana Fortune"]}
             },
@@ -659,13 +645,6 @@
                 "4": {"cost": {"Conductive Ceramics": 1, "Configurable Components": 1, "Manganese": 1}, "engineers": ["Ram Tah"]},
                 "5": {"cost": {"Arsenic": 1, "Conductive Polymers": 1, "Improvised Components": 1}, "engineers": ["Ram Tah"]}
             },
-            "Kill Warrant Scanner": {
-                "1": {"cost": {"Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "2": {"cost": {"Conductive Components": 1, "Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "3": {"cost": {"Conductive Components": 1, "Mechanical Components": 1, "Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "4": {"cost": {"Conductive Ceramics": 1, "Configurable Components": 1, "Manganese": 1}, "engineers": ["Tiana Fortune"]},
-                "5": {"cost": {"Arsenic": 1, "Conductive Polymers": 1, "Improvised Components": 1}, "engineers": ["Tiana Fortune"]}
-            },
             "Life Support": {
                 "1": {"cost": {"Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Etienne Dorn"]},
                 "2": {"cost": {"Conductive Components": 1, "Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Etienne Dorn"]},
@@ -768,13 +747,6 @@
                 "4": {"cost": {"Proprietary Composites": 1, "Shielding Sensors": 1, "Vanadium": 1}, "engineers": ["Ram Tah", "Petra Olmanova"]},
                 "5": {"cost": {"Compound Shielding": 1, "Core Dynamics Composites": 1, "Tungsten": 1}, "engineers": ["Ram Tah", "Petra Olmanova"]}
             },
-            "Kill Warrant Scanner": {
-                "1": {"cost": {"Worn Shield Emitters": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune", "Etienne Dorn"]},
-                "2": {"cost": {"Carbon": 1, "Shield Emitters": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune", "Etienne Dorn"]},
-                "3": {"cost": {"Carbon": 1, "High Density Composites": 1, "Shield Emitters": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune", "Etienne Dorn"]},
-                "4": {"cost": {"Proprietary Composites": 1, "Shielding Sensors": 1, "Vanadium": 1}, "engineers": ["Tiana Fortune", "Etienne Dorn"]},
-                "5": {"cost": {"Compound Shielding": 1, "Core Dynamics Composites": 1, "Tungsten": 1}, "engineers": ["Tiana Fortune", "Etienne Dorn"]}
-            },
             "Life Support": {
                 "1": {"cost": {"Worn Shield Emitters": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Etienne Dorn"]},
                 "2": {"cost": {"Carbon": 1, "Shield Emitters": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Etienne Dorn"]},
@@ -856,13 +828,6 @@
                 "4": {"cost": {"Atypical Encryption Archives": 1, "Focus Crystals": 1, "Manganese": 1}, "engineers": ["Tiana Fortune"]},
                 "5": {"cost": {"Adaptive Encryptors Capture": 1, "Arsenic": 1, "Refined Focus Crystals": 1}, "engineers": ["Tiana Fortune"]}
             },
-            "Kill Warrant Scanner": {
-                "1": {"cost": {"Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "2": {"cost": {"Flawed Focus Crystals": 1, "Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "3": {"cost": {"Flawed Focus Crystals": 1, "Open Symmetric Keys": 1, "Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "4": {"cost": {"Atypical Encryption Archives": 1, "Focus Crystals": 1, "Manganese": 1}, "engineers": ["Tiana Fortune"]},
-                "5": {"cost": {"Adaptive Encryptors Capture": 1, "Arsenic": 1, "Refined Focus Crystals": 1}, "engineers": ["Tiana Fortune"]}
-            },
             "Manifest Scanner": {
                 "1": {"cost": {"Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
                 "2": {"cost": {"Flawed Focus Crystals": 1, "Phosphorus": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
@@ -882,13 +847,6 @@
     "Wide angle": {
         "module_recipes": {
             "Frame Shift Wake Scanner": {
-                "1": {"cost": {"Mechanical Scrap": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "2": {"cost": {"Germanium": 1, "Mechanical Scrap": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "3": {"cost": {"Classified Scan Databanks": 1, "Germanium": 1, "Mechanical Scrap": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
-                "4": {"cost": {"Divergent Scan Data": 1, "Mechanical Equipment": 1, "Niobium": 1}, "engineers": ["Tiana Fortune"]},
-                "5": {"cost": {"Classified Scan Fragment": 1, "Mechanical Components": 1, "Tin": 1}, "engineers": ["Tiana Fortune"]}
-            },
-            "Kill Warrant Scanner": {
                 "1": {"cost": {"Mechanical Scrap": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
                 "2": {"cost": {"Germanium": 1, "Mechanical Scrap": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},
                 "3": {"cost": {"Classified Scan Databanks": 1, "Germanium": 1, "Mechanical Scrap": 1}, "engineers": ["Bill Turner", "Lori Jameson", "Tiana Fortune"]},

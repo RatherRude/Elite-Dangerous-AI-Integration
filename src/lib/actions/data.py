@@ -650,6 +650,7 @@ known_modules = [
     "Detailed Surface Scanner",
     "Economy Class Passenger Cabin",
     "Electronic Countermeasure",
+    "Emissions Sink Stabiliser",
     "Enforcer Cannon",
     "Enhanced AX Missile Rack",
     "Enhanced AX Multi-Cannon",
@@ -665,6 +666,7 @@ known_modules = [
     "Frame Shift Drive (SCO)",
     "Frame Shift Drive Interdictor",
     "Frame Shift Wake Scanner",
+    "FSD Destabiliser Mine Launcher",
     "Fuel Scoop",
     "Fuel Tank",
     "Fuel Transfer Limpet Controller",
@@ -682,10 +684,10 @@ known_modules = [
     "Heat Sink Launcher",
     "Hull Reinforcement Package",
     "Imperial Hammer Rail Gun",
-    "Kill Warrant Scanner",
     "Life Support",
     "Lightweight Alloy",
     "Luxury Class Passenger Cabin",
+    "Manifest Scan Neutraliser",
     "Meta Alloy Hull Reinforcement",
     "Mk II Ablative Lightweight Alloys",
     "Mk II Ablative Military Grade Composite",
@@ -736,6 +738,7 @@ known_modules = [
     "Research Limpet Controller",
     "Retributor Beam Laser",
     "Rocket Propelled FSD Disruptor",
+    "Scanner Scrambler",
     "Seeker Missile Rack",
     "Seismic Charge Launcher",
     "Sensors",
@@ -1227,7 +1230,7 @@ known_services = [
     "Fleet Carrier Management",
     "Fleet Carrier Vendor",
     "Frontline Solutions",
-    "Interstellar Factors Contact",
+    "Record Cleaner",
     "Market",
     "Material Trader",
     "Missions",
@@ -1548,4 +1551,4 @@ known_economies = [
     "Agriculture", "Colony", "Extraction", "High Tech", "Industrial",
     "Military", "None", "Refinery", "Service", "Terraforming", "Tourism"
 ]
-known_security_levels = ["Anarchy", "High", "Low", "Medium"]
+known_security_levels = ["Anarchy", "High", "Low", "Medium", "Low Criminal", "Medium Criminal", "High Criminal"]

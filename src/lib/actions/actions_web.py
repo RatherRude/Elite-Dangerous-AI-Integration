@@ -202,7 +202,7 @@ def web_search_agent(
                         "government": { "type": "array", "items": { "type": "string" } },
                         "power": { "type": "array", "items": { "type": "string" } },
                         "primary_economy": { "type": "array", "items": { "type": "string" } },
-                        "security": { "type": "array", "items": { "type": "string" } },
+                        "security": { "type": "array", "items": { "type": "string", "enum": ["High", "Medium", "Low", "Anarchy", "Low Criminal", "Medium Criminal", "High Criminal"] } },
                         "population": { "type": "object", "properties": { "comparison": { "type": "string", "enum": ["<", ">"] }, "value": { "type": "number" } } },
                         "sort_by": { "type": "string", "enum": ["distance", "population"], "description": "Sort systems by distance or by population (highest first). Default: distance." },
                         "size": { "type": "integer", "description": "Number of results to return (1-25). Default: 3." }
@@ -230,7 +230,7 @@ def web_search_agent(
                         "commodities": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "amount": { "type": "integer" }, "transaction": { "type": "string", "enum": ["Buy", "Sell"] } }, "required": ["name", "amount", "transaction"]} },
                         "market_days_old": { "type": "integer", "minimum": 1, "description": "Maximum age of commodity market data in days. Used only for commodity searches. Default: 2." },
                         "ships": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] } },
-                        "services": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string", "enum": ["Black Market", "Interstellar Factors Contact"] } }, "required": ["name"] } },
+                        "services": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string", "enum": ["Black Market", "Record Cleaner"] } }, "required": ["name"] } },
                         "sort_by": { "type": "string", "enum": ["distance", "bestprice"], "description": "Sort stations either by distance or best price when commodities are included. Default: bestprice." },
                         "include_player_fleetcarrier": { "type": "boolean", "description": "Include Drake-Class Carrier (player-owned fleet carriers) in searches" },
                         "unfiltered_results": { "type": "object", "description": "Set a category to true to include all returned data instead of only the requested items.", "properties": { "commodities": { "type": "boolean" }, "modules": { "type": "boolean" }, "ships": { "type": "boolean" } } },
@@ -2079,7 +2079,7 @@ def prepare_station_request(obj, projected_states):# Helper function for fuzzy m
                 raise Exception(
                     f"Invalid service name: {service['name']}. {educated_guesses_message(service['name'], known_services)}")
             service["name"] = matching_service
-        filters["services"] = {"value": services}
+        filters["services"] = services
     if "name" in obj and obj["name"]:
         filters["name"] = {
             "value": obj["name"]
@@ -2117,7 +2117,6 @@ def filter_station_response(request, response, unfiltered_results=None):
     commodities_requested = {item["name"] for item in request["filters"].get("market", {})}
     modules_requested = {item["name"] for item in request["filters"].get("modules", {})}
     ships_requested = {item["name"] for item in request["filters"].get("ships", {}).get("value", [])}
-    services_requested = {item["name"] for item in request["filters"].get("services", {}).get("value", [])}
 
     log('debug', 'modules_requested', modules_requested)
 
