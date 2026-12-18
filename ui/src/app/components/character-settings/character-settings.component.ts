@@ -1,4 +1,5 @@
-import { AfterViewInit, Component, ElementRef, OnDestroy, QueryList, ViewChild, ViewChildren } from "@angular/core";
+import { CrewRosterComponent } from "../crew-roster/crew-roster.component";
+import { AfterViewInit, Component, ElementRef, EventEmitter, OnDestroy, Output, QueryList, ViewChild, ViewChildren } from "@angular/core";
 import { CommonModule } from "@angular/common";
 import { DomSanitizer, SafeHtml } from "@angular/platform-browser";
 import {
@@ -27,6 +28,8 @@ import { MatButtonModule } from "@angular/material/button";
 import {
     CharacterService,
     ConfigWithCharacters,
+    activeCharacterIndices,
+    countReactionOverlaps,
     Character,
     CharacterTTSFilterConfig,
     CharacterTTSDistortionConfig,
@@ -111,6 +114,7 @@ interface LowHighPassPresetOption {
         MatExpansionModule,
         SettingsGridComponent,
         CharacterAvatarDirective,
+        CrewRosterComponent,
     ],
     templateUrl: "./character-settings.component.html",
     styleUrl: "./character-settings.component.scss",
@@ -140,6 +144,25 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     activeCharacter: Character | null = null;
     pluginTTSProviders: ModelProviderDefinition[] = [];
     selectedCharacterIndex: number | null = null;
+    modifyingCrewRoster = false;
+    @Output() reviewOverlaps = new EventEmitter<void>();
+    overlapCount = 0;
+    hoveredCharacterIndex: number | null = null;
+
+    get editCharacterIndex(): number | null {
+        return this.editor && 'index' in this.editor ? this.editor.index : null;
+    }
+
+    get hasMultipleActiveCrew(): boolean {
+        return activeCharacterIndices(this.config).length > 1;
+    }
+
+    get overviewCharacter(): Character | null {
+        const index = this.hoveredCharacterIndex;
+        return index !== null && this.config && activeCharacterIndices(this.config).includes(index)
+            ? this.config.characters[index] : this.activeCharacter;
+    }
+
     initializing: boolean = true;
     /** Primary MIME from CharacterService (blob avatars); null when no file or unknown. */
     private avatarMimePrimary: string | null = null;
@@ -238,12 +261,14 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         this.configSubscription = this.configService.config$.subscribe(
             (config) => {
                 this.config = config as ConfigWithCharacters;
+                this.overlapCount = countReactionOverlaps(this.config);
                 this.selectedCharacterIndex = config?.active_character_index ?? null;
+                if (this.editCharacterIndex !== null) this.activeCharacter = this.config.characters[this.editCharacterIndex];
             },
         );
         this.characterSubscription = this.characterService.character$.subscribe(
             (character) => {
-                this.activeCharacter = character;
+                if (this.editCharacterIndex === null) this.activeCharacter = character;
                 this.refreshAvatarPreviewSvg();
             }
         );
@@ -449,7 +474,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     // Modify applySettingsFromPreset to work with the new approach
     applySettingsFromPreset(preset: string): void {
         if (!this.activeCharacter) return;
-        if (!this.selectedCharacterIndex) return;
+        if (!this.editCharacterIndex) return;
         console.log("Applying settings from preset:", preset);
 
         const changes = CharacterPresets[preset];
@@ -464,7 +489,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
 
         newChar.character = this.buildCharacterPrompt(newChar);
 
-        this.characterService.updateCharacter(this.selectedCharacterIndex, newChar)
+        this.characterService.updateCharacter(this.editCharacterIndex, newChar)
     }
 
     
@@ -476,7 +501,9 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
             this.editingPlugin.setField(propName, value);
             return;
         }
-        return this.characterService.setCharacterProperty(propName, value);
+        if (this.editCharacterIndex === null || !this.activeCharacter) return this.characterService.setCharacterProperty(propName, value);
+        this.activeCharacter = { ...this.activeCharacter, [propName]: value };
+        return this.characterService.updateCharacter(this.editCharacterIndex, this.activeCharacter);
     }
 
     public async setCharacterPropertyAndUpdatePrompt<T extends keyof Character>(
@@ -489,8 +516,10 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         const char = structuredClone(this.activeCharacter);
         char[propName] = value;
         const newPrompt = this.buildCharacterPrompt(char);
-        await this.characterService.setCharacterProperty(propName, value);
-        await this.characterService.setCharacterProperty('character', newPrompt);
+        char.character = newPrompt;
+        if (this.editCharacterIndex === null) return;
+        this.activeCharacter = char;
+        await this.characterService.updateCharacter(this.editCharacterIndex, char);
     }
 
     private hasEnabledEffect(
@@ -1043,9 +1072,11 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         }
     }
 
-    editCharacter(profile?: PluginCharacter): void {
+    editCharacter(profile?: PluginCharacter, target?: number): void {
         if (this.editMode || !this.config || this.selectedCharacterIndex === null) return;
-        const index = this.selectedCharacterIndex;
+        const index = target ?? this.selectedCharacterIndex;
+        this.hoveredCharacterIndex = null;
+        this.activeCharacter = this.config.characters[index];
         this.editor = profile
             ? new PluginCharacterDraft(profile)
             : { index, original: structuredClone(this.config.characters[index]) };
@@ -1054,7 +1085,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
     async saveCharacters(): Promise<void> {
         const editor = this.editor;
         if (editor instanceof PluginCharacterDraft && !await editor.save(this.configService)) return;
-        if (this.editor === editor) this.editor = null;
+        if (this.editor === editor) this.finishEditing();
     }
 
     cancelEditMode(): void {
@@ -1062,34 +1093,40 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         if (this.editor && 'original' in this.editor) {
             this.characterService.updateCharacter(this.editor.index, this.editor.original);
         }
+        this.finishEditing();
+    }
+
+    private finishEditing(): void {
         this.editor = null;
+        this.selectedCharacterIndex = this.config?.active_character_index ?? null;
+        this.activeCharacter = this.characterService.getCurrentCharacter();
     }
 
     // Update addNewCharacter method to properly initialize with the default preset
-    addNewCharacter(): void {
+    addNewCharacter(setActive = true): void {
         if (!this.config) return;
 
-        this.characterService.addDefaultCharacter()
+        this.characterService.addDefaultCharacter(setActive)
     }
 
-    deleteSelectedCharacter(): void {
-        if (!this.config || this.selectedCharacterIndex === null) return;
+    deleteSelectedCharacter(index = this.selectedCharacterIndex): void {
+        if (!this.config || index === null) return;
 
         // default cannot be deleted
-        if (this.selectedCharacterIndex === 0) return;
+        if (index === 0) return;
 
         this.confirmationDialog.openConfirmationDialog({
             title: "Delete Character",
             message: `Are you sure you want to delete "${
-                this.config.characters[this.selectedCharacterIndex].name
+                this.config.characters[index].name
             }"? This action cannot be undone.`,
             confirmButtonText: "Delete",
             cancelButtonText: "Cancel",
         }).subscribe((confirmed) => {
             if (confirmed && this.config && this.config.characters) {
-                if (this.selectedCharacterIndex === null) return;
+                if (index === null) return;
 
-                this.characterService.deleteCharacter(this.selectedCharacterIndex);
+                this.characterService.deleteCharacter(index);
 
                 // Show success message
                 this.snackBar.open(
@@ -1135,13 +1172,13 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         ).length;
     }
 
-    duplicateSelectedCharacter(): void {
-        if (!this.config || this.selectedCharacterIndex === null) return;
+    duplicateSelectedCharacter(index = this.selectedCharacterIndex): void {
+        if (!this.config || index === null) return;
 
         // Make sure we have a characters array and the selected index is valid
         if (
             !this.config.characters ||
-            !this.config.characters[this.selectedCharacterIndex]
+            !this.config.characters[index]
         ) {
             this.snackBar.open("Error: Character not found", "OK", {
                 duration: 5000,
@@ -1150,7 +1187,7 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
         }
 
         const config = this.config; // Store in local variable
-        const originalChar = config.characters[this.selectedCharacterIndex];
+        const originalChar = config.characters[index];
 
         // Create a deep copy of the character
         const duplicatedChar = JSON.parse(JSON.stringify(originalChar));
@@ -1167,18 +1204,8 @@ export class CharacterSettingsComponent implements OnDestroy, AfterViewInit {
 
         duplicatedChar.name = newName;
 
-        // Add the duplicated character to the config
-        config.characters.push(duplicatedChar);
-
-        // Save the updated characters array
-        this.configService.changeConfig({ characters: config.characters }).then(
+        this.characterService.addCharacter(duplicatedChar, !this.modifyingCrewRoster).then(
             () => {
-                const newIndex = config.characters.length - 1;
-                this.selectedCharacterIndex = newIndex;
-
-                // Set this as the active character
-                this.characterService.setActiveCharacter(newIndex);
-
                 // Show success message
                 this.snackBar.open(`Character "${newName}" created`, "OK", {
                     duration: 3000,

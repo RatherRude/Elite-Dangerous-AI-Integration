@@ -76,6 +76,7 @@ import { QuestsSettingsComponent } from "../quests-settings/quests-settings.comp
 })
 export class SettingsMenuComponent implements OnInit, OnDestroy {
     @ViewChild(AdvancedSettingsComponent) private advancedSettings?: AdvancedSettingsComponent;
+    @ViewChild(EventReactionsSettingsComponent) private reactions?: EventReactionsSettingsComponent;
 
     config: Config | null = null;
     has_plugin_settings: boolean = false;
@@ -132,6 +133,10 @@ export class SettingsMenuComponent implements OnInit, OnDestroy {
                 break;
             case "character":
                 this.selectedIndex = 1;
+                break;
+            case "reactions":
+                this.selectedIndex = 2;
+                this.reactions?.openPreview(true);
                 break;
             case "audio-input":
                 this.focusAdvancedSetting("stt-input-device");

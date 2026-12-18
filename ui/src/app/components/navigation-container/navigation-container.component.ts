@@ -907,8 +907,8 @@ export class NavigationContainerComponent implements OnInit, OnDestroy {
                 addLabel("Encoded Material Trader");
             } else if (normalized.includes("manufacturedmaterialtrader")) {
                 addLabel("Manufactured Material Trader");
-            } else if (normalized.includes("interstellarfactors")) {
-                addLabel("Interstellar Factors");
+            } else if (normalized.includes("recordcleaner")) {
+                addLabel("Record Cleaner");
             } else if (normalized.includes("blackmarket")) {
                 addLabel("Black Market");
             } else if (normalized.includes("fleetcarriervendor") || normalized.includes("carriervendor")) {

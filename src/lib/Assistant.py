@@ -931,6 +931,10 @@ class Assistant:
             events=events, pending_events=pending, memories=self.event_manager.get_latest_memories(limit=5),
             projected_states=states, status=status,
             plugin_status=list(self.plugin_hooks.status_entries(states)), tools=[tool["function"] for tool in tools],
+            event_responders={
+                index: names for index, event in enumerate(events)
+                if event.responded_at is None and (names := self.characters.responders(event, states))
+            },
             plugin_prompts={
                 index: list(self.plugin_hooks.event_prompts(event))
                 for index, event in enumerate(events)
@@ -1027,10 +1031,10 @@ class Assistant:
                 self._reply_task = None
 
     def should_reply(self, states:dict[str, Any]):
-        character = self.characters.primary_profile
         if len(self.pending) == 0:
             return False
 
+        crew = self.characters.active_crew
         for event in self.pending:
             # check if pending contains conversational events
             if isinstance(event, ConversationEvent) and event.kind == "user":
@@ -1043,69 +1047,8 @@ class Assistant:
                     continue
                 return True
 
-            if isinstance(event, GameEvent) and event.content.get("event") in self.enabled_game_events:
-                if event.content.get("event") == "ReceiveText":
-                    if event.content.get("Channel") not in ['wing', 'voicechat', 'friend', 'player'] and (
-                        (not character["react_to_text_local_var"] and event.content.get("Channel") == 'local') or
-                        (not character["react_to_text_starsystem_var"] and event.content.get("Channel") == 'starsystem') or
-                        (not character["react_to_text_npc_var"] and event.content.get("Channel") == 'npc') or
-                        (not character["react_to_text_squadron_var"] and event.content.get("Channel") == 'squadron')):
-                        continue
-
-                if event.content.get("event") == "ProspectedAsteroid":
-                    chunks = [chunk.strip() for chunk in character["react_to_material"].split(",")]
-                    contains_material = False
-                    for chunk in chunks:
-                        for material in event.content.get("Materials"):
-                            if chunk.lower() in material["Name"].lower():
-                                contains_material = True
-                        if event.content.get("MotherlodeMaterial", False):
-                            if chunk.lower() in event.content['MotherlodeMaterial'].lower():
-                                contains_material = True
-
-                    if not contains_material:
-                        continue
-
-                if event.content.get("event") == "ScanOrganic":
-                    continue
-
+            if any(member.reacts_to(event, states) for member in crew):
                 return True
-
-            if isinstance(event, StatusEvent) and event.status.get("event") in self.enabled_game_events:
-                if event.status.get("event") in ["InDanger", "OutOfDanger"]:
-                    ship_info = get_state_dict(states, "ShipInfo")
-                    location = get_state_dict(states, "Location")
-                    current_status = get_state_dict(states, "CurrentStatus")
-                    nav_info = get_state_dict(states, "NavInfo", {"NavRoute": []})
-                    flags = current_status.get("flags", {}) if isinstance(current_status, dict) else {}
-                    flags2 = current_status.get("flags2", {}) if isinstance(current_status, dict) else {}
-                    nav_route = nav_info.get("NavRoute", []) if isinstance(nav_info, dict) else []
-
-                    if not character["react_to_danger_mining_var"]:
-                        if ship_info.get("IsMiningShip", False) and location.get("PlanetaryRing", False):
-                            continue
-                    if not character["react_to_danger_onfoot_var"]:
-                        if flags2 and flags2.get("OnFoot"):
-                            continue
-                    if not character["react_to_danger_supercruise_var"]:
-                        if flags.get("Supercruise") and len(nav_route):
-                            continue
-                return True
-
-            # if isinstance(event, ExternalEvent):
-            #     if event.content.get("event") == "ExternalTwitchMessage":
-            #         continue
-            #     return True
-
-            if isinstance(event, ProjectedEvent):
-                if event.content.get("event").startswith('ScanOrganic') and 'ScanOrganic' in self.enabled_game_events:
-                    return True
-                if event.content.get("event") in self.enabled_game_events:
-                    return True
-
-            if isinstance(event, QuestEvent):
-                if 'quest' in self.enabled_game_events:
-                    return True
 
             if isinstance(event, PluginEvent) and self.plugin_hooks.should_reply(event):
                 return True

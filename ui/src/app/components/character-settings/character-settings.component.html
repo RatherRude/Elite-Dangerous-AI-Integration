@@ -7,13 +7,39 @@
                 class="character-management-section"
                 [class.focus-highlight]="highlightCharacterOverview"
                 tabindex="-1">
+                @if (!editMode && (modifyingCrewRoster || hasMultipleActiveCrew)) {
+                    @if (!modifyingCrewRoster) {
+                        <div class="active-crew-heading">
+                            <h2>Active Crew</h2>
+                            @if (overlapCount) {
+                                <button type="button" class="crew-warning" (click)="reviewOverlaps.emit()"
+                                        matTooltip="Review events with multiple crew members reacting">
+                                    <mat-icon>warning</mat-icon>
+                                    {{ overlapCount }} {{ overlapCount === 1 ? 'event' : 'events' }} with multiple responders
+                                </button>
+                            }
+                        </div>
+                    }
+                    <app-crew-roster [config]="config" [showManager]="modifyingCrewRoster"
+                        (rosterManagerChanged)="modifyingCrewRoster = $event"
+                        (primarySelected)="onCharacterSelect($event)" (characterPreviewed)="hoveredCharacterIndex = $event"
+                        (characterEditRequested)="editCharacter(undefined, $event)" (pluginCharacterEditRequested)="editCharacter($event)"
+                        (characterAddRequested)="addNewCharacter(false)" (characterDuplicateRequested)="duplicateSelectedCharacter($event)"
+                        (characterDeleteRequested)="deleteSelectedCharacter($event)" />
+                }
+                @if (!modifyingCrewRoster || editMode) {
                 <div class="character-selector">
                     @if (editingPlugin; as editor) {
                         <mat-form-field appearance="fill">
                             <mat-label>Character</mat-label>
                             <input matInput disabled [value]="editor.profile.character.name">
                         </mat-form-field>
-                    } @else {
+                    } @else if (editMode) {
+                        <mat-form-field appearance="fill">
+                            <mat-label>Character</mat-label>
+                            <input matInput disabled [value]="activeCharacter.name">
+                        </mat-form-field>
+                    } @else if (!hasMultipleActiveCrew) {
                         <mat-form-field appearance="fill">
                             <mat-label>Select Character</mat-label>
                             <mat-select [(value)]="selectedCharacterIndex" (selectionChange)="onCharacterSelect($event.value)" [disabled]="editMode">
@@ -35,67 +61,69 @@
                             </mat-select>
                         </mat-form-field>
                     }
-                    @if (!editMode) {
-                        <div class="character-display" [class.with-traits]="!isCustomPreset()">
+                    @if (!editMode && overviewCharacter; as preview) {
+                        <div class="character-display" [class.with-traits]="preview.personality_preset !== 'custom'">
+                            @if (!hasMultipleActiveCrew) {
                             <div class="character-avatar-preview">
                                 @if (avatarPreviewUsesInlineSvg) {
                                     <div class="avatar-preview-svg"
                                          #avatarPreviewSvg
                                          [ngClass]="avatarPreviewStateClass"
                                          [innerHTML]="sanitizedAvatarPreviewSvg"
-                                         [attr.aria-label]="activeCharacter.name + ' avatar'"
+                                         [attr.aria-label]="preview.name + ' avatar'"
                                          role="img"></div>
                                 } @else {
                                     <img [src]="getAvatarUrl()"
-                                         [alt]="activeCharacter.name + ' avatar'"
+                                         [alt]="preview.name + ' avatar'"
                                          class="avatar-preview-image"
                                          [ngClass]="avatarPreviewStateClass">
                                 }
                             </div>
+                            }
                             <div class="character-content">
-                                <span class="trait-label">{{activeCharacter.name}}:</span>
-                                {{!isCustomPreset() ? activeCharacter.personality_character_inspiration : activeCharacter.character}}
+                                <span class="trait-label">{{preview.name}}:</span>
+                                {{preview.personality_preset !== 'custom' ? preview.personality_character_inspiration : preview.character}}
                             </div>
-                            @if (!isCustomPreset()) {
+                            @if (preview.personality_preset !== 'custom') {
                                 <div class="character-traits">
                                     <div class="trait-item">
                                         <span class="trait-label">Verbosity:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_verbosity}}%</span>
+                                        <span class="trait-value">{{preview.personality_verbosity}}%</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Vulgarity:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_vulgarity}}%</span>
+                                        <span class="trait-value">{{preview.personality_vulgarity}}%</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Empathy:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_empathy}}%</span>
+                                        <span class="trait-value">{{preview.personality_empathy}}%</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Formality:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_formality}}%</span>
+                                        <span class="trait-value">{{preview.personality_formality}}%</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Confidence:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_confidence}}%</span>
+                                        <span class="trait-value">{{preview.personality_confidence}}%</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Tone:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_tone}}</span>
+                                        <span class="trait-value">{{preview.personality_tone}}</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Ethical Alignment:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_ethical_alignment}}</span>
+                                        <span class="trait-value">{{preview.personality_ethical_alignment}}</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Moral Alignment:</span>
-                                        <span class="trait-value">{{activeCharacter.personality_moral_alignment}}</span>
+                                        <span class="trait-value">{{preview.personality_moral_alignment}}</span>
                                     </div>
                                     <div class="trait-item">
                                         <span class="trait-label">Knowledge:</span>
                                         <div class="trait-value">
-                                            <span [class.active]="activeCharacter.personality_knowledge_pop_culture">pop culture</span>
-                                            <span [class.active]="activeCharacter.personality_knowledge_scifi">sci-fi</span>
-                                            <span [class.active]="activeCharacter.personality_knowledge_history">history</span>
+                                            <span [class.active]="preview.personality_knowledge_pop_culture">pop culture</span>
+                                            <span [class.active]="preview.personality_knowledge_scifi">sci-fi</span>
+                                            <span [class.active]="preview.personality_knowledge_history">history</span>
                                         </div>
                                     </div>
                                 </div>
@@ -104,36 +132,16 @@
                     }
 
                     <div class="character-buttons">
-                        <!-- When not in edit mode, show Edit and New buttons -->
                         @if (!editMode) {
-                            <button mat-raised-button color="primary"
-                                    [disabled]="selectedCharacterIndex === 0"
-                                    [matTooltip]="'Enter edit mode to modify character name, personality traits, and event reactions'"
-                                    matTooltipPosition="above"
-                                    (click)="editCharacter()">
-                                <mat-icon>edit</mat-icon> Edit
-                            </button>
-
-                            <button mat-raised-button color="accent" class="secondary-character-button" (click)="addNewCharacter()"
-                                    [matTooltip]="selectedCharacterIndex === 0 ? 'Create a new character with customizable traits and personality prompt' : 'Create a new character based on the current one'"
-                                    matTooltipPosition="above">
-                                <mat-icon>add</mat-icon> New
-
-                            </button>
-
-                            <button mat-raised-button color="accent" class="secondary-character-button"
-                                    (click)="duplicateSelectedCharacter()"
-                                    [matTooltip]="selectedCharacterIndex === 0 ? 'Create a copy of this character that you can customize with different traits and settings' : 'Create a copy of this character with all current settings'"
-                                    matTooltipPosition="above">
-                                <mat-icon>content_copy</mat-icon> Duplicate
-                            </button>
-
-                            <button mat-raised-button color="accent" class="secondary-character-button"
-                                    [disabled]="selectedCharacterIndex === 0"
-                                    (click)="deleteSelectedCharacter()"
-                                    [matTooltip]="'Permanently delete the currently selected character'"
-                                    matTooltipPosition="above">
-                                <mat-icon>delete</mat-icon> Delete
+                            @if (!hasMultipleActiveCrew) {
+                                <button mat-raised-button color="primary" [disabled]="selectedCharacterIndex === 0"
+                                        (click)="editCharacter()">
+                                    <mat-icon>edit</mat-icon> Edit
+                                </button>
+                            }
+                            <button mat-raised-button class="manage-characters" [class.secondary-character-button]="!hasMultipleActiveCrew"
+                                    color="primary" (click)="modifyingCrewRoster = true">
+                                <mat-icon>manage_accounts</mat-icon> Manage Characters
                             </button>
                         } @else {
                             <button mat-raised-button color="primary" [disabled]="editingPlugin && !editingPlugin.canSave"
@@ -147,6 +155,7 @@
                         }
                     </div>
                 </div>
+                }
             </div>
 
             <!-- Character settings - only visible when editing -->
@@ -159,9 +168,16 @@
                                     <mat-label>Character Name</mat-label>
                                     <input matInput [ngModel]="editedCharacter?.name"
                                            [ngModelOptions]="{updateOn: editingPlugin ? 'change' : 'blur'}"
-                                           (ngModelChange)="setCharacterPropertyAndUpdatePrompt('name', $event)">
+                                            (ngModelChange)="setCharacterPropertyAndUpdatePrompt('name', $event)">
                                 </mat-form-field>
                             </div>
+                            <label class="chat-name-color">
+                                Chat name color
+                                <input #nameColor type="color"
+                                       [value]="editedCharacter?.color || (editingPlugin ? '#9c27b0' : '#2196f3')"
+                                       (change)="setCharacterProperty('color', nameColor.value)">
+                                <strong [style.color]="nameColor.value">{{ editedCharacter?.name }}</strong>
+                            </label>
                             @if (!editingPlugin) {
                                 <div class="trait-input">
                                     <!-- Character Language -->
@@ -185,6 +201,9 @@
                                             <img class="avatar-full-image" [ngClass]="avatarPreviewStateClass"
                                                  [appCharacterAvatar]="editor.draft.avatar || editor.profile.default_avatar"
                                                  [alt]="editor.draft.name || 'Avatar'">
+                                        } @else if (editCharacterIndex !== selectedCharacterIndex) {
+                                            <img class="avatar-full-image" [ngClass]="avatarPreviewStateClass"
+                                                 [appCharacterAvatar]="activeCharacter.avatar" [alt]="activeCharacter.name">
                                         } @else if (avatarPreviewUsesInlineSvg) {
                                             <div class="avatar-preview-svg"
                                                  #avatarPreviewSvg
@@ -583,7 +602,7 @@
             </div>
         </div>
 
-        @if (!editMode && pluginCharacters.length) {
+        @if (!editMode && !modifyingCrewRoster && !hasMultipleActiveCrew && pluginCharacters.length) {
             <h2>Plugin Characters</h2>
             @for (profile of pluginCharacters; track profile.plugin_guid + ':' + profile.plugin_character_id) {
                 <section class="character-management-section character-selector" [attr.aria-label]="profile.character.name">

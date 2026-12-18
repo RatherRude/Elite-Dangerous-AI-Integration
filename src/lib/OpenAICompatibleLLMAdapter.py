@@ -2,6 +2,7 @@
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 import json
+import re
 from threading import RLock
 
 from .ActionManager import ActionManager
@@ -52,12 +53,21 @@ class OpenAICompatibleLLMAdapter:
         if usage is not None:
             yield replace(usage, prompt_usage=stats)
         if not actions:
-            yield LLMResponse(text=text or "...")
+            yield from self._dialogue(text or "...")
             return
         for action in actions:
             yield self._tool_call(action)
         if use_cache and len(actions) == 1:
             self._verify(inputs[-1], actions[0], prompt, tools)
+
+    @staticmethod
+    def _dialogue(text: str) -> Iterator[LLMResponse]:
+        """Decode the speaker labels requested by the OpenAI-compatible prompt."""
+        parts = re.split(r'\[Speaker\s*:\s*([^\]\r\n]+)\]', text, flags=re.IGNORECASE)
+        for i in range(0, len(parts), 2):
+            if line := parts[i].strip():
+                speaker = parts[i - 1].strip() if i else None
+                yield LLMResponse(text=line, character_name=speaker)
 
     @staticmethod
     def _tool_call(action) -> ToolCall:

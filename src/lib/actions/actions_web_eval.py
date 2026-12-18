@@ -235,14 +235,14 @@ web_tool_dataset = Dataset[Sample, SampleResult, Any](
             metadata={},
         ),
         Case(
-            name='closest interstellar factors',
+            name='closest record cleaner',
             inputs=Sample(
-                query='where is the closest interstellar factors', projected_states={}
+                query='where is the closest record cleaner', projected_states={}
             ),
             expected_output=SampleResult(answer=
                 station_finder({
                     "reference_system": "Sol",
-                    "services": [{"name":"Interstellar Factors Contact"}],
+                    "services": [{"name":"Record Cleaner"}],
                 }, dummy_projected_state)
             ),
             metadata={},

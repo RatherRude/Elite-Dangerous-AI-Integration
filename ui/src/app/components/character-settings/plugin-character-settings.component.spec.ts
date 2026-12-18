@@ -4,9 +4,9 @@ import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { BehaviorSubject, of } from 'rxjs';
 import { AvatarService } from '../../services/avatar.service';
-import { Character, CharacterService, ConfigWithCharacters, PluginCharacter } from '../../services/character.service';
+import { Character, CharacterService, ConfigWithCharacters } from '../../services/character.service';
 import { ChatService } from '../../services/chat.service';
-import { ConfigService } from '../../services/config.service';
+import { ConfigService, PluginCharacter } from '../../services/config.service';
 import { ConfirmationDialogService } from '../../services/confirmation-dialog.service';
 import { CharacterSettingsComponent } from './character-settings.component';
 import { AvatarCatalogDialogComponent } from '../avatar-catalog-dialog/avatar-catalog-dialog.component';
@@ -23,9 +23,9 @@ describe('Plugin character editor', () => {
     let dialog: { open: jasmine.Spy };
     const primary = { name: 'Default', personality_preset: 'custom', character: 'Primary prompt', event_reactions: {} } as Character;
     const plugin: PluginCharacter = {
-        plugin_guid: 'edcp', active: true, default_avatar: 'assets/EDCoPilot.png',
+        plugin_guid: 'edcp', plugin_character_id: 'pilot', active: true, default_avatar: 'assets/EDCoPilot.png',
         character: { name: 'EDCoPilot', avatar: 'assets/EDCoPilot.png', color: '#9c27b0',
-            tts_voice: 'nova', tts_voice_settings: {}, tts_speed: '1.0', tts_postprocessing: {}, read_commentary: false, react_to_commentary: false },
+            tts_voice_settings: {}, tts_speed: '1.0', plugin_settings: { edcp: { read_commentary: false, react_to_commentary: false } } },
         settings_config: [{ key: 'commentary', label: 'Commentary', fields: [
             { key: 'read_commentary', label: 'Read out EDCoPilot commentary', type: 'toggle', default_value: false } as ToggleSetting,
             { key: 'react_to_commentary', label: 'React to EDCoPilot commentary', type: 'toggle', default_value: false } as ToggleSetting,
@@ -47,7 +47,7 @@ describe('Plugin character editor', () => {
             imports: [CharacterSettingsComponent, NoopAnimationsModule],
             providers: [
                 { provide: ConfigService, useValue: {
-                    ...configService, pluginCharacters$, plugin_model_providers$: of([]),
+                    ...configService, activePluginCharacters$: pluginCharacters$, plugin_model_providers$: of([]),
                     config$: of({ characters: [primary], active_character_index: 0, active_characters: [0] } as ConfigWithCharacters),
                 } },
                 { provide: CharacterService, useValue: {
@@ -69,7 +69,12 @@ describe('Plugin character editor', () => {
         fixture.detectChanges();
     });
 
-    it('shows the plugin as active crew without primary or standby controls', () => {
+    it('lists the plugin below a solo character and shows its portrait in management', () => {
+        expect(fixture.nativeElement.querySelector('.crew-card')).toBeNull();
+        expect(fixture.nativeElement.querySelector('[aria-label="Edit EDCoPilot"]')).not.toBeNull();
+        fixture.nativeElement.querySelector('.manage-characters').click();
+        fixture.detectChanges();
+        expect(fixture.nativeElement.textContent).not.toContain('Plugin Characters');
         const roster = fixture.debugElement.query(By.directive(CrewRosterComponent)).componentInstance as CrewRosterComponent;
         expect(roster.activeEntries.length).toBe(2);
         expect(roster.activeIndices.length).toBe(1);
@@ -80,7 +85,7 @@ describe('Plugin character editor', () => {
         expect(characterService.setActiveCharacter).not.toHaveBeenCalled();
         (pluginCard.querySelector('.crew-edit-button') as HTMLButtonElement).click();
         fixture.detectChanges();
-        expect(component.editingPluginCharacter?.plugin_guid).toBe('edcp');
+        expect(component.editingPlugin?.profile.plugin_guid).toBe('edcp');
     });
 
     it('uses the minimal editor with shared voice FX and commentary controls', () => {
@@ -111,16 +116,17 @@ describe('Plugin character editor', () => {
             'plugin:tts-plugin:tts': { voice: 'echo' },
         });
         await component.applyVoiceEffectPreset('reverb', 'small-room');
-        component.createPluginCharacterSetValueFn()('read_commentary', true);
-        component.createPluginCharacterSetValueFn()('react_to_commentary', true);
+        component.editingPlugin!.setSetting('read_commentary', true);
+        component.editingPlugin!.setSetting('react_to_commentary', true);
+        await component.saveCharacters();
         const saved = configService.updatePluginCharacter.calls.mostRecent().args;
         expect(saved[0]).toBe('edcp');
-        expect(saved[1].avatar).toBe('https://example.com/avatar.svg');
-        expect(saved[1].color).toBe('#123456');
-        expect(saved[1].tts_voice_settings).toEqual({ 'plugin:tts-plugin:tts': { voice: 'echo' } });
-        expect(saved[1].tts_postprocessing.effects.reverb.enabled).toBeTrue();
-        expect(saved[1].read_commentary).toBeTrue();
-        expect(saved[1].react_to_commentary).toBeTrue();
+        expect(saved[2].avatar).toBe('https://example.com/avatar.svg');
+        expect(saved[2].color).toBe('#123456');
+        expect(saved[2].tts_voice_settings).toEqual({ 'plugin:tts-plugin:tts': { voice: 'echo' } });
+        expect(saved[2].tts_postprocessing.effects.reverb.enabled).toBeTrue();
+        expect(saved[2].plugin_settings.edcp.read_commentary).toBeTrue();
+        expect(saved[2].plugin_settings.edcp.react_to_commentary).toBeTrue();
         expect(characterService.updateCharacter).not.toHaveBeenCalled();
         expect(configService.changeConfig).not.toHaveBeenCalled();
     });
@@ -130,7 +136,8 @@ describe('Plugin character editor', () => {
         component.config!.tts_provider = 'plugin:tts-plugin:tts';
         component.pluginTTSProviders = [{ plugin_guid: 'tts-plugin', id: 'tts', kind: 'tts', label: 'Test TTS', is_builtin: false, settings_config: [], voice_settings_config: [] }];
         await component.setVoiceSettingValue('voice', 'own-voice');
-        expect(configService.updatePluginCharacter.calls.mostRecent().args[1].tts_voice_settings)
+        await component.saveCharacters();
+        expect(configService.updatePluginCharacter.calls.mostRecent().args[2].tts_voice_settings)
             .toEqual({ 'plugin:tts-plugin:tts': { voice: 'own-voice' } });
     });
 
@@ -138,17 +145,17 @@ describe('Plugin character editor', () => {
         component.editCharacter(pluginCharacters$.value[0]);
         await component.setCharacterProperty('color', '#ffffff');
         component.cancelEditMode();
-        expect(configService.updatePluginCharacter.calls.mostRecent().args).toEqual(['edcp', plugin.character]);
+        expect(configService.updatePluginCharacter).not.toHaveBeenCalled();
         expect(component.activeCharacter).toBe(primary);
         expect(component.editMode).toBeFalse();
         expect(characterService.updateCharacter).not.toHaveBeenCalled();
     });
 
-    it('save exits plugin editing and disabled plugins disappear from the roster', () => {
+    it('save exits plugin editing and disabled plugins disappear from the roster', async () => {
         component.editCharacter(pluginCharacters$.value[0]);
-        component.saveCharacters();
+        await component.saveCharacters();
         expect(component.editMode).toBeFalse();
-        pluginCharacters$.next([{ ...plugin, active: false }]);
+        pluginCharacters$.next([]);
         fixture.detectChanges();
         expect(fixture.nativeElement.textContent).not.toContain('EDCoPilot');
     });

@@ -1499,7 +1499,7 @@ These call external services or game APIs (Galnet, Spansh):
     - `commodities`: search for markets buying or selling a named commodity, with requested amount.
     - `market_days_old`: maximum age in days for commodity market data. Used only with `commodities` and defaults to `2`; results state the effective limit.
     - `ships`: search for shipyards stocking a named ship.
-    - `services`: look for special services such as Black Market or Interstellar Factors.
+    - `services`: look for special services such as Black Market or Record Cleaner.
     - `sort_by`: order results by distance or best price.
     - `include_player_fleetcarrier`: include player-owned Drake-Class Carriers in the results. Defaults to `false`.
     - `unfiltered_results`: return full commodity/module/ship data instead of only the matched entries.

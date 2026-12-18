@@ -36,6 +36,7 @@ from .EventModels import (
 )
 
 from .Projections import LocationState, MissionsState, ShipInfoState, NavInfo, TargetState, CurrentStatus, CargoState
+from .projections.target import TARGET_PENALTIES
 
 from .EDJournal import *
 from .Event import (
@@ -1719,19 +1720,23 @@ class PromptGenerator:
         if event_name == 'CommitCrime':
             crime_event = cast(Dict[str, Any], content)
             crime_type = crime_event.get('CrimeType', 'unknown crime')
-            faction = crime_event.get('Faction', 'local authorities')
-
-            details = ""
-            if crime_event.get('Victim'):
-                details += f" against {crime_event.get('Victim')}"
-
-            punishment = ""
-            if crime_event.get('Bounty'):
-                punishment = f" A bounty of {crime_event.get('Bounty'):,} credits has been issued."
-            elif crime_event.get('Fine'):
-                punishment = f" A fine of {crime_event.get('Fine'):,} credits has been issued."
-
-            return f"{self.commander_name} has committed a crime: {crime_type}{details} against {faction}.{punishment}"
+            victim = crime_event.get('Victim_Localised') or crime_event.get('Victim')
+            details = f" against {victim}" if victim else ""
+            summary = [f"{self.commander_name} committed a crime: {crime_type}{details}."]
+            for entry in crime_event.get('Jurisdictions') or [crime_event]:
+                name = entry.get('Name_Localised') or entry.get('Name') or entry.get('Faction', 'Local authorities')
+                kind = entry.get('Type')
+                if kind in ('Faction', 'Power'):
+                    name = f"{kind} {name}"
+                elif kind == 'PilotsFederation' and not entry.get('Name_Localised'):
+                    name = "Pilots' Federation"
+                amounts = [f"{key.lower()}: {entry[key]:,} credits" for key in ('Bounty', 'Fine') if entry.get(key, 0) > 0]
+                if 'Confirmed' in entry:
+                    amounts.append('confirmed' if entry['Confirmed'] else 'unconfirmed')
+                if 'Hostile' in entry:
+                    amounts.append('hostile' if entry['Hostile'] else 'not hostile')
+                summary.append(f"{name} — current {', '.join(amounts)}." if amounts else f"Jurisdiction: {name}.")
+            return ' '.join(summary)
 
         # if event_name == 'Continued':
         #     continued_event = cast(Dict[str, Any], content)
@@ -2309,10 +2314,15 @@ class PromptGenerator:
         if event_name == 'RememberLimpets':
             return f"{self.commander_name} has cargo capacity available to buy limpets. Remember to buy more."
         if event_name == 'BountyScanned':
-            bounty_value = (content or {}).get('Bounty')
-            if isinstance(bounty_value, (int, float)):
-                return f"{self.commander_name} has scanned a wanted ship with a bounty of {int(bounty_value):,} credits."
-            return f"{self.commander_name} has scanned a wanted ship with a bounty."
+            summary = [f"{self.commander_name} scanned a ship."]
+            status = content.get('LegalStatus')
+            if status and status != 'None':
+                summary.append(f"Legal status: {status}.")
+            for key, label in TARGET_PENALTIES.items():
+                amount = content.get(key)
+                if isinstance(amount, int) and amount > 0:
+                    summary.append(f"{label.capitalize()}: {amount:,} credits.")
+            return ' '.join(summary)
         if event_name == 'CombatEntered':
             return f"{self.commander_name} is now in combat."
         if event_name == 'CombatExited':
@@ -2519,24 +2529,24 @@ class PromptGenerator:
 
         return None
 
-    def event_message(self, event: Union[GameEvent, ProjectedEvent, ExternalEvent, QuestEvent], timeoffset: str, is_important: bool, projected_states: ProjectedStates | None = None):
+    def event_message(self, event: Union[GameEvent, ProjectedEvent, ExternalEvent, QuestEvent], timeoffset: str, importance: str, projected_states: ProjectedStates | None = None):
         message = self.get_event_template(event, projected_states)
         if message:
             return {
                 "role": "user",
-                "content": f"[{'IMPORTANT ' if is_important else ''}Game Event, {timeoffset}] {message}",
+                "content": f"[{importance}Game Event, {timeoffset}] {message}",
             }
 
         # Deliberately ignored events
         # log('info', f'ignored event', event)
         return None
 
-    def status_messages(self, event: StatusEvent, timeoffset: str, is_important: bool):
+    def status_messages(self, event: StatusEvent, timeoffset: str, importance: str):
         message = self.get_status_event_template(event)
         if message:
             return {
                 "role": "user",
-                "content": f"[{'IMPORTANT ' if is_important else ''}Game Event, {timeoffset}] {message}",
+                "content": f"[{importance}Game Event, {timeoffset}] {message}",
             }
 
         # Deliberately ignored events
@@ -2855,7 +2865,7 @@ class PromptGenerator:
             normalized["services"] = [
                 service
                 for service in station.get("services", [])
-                if service in {"Market", "Outfitting", "Shipyard", "Black Market", "Interstellar Factors Contact"}
+                if service in {"Market", "Outfitting", "Shipyard", "Black Market", "Record Cleaner"}
             ]
 
         government = station.get("government") or ""
@@ -3365,6 +3375,9 @@ class PromptGenerator:
             target_info = get_state_dict(projected_states, 'Target').copy()
             target_info.pop('EventID', None)
             target_info.pop('ScanStage', None)
+            for key in TARGET_PENALTIES:
+                if not target_info.get(key):
+                    target_info.pop(key, None)
             if target_info.get('Ship', False):
                 status_entries.append(("Weapons' target", target_info))
 
@@ -3630,11 +3643,10 @@ class PromptGenerator:
         """Render the captured turn without changing the live character or rerunning hooks."""
         formatter = copy(self)
         formatter.commander_name = reply.commander_name
-        formatter.character_prompt = reply.characters[0][1]
         result = formatter.generate_prompt(
             events=reply.events, projected_states=reply.projected_states, pending_events=reply.pending_events,
             memories=reply.memories, context=reply.status, plugin_status=reply.plugin_status,
-            plugin_prompts=reply.plugin_prompts,
+            plugin_prompts=reply.plugin_prompts, profiles=reply.characters, event_responders=reply.event_responders,
         )
         self.previous_prompt_json = formatter.previous_prompt_json
         return result
@@ -3644,7 +3656,23 @@ class PromptGenerator:
         self, events: list[Event], projected_states: ProjectedStates,
         pending_events: list[Event], memories: list[MemoryEvent], *, context: StatusContext | None = None,
         plugin_status: list[tuple[str, Any]] | None = None, plugin_prompts: dict[int, list[str]] | None = None,
+        profiles: tuple[tuple[str | None, str], ...] | None = None, event_responders: dict[int, list[str]] | None = None,
     ) -> tuple[list[dict[str, str]], PromptUsageStats]:
+        if profiles is None:
+            profiles = (self.character_prompt.active_prompts if isinstance(self.character_prompt, CharacterManager)
+                        else ((None, self.character_prompt),))
+
+        def importance(index: int, event: Event, event_type: str | None) -> str:
+            if event_responders is not None:
+                names = event_responders.get(index)
+            elif event not in pending_events:
+                return ''
+            elif isinstance(self.character_prompt, CharacterManager):
+                names = self.character_prompt.responders(event, projected_states)
+            else:
+                return 'IMPORTANT ' if event_type in self.important_game_events else ''
+            return f"IMPORTANT for {', '.join(names)}: " if names else ''
+
         # Fine the most recent event
         last_event = events[-1]
         reference_time = datetime.fromisoformat(last_event.content.get('timestamp') if isinstance(last_event, GameEvent) else last_event.timestamp)
@@ -3664,7 +3692,6 @@ class PromptGenerator:
             if isinstance(event, PluginEvent) and event.has_conversation_line:
                 continue
 
-            is_pending = event in pending_events
             event_time = datetime.fromisoformat(
                 event.content.get('timestamp') if isinstance(event, GameEvent) else event.timestamp)
             if not event_time.tzinfo:
@@ -3685,8 +3712,7 @@ class PromptGenerator:
                     continue
 
                 if len(conversational_pieces) < 20:
-                    is_important = is_pending and event_type in self.important_game_events
-                    message = self.event_message(event, time_offset, is_important, projected_states)
+                    message = self.event_message(event, time_offset, importance(index, event, event_type), projected_states)
                     if message:
                         piece = message
                         conversational_pieces.append(piece)
@@ -3701,14 +3727,15 @@ class PromptGenerator:
                     len(conversational_pieces) < 20
                     and event_type != "Status"
                 ):
-                    is_important = is_pending and event_type in self.important_game_events
-                    message = self.status_messages(event, time_offset, is_important)
+                    message = self.status_messages(event, time_offset, importance(index, event, event_type))
                     if message:
                         piece = message
                         conversational_pieces.append(piece)
 
             if isinstance(event, ConversationEvent) and event.kind in ['user', 'assistant']:
                 piece = self.conversation_message(event)
+                if piece['role'] == 'assistant' and event.character_name and len(profiles) > 1:
+                    piece['content'] = f'[Speaker: {event.character_name}] {event.content}'
                 conversational_pieces.append(piece)
 
             if isinstance(event, QuestEvent):
@@ -3769,16 +3796,26 @@ class PromptGenerator:
                 })
 
         try:
-            primary_prompt = self.character_prompt.primary.prompt if isinstance(self.character_prompt, CharacterManager) else self.character_prompt
+            if len(profiles) == 1:
+                instructions = 'Your character prompt is: ' + profiles[0][1].replace('{commander_name}', self.commander_name)
+            else:
+                roster = '\n'.join(f"{name or 'Primary'}: {prompt.replace('{commander_name}', self.commander_name)}"
+                                   for name, prompt in profiles)
+                instructions = (
+                    f"\nActive crew (primary first):\n{roster}\n\nSpeaker instructions:\n"
+                    f"Start each utterance with its exact crew name in brackets, e.g. [Speaker: {profiles[0][0] or 'Primary'}] Ready. "
+                    "Choose only relevant speakers. Give each a separate line of one sentence. "
+                    "Only crew named in IMPORTANT for may react to that event. Never speak for the commander."
+                )
             system_prompt_content = "The universe of Elite:Dangerous is your reality. Never mention it or refer to it as a game. " \
-                    + "I will provide game events in parentheses; do not create new ones. Only react to game events marked with 'IMPORTANT:'.  " \
+                    + "I will provide game events in parentheses; do not create new ones. Only react to game events marked with 'IMPORTANT'.  " \
                     + "Stay consistent with the lived experience and character. Do not hallucinate any information that is not given to you. " \
                     + "Do not use markdown in your responses, and no commas in numbers. " \
                     + "Your purpose is to provide information, status updates, and execute tools as required. Only use tools you are given from me. " \
                     + "Be specific about amounts and percentages for inquiries as the commander can not see the game events' text description but lives in the universe. " \
                     + "You do not ask questions or initiate conversations. You respond only when addressed and in a single sentence. " \
                     + "Don't repeat the same words and sentences, mix it up. " \
-                    + "Your character prompt is: " + primary_prompt.format(commander_name=self.commander_name)
+                    + instructions
             
             usage_stats.system_chars = len(system_prompt_content)
             conversational_pieces.append(

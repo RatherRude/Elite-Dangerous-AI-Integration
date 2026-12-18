@@ -160,15 +160,7 @@ class Chat:
             "{commander_name}", self.config["commander_name"]
         )
 
-        self.enabled_game_events: list[str] = []
-        disabled_events: list[str] = []
-        event_reactions = self.character.get("event_reactions", {})
-        if self.character.get("event_reaction_enabled_var", False):
-            for event, state in event_reactions.items():
-                if state == "on":
-                    self.enabled_game_events.append(event)
-                if state == "hidden":
-                    disabled_events.append(event)
+        self.enabled_game_events, disabled_events = self.characters.event_settings()
 
         log("debug", "Initializing Controller Manager...")
         self.controller_manager = ControllerManager()
