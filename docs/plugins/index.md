@@ -6,7 +6,8 @@ COVAS:NEXT offers an extensive plugin API, which allows 3rd parties to extend th
 
 | Plugin | Description | Releases |
 |--------|-------------|----------|
-| **Parakeet** (Recommended) | Free, local STT Plugin (Multilingual) | [Releases](https://github.com/COVAS-Labs/plugin-parakeet-stt/releases) |
+| **Cohere Transcribe 2 Nano** (Recommended) | Free, ultra-fast local STT plugin (multilingual). Slightly larger than Parakeet, but faster and more accurate. | [Releases](https://github.com/COVAS-Labs/plugin-cohere-transcribe-stt/releases) |
+| **Parakeet** | Free, local STT Plugin (Multilingual) | [Releases](https://github.com/COVAS-Labs/plugin-parakeet-stt/releases) |
 | **Supertonic** | Free, local TTS Plugin (Multilingual) | [Releases](https://github.com/COVAS-Labs/plugin-supertonic-tts/releases) |
 | **Pocket-TTS** | Free, local TTS Plugin with basic voice cloning | [Releases](https://github.com/COVAS-Labs/plugin-pocket-tts/releases) |
 | **Kokoro** | Resource-intensive TTS Plugin with very high-quality output | [Releases](https://github.com/COVAS-Labs/plugin-kokoro-tts/releases) |
