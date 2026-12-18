@@ -524,6 +524,31 @@ def test_station_request_includes_carriers_and_excludes_planetary_stations() -> 
     assert request["filters"]["is_planetary"] == {"value": False}
 
 
+@pytest.mark.parametrize(("name", "classes"), [
+    ("Emissions Sink Stabiliser", ["2"]),
+    ("FSD Destabiliser Mine Launcher", ["1", "2", "3"]),
+    ("Heat Efficient Power Plant", ["5", "6"]),
+    ("Manifest Scan Neutraliser", ["0"]),
+    ("Rapid Plasma Accelerator", ["3"]),
+    ("Scanner Scrambler", ["0"]),
+])
+def test_station_request_accepts_law_and_disorder_modules(name: str, classes: list[str]) -> None:
+    request = actions_web.prepare_station_request(
+        {"reference_system": "Sol", "modules": [{"name": name.lower(), "class": classes}]},
+        {"ShipInfo": {"LandingPadSize": "L"}},
+    )
+
+    assert request["filters"]["modules"] == [{"name": name, "class": classes}]
+    assert request["filters"]["has_large_pad"] == {"value": True}
+
+
+@pytest.mark.parametrize("name", ["scanner-scrambler", "Scanner_Scrambler", "  scanner   scrambler "])
+def test_station_request_normalizes_module_name_separators(name: str) -> None:
+    request = actions_web.prepare_station_request({"modules": [{"name": name}]}, {})
+
+    assert request["filters"]["modules"] == [{"name": "Scanner Scrambler"}]
+
+
 def test_station_request_uses_default_commodity_market_data_age() -> None:
     request = actions_web.prepare_station_request({
         "commodities": [{"name": "Tritium", "amount": 100, "transaction": "Buy"}],

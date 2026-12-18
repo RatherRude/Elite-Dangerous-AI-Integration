@@ -339,6 +339,8 @@ def web_search_agent(
 
     If you are uncertain if something is a material or a commodity, search for both.
     If the user asks for a specific commodity or module, search explicitly for that in stations, rather than with fitting economies or service that could supply that.
+    For a purchase or availability question about a named module, call station_finder with that name before drawing conclusions. Preserve the module identity the user asked about: similar names or effects alone do not establish that two modules are equivalent. If the tool rejects a name, check its suggestions against the request; if the identity remains uncertain, say so rather than inventing an alias or claiming the module does not exist.
+    To identify an installed module, use the Name shown next to its Item in the loadout when available. Treat Item as a journal symbol, not as evidence for an unverified alias.
     Explore both options for commodity procurement: mining from planet ring's hotspots or buying it from a station's market.
     
     material_finder returns inventory counts, trade-in calculations, and drop locations.
@@ -1981,6 +1983,10 @@ def build_reference_property(obj: Any, projected_states: Any) -> dict[str, Any]:
     return {"reference_system": location.get("StarSystem", "Sol")}
 
 # Prepare a request for the spansh station finder
+def _normalize_module_name(name: str) -> str:
+    return " ".join(name.casefold().replace("-", " ").replace("_", " ").split())
+
+
 def prepare_station_request(obj, projected_states):# Helper function for fuzzy matching
     log('debug', 'Station Finder Request', obj)
     size = ensure_result_size(obj)
@@ -2052,9 +2058,8 @@ def prepare_station_request(obj, projected_states):# Helper function for fuzzy m
     modules = filter_empty_list_items(obj.get("modules"))
     if modules:
         for module in modules:
-            # Find matching module name using exact matching only
-            module_name_lower = module["name"].lower()
-            matching_module = next((m for m in known_modules if m.lower() == module_name_lower), None)
+            normalized_name = _normalize_module_name(module["name"])
+            matching_module = next((m for m in known_modules if _normalize_module_name(m) == normalized_name), None)
             if not matching_module:
                 raise Exception(
                     f"Invalid module name: {module['name']}. {educated_guesses_message(module['name'], known_modules)}")

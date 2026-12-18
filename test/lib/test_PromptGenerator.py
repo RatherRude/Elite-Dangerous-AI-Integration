@@ -2,6 +2,7 @@ from pathlib import Path
 import sys
 
 import pytest
+import yaml
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
@@ -15,6 +16,26 @@ from src.lib.PluginHelper import PluginHelper
 from src.lib.PromptGenerator import PromptGenerator, StatusContext
 from src.lib.projections.current_status import CurrentStatusState
 from src.lib.Event import ConversationEvent, PluginEvent
+
+
+def test_search_context_distinguishes_scan_utilities_by_journal_symbol():
+    generator = PromptGenerator("Commander", "Pilot the ship.", [])
+    status = generator.generate_status_message({
+        "CurrentStatus": {"flags": {"InMainShip": True}, "flags2": {}},
+        "Loadout": {"Modules": [
+            {"Slot": "TinyHardpoint1", "Item": "hpt_scanjammer"},
+            {"Slot": "TinyHardpoint2", "Item": "Hpt_ManifestScanNeutraliser"},
+            {"Slot": "TinyHardpoint3", "Item": "hpt_unknown_utility"},
+        ]},
+    }, search_agent_context=True)
+
+    ship = yaml.safe_load(status.split("# Main Ship\n", 1)[1].split("\n\n# ", 1)[0])
+    modules = ship["Loadout"]["Weapons"]
+    assert {module["Item"]: module.get("Name") for module in modules} == {
+        "hpt_scanjammer": "Scanner Scrambler 0F",
+        "Hpt_ManifestScanNeutraliser": "Manifest Scan Neutraliser 0E",
+        "hpt_unknown_utility": None,
+    }
 
 
 def test_history_keeps_assistant_replies_plain_and_renders_plugin_dialogue_once():
