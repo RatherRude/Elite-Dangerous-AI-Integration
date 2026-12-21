@@ -1,3 +1,96 @@
+.crew-summary, .crew-event, .crew-counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.crew-summary, .crew-event {
+  padding: 8px 12px;
+  border-left: 3px solid transparent;
+
+  &.overlap {
+    border-color: var(--hud-orange);
+    background: color-mix(in srgb, var(--hud-orange) 9%, transparent);
+    color: var(--hud-orange);
+  }
+}
+
+.crew-summary {
+  margin-bottom: 16px;
+  span { flex: 1 1 200px; }
+}
+
+.crew-event {
+  border-bottom: 1px solid var(--hud-border);
+  .crew-event-name { flex: 1 1 180px; overflow-wrap: anywhere; }
+  small { display: block; opacity: 0.75; }
+  .crew-counts { font-variant-numeric: tabular-nums; color: var(--hud-text); }
+  .crew-counts button { color: var(--hud-cyan); }
+  &.overlap .crew-counts button:first-child { color: var(--hud-orange); border-color: currentColor; }
+  .crew-counts button[aria-expanded='true'] {
+    background: color-mix(in srgb, currentColor 15%, transparent);
+    border-color: currentColor;
+  }
+}
+
+.crew-assignment {
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  max-width: min(320px, 90vw);
+  padding: 6px 12px;
+  background: #020100;
+  border: 1px solid var(--hud-border);
+  border-radius: 4px;
+  box-shadow: 0 6px 18px #0009;
+  overflow-wrap: anywhere;
+}
+
+.reaction-character-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 16px;
+
+  h2 {
+    margin: 0;
+  }
+}
+
+.reaction-character-select {
+  width: 260px;
+  max-width: 100%;
+}
+
+.reaction-character-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.reaction-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+
+  > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  mat-icon {
+    width: 18px;
+    height: 18px;
+    font-size: 18px;
+  }
+}
+
 .event-suboption {
   padding-left: 16px;
   margin-top: 8px;

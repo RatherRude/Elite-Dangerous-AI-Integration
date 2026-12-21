@@ -38,6 +38,8 @@ class ReplyContext:
     tools: list[ReplyTool]
     # Captured plugin text keyed by position in events, including repeated events.
     plugin_prompts: dict[int, list[str]] = field(default_factory=dict)
+    # Crew names eligible to react to each pending event, keyed by position in events.
+    event_responders: dict[int, list[str]] = field(default_factory=dict)
 
 
 @dataclass(kw_only=True)
@@ -54,6 +56,8 @@ class ContextLLMModel(LLMModel):
     def generate_reply(self, context: ReplyContext) -> Iterator[LLMResponse | ToolCall | ModelUsageStats]:
         """Build your own prompt. Yield complete lines, calls and per-request usage in any order.
 
-        Tool results arrive in subsequent history. Exhaustion ends the turn.
+        Parse your model's dialogue into one LLMResponse per utterance, setting
+        character_name for the speaker. Tool results arrive in subsequent history.
+        Exhaustion ends the turn.
         """
         ...

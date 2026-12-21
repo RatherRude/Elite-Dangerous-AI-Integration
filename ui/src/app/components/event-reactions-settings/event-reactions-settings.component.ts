@@ -1,4 +1,6 @@
 import { Component, OnDestroy } from "@angular/core";
+import { A11yModule } from "@angular/cdk/a11y";
+import { CdkOverlayOrigin, OverlayModule } from "@angular/cdk/overlay";
 import { CommonModule, KeyValue } from "@angular/common";
 import { FormsModule } from "@angular/forms";
 import {
@@ -9,8 +11,9 @@ import {
 } from "@angular/material/form-field";
 import { MatInputModule } from "@angular/material/input";
 import { MatIcon } from "@angular/material/icon";
+import { MatCheckboxModule } from "@angular/material/checkbox";
 import { MatSlideToggle } from "@angular/material/slide-toggle";
-import { MatSelect, MatOption } from "@angular/material/select";
+import { MatSelect, MatOption, MatSelectTrigger } from "@angular/material/select";
 import {
     MatAccordion,
     MatExpansionPanel,
@@ -25,6 +28,8 @@ import { Subscription } from "rxjs";
 import {
     Character,
     CharacterService,
+    ConfigWithCharacters,
+    activeCharacterIndices,
     EventReactionState,
 } from "../../services/character.service";
 import {
@@ -36,11 +41,21 @@ import { ConfirmationDialogService } from "../../services/confirmation-dialog.se
 import { GameEventTooltips } from "../character-settings/game-event-tooltips";
 import { GameEventCategories } from "../character-settings/game-event-categories";
 
+interface CrewReaction {
+    event: string;
+    category: string;
+    on: string[];
+    off: string[];
+    hidden: string[];
+}
+
 @Component({
     selector: "app-event-reactions-settings",
     standalone: true,
     imports: [
         CommonModule,
+        A11yModule,
+        OverlayModule,
         FormsModule,
         MatFormFieldModule,
         MatFormField,
@@ -48,9 +63,11 @@ import { GameEventCategories } from "../character-settings/game-event-categories
         MatHint,
         MatInputModule,
         MatIcon,
+        MatCheckboxModule,
         MatSlideToggle,
         MatSelect,
         MatOption,
+        MatSelectTrigger,
         MatAccordion,
         MatExpansionPanel,
         MatExpansionPanelHeader,
@@ -66,6 +83,8 @@ import { GameEventCategories } from "../character-settings/game-event-categories
 export class EventReactionsSettingsComponent implements OnDestroy {
     activeCharacter: Character | null = null;
     activeCharacterIndex: number | null = null;
+    selectedCharacterIndex: number | null = null;
+    private activeCrewIndices: number[] = [];
     characterList: Character[] = [];
     filteredEventReactions: Record<string, Record<string, EventReactionState>> = {};
     eventSearchQuery: string = "";
@@ -74,10 +93,20 @@ export class EventReactionsSettingsComponent implements OnDestroy {
     gameEventCategories = GameEventCategories;
     showImportSelector = false;
     selectedImportIndex: number | null = null;
+    crewPreview = false;
+    overlapsOnly = false;
+    previewSearch = '';
+    crewReactions: CrewReaction[] = [];
+    overlapCount = 0;
+    savingReaction = false;
+    readonly reactionGroups = [
+        { state: 'on', label: 'reacting' },
+        { state: 'off', label: 'not reacting' },
+        { state: 'hidden', label: 'hidden' },
+    ] as const;
+    assignment: { event: string; state: EventReactionState; states: Map<number, EventReactionState>; origin: CdkOverlayOrigin } | null = null;
 
     private configSubscription?: Subscription;
-    private characterSubscription?: Subscription;
-    private characterListSubscription?: Subscription;
 
     constructor(
         private configService: ConfigService,
@@ -89,18 +118,16 @@ export class EventReactionsSettingsComponent implements OnDestroy {
             .subscribe((config: Config | null) => {
                 this.activeCharacterIndex =
                     config?.active_character_index ?? null;
+                this.characterList = (config as ConfigWithCharacters | null)?.characters ?? [];
+                this.activeCrewIndices = activeCharacterIndices(config as ConfigWithCharacters | null);
+                if (this.selectedCharacterIndex === null || !this.activeCrewIndices.includes(this.selectedCharacterIndex)) {
+                    this.selectedCharacterIndex = this.activeCrewIndices[0] ?? null;
+                    this.cancelImportSelection();
+                }
+                this.activeCharacter = this.selectedCharacterIndex === null
+                    ? null : this.characterList[this.selectedCharacterIndex];
+                this.refreshCrewReactions();
                 this.filterEvents(this.eventSearchQuery);
-            });
-
-        this.characterSubscription = this.characterService.character$
-            .subscribe((character) => {
-                this.activeCharacter = character;
-                this.filterEvents(this.eventSearchQuery);
-            });
-
-        this.characterListSubscription = this.characterService.characterList$
-            .subscribe((list) => {
-                this.characterList = list || [];
             });
     }
 
@@ -108,12 +135,125 @@ export class EventReactionsSettingsComponent implements OnDestroy {
         if (this.configSubscription) {
             this.configSubscription.unsubscribe();
         }
-        if (this.characterSubscription) {
-            this.characterSubscription.unsubscribe();
+    }
+
+    get activeCrewCharacters(): Array<{ index: number; character: Character }> {
+        return this.activeCrewIndices.map((index) => ({ index, character: this.characterList[index] }));
+    }
+
+    private refreshCrewReactions(): void {
+        this.assignment = null;
+        this.crewReactions = [];
+        this.overlapCount = 0;
+        if (this.activeCrewIndices.length < 2) {
+            this.crewPreview = false;
+            return;
         }
-        if (this.characterListSubscription) {
-            this.characterListSubscription.unsubscribe();
+        const crew = this.activeCrewCharacters;
+        const categories = new Map<string, string>();
+        for (const [category, events] of Object.entries(this.gameEventCategories)) {
+            for (const event of events) categories.set(event, category);
         }
+        for (const { character } of crew) {
+            for (const event of Object.keys(character.event_reactions ?? {})) {
+                if (!categories.has(event)) categories.set(event, 'Other');
+            }
+        }
+        for (const [event, category] of categories) {
+            const row: CrewReaction = { event, category, on: [], off: [], hidden: [] };
+            for (const { character } of crew) {
+                row[this.crewState(character, event)].push(character.name || 'Unknown');
+            }
+            if (row.on.length > 1) this.overlapCount++;
+            this.crewReactions.push(row);
+        }
+        this.crewReactions.sort((a, b) => b.on.length - a.on.length || a.event.localeCompare(b.event));
+    }
+
+    crewState(character: Character, event: string): EventReactionState {
+        const state = character.event_reactions?.[event];
+        if (character.event_reaction_enabled_var === false) return 'off';
+        return state === 'on' || state === 'hidden' ? state : 'off';
+    }
+
+    get previewRows(): CrewReaction[] {
+        const query = this.previewSearch.trim().toLowerCase();
+        return this.crewReactions.filter(row => (!this.overlapsOnly || row.on.length > 1)
+            && `${row.event} ${row.category}`.toLowerCase().includes(query));
+    }
+
+    openPreview(overlapsOnly: boolean): void {
+        this.assignment = null;
+        this.crewPreview = true;
+        this.overlapsOnly = overlapsOnly;
+        this.previewSearch = '';
+    }
+
+    editGroup(event: string, state: EventReactionState, origin: CdkOverlayOrigin): void {
+        const states = new Map(this.activeCrewIndices.map(index =>
+            [index, this.crewState(this.characterList[index], event)]));
+        this.assignment = { event, state, states, origin };
+    }
+
+    toggleMember(index: number, checked: boolean): void {
+        if (!this.assignment) return;
+        const { state, states, event } = this.assignment;
+        const original = this.crewState(this.characterList[index], event);
+        const fallback = original !== state ? original : state === 'off' ? 'on' : 'off';
+        states.set(index, checked ? state : fallback);
+    }
+
+    groupNames(row: CrewReaction, state: EventReactionState): string[] {
+        const draft = this.assignment;
+        if (draft?.event !== row.event) return row[state];
+        return this.activeCrewIndices.filter(i => draft.states.get(i) === state)
+            .map(i => this.characterList[i].name || 'Unknown');
+    }
+
+    async saveGroup(): Promise<void> {
+        if (this.savingReaction || !this.assignment) return;
+        const { event, states } = this.assignment;
+        this.assignment = null;
+        const previous = this.characterList;
+        const characters = previous.map((character, index) => {
+            const next = states.get(index);
+            if (!next || character.event_reaction_enabled_var === false || next === this.crewState(character, event)) return character;
+            return { ...character, event_reactions: { ...character.event_reactions, [event]: next } };
+        });
+        if (characters.every((character, i) => character === previous[i])) return;
+        this.savingReaction = true;
+        try {
+            await this.configService.changeConfig({ characters });
+            if (this.characterList === previous && this.selectedCharacterIndex !== null) {
+                this.characterList = characters;
+                this.activeCharacter = characters[this.selectedCharacterIndex];
+                this.refreshCrewReactions();
+                this.filterEvents(this.eventSearchQuery);
+            }
+        } catch {
+            this.snackBar.open('Could not save crew reactions', 'OK', { duration: 5000 });
+        } finally {
+            this.savingReaction = false;
+        }
+    }
+
+    selectReactionCharacter(index: number): void {
+        if (!this.activeCrewIndices.includes(index)) return;
+        this.selectedCharacterIndex = index;
+        this.activeCharacter = this.characterList[index];
+        this.expandedSection = null;
+        this.cancelImportSelection();
+        this.filterEvents(this.eventSearchQuery);
+    }
+
+    getReactionCounts(character: Character): { on: number; off: number; hidden: number } {
+        const counts = { on: 0, off: 0, hidden: 0 };
+        for (const state of Object.values(character.event_reactions ?? {})) {
+            if (state === "on") counts.on += 1;
+            else if (state === "hidden") counts.hidden += 1;
+            else counts.off += 1;
+        }
+        return counts;
     }
 
     orderByKey = (
@@ -136,14 +276,15 @@ export class EventReactionsSettingsComponent implements OnDestroy {
     ) {
         if (!this.activeCharacter) return;
 
-        await this.characterService.setCharacterEventProperty(
-            event,
-            state,
-        );
+        await this.setCharacterProperty("event_reactions", {
+            ...(this.activeCharacter.event_reactions ?? {}),
+            [event]: state,
+        });
     }
 
     async resetGameEvents() {
-        if (this.activeCharacterIndex === null) return;
+        if (this.selectedCharacterIndex === null) return;
+        const index = this.selectedCharacterIndex;
 
         const dialogRef = this.confirmationDialog.openConfirmationDialog({
             title: "Reset Game Events",
@@ -156,7 +297,7 @@ export class EventReactionsSettingsComponent implements OnDestroy {
         dialogRef.subscribe(async (result: boolean) => {
             if (result) {
                 await this.characterService.resetGameEvents(
-                    this.activeCharacterIndex!,
+                    index,
                 );
                 this.snackBar.open("Game events reset to defaults", "OK", {
                     duration: 3000,
@@ -181,7 +322,28 @@ export class EventReactionsSettingsComponent implements OnDestroy {
         propName: T,
         value: Character[T],
     ): Promise<void> {
-        await this.characterService.setCharacterProperty(propName, value);
+        if (!this.activeCharacter || this.selectedCharacterIndex === null) return;
+        const index = this.selectedCharacterIndex;
+        const previous = this.activeCharacter;
+        const updated = { ...previous, [propName]: value };
+        this.activeCharacter = updated;
+        this.characterList = this.characterList.map((character, characterIndex) => characterIndex === index ? updated : character);
+        this.refreshCrewReactions();
+        this.filterEvents(this.eventSearchQuery);
+        try {
+            await this.characterService.updateCharacter(index, updated);
+        } catch (error) {
+            if (this.characterList[index] === updated) {
+                this.characterList = this.characterList.map((character, characterIndex) => characterIndex === index ? previous : character);
+                this.refreshCrewReactions();
+            }
+            if (this.selectedCharacterIndex === index && this.activeCharacter === updated) {
+                this.activeCharacter = previous;
+                this.filterEvents(this.eventSearchQuery);
+            }
+            this.snackBar.open("Could not save character reaction settings", "OK", { duration: 5000 });
+            throw error;
+        }
     }
 
     private categorizeEvents(
@@ -268,7 +430,7 @@ export class EventReactionsSettingsComponent implements OnDestroy {
             currentEventReactions[eventName] = state;
         }
 
-        await this.characterService.setCharacterProperty(
+        await this.setCharacterProperty(
             "event_reactions",
             currentEventReactions,
         );
@@ -321,7 +483,7 @@ export class EventReactionsSettingsComponent implements OnDestroy {
     getImportCandidates(): Array<{ index: number; name: string }> {
         const candidates: Array<{ index: number; name: string }> = [];
         this.characterList.forEach((c, idx) => {
-            if (!c.plugin_guid && idx !== this.activeCharacterIndex) {
+            if (!c.plugin_guid && idx !== this.selectedCharacterIndex) {
                 candidates.push({ index: idx, name: c.name || `Character ${idx + 1}` });
             }
         });
@@ -343,7 +505,7 @@ export class EventReactionsSettingsComponent implements OnDestroy {
         const source = this.characterList[this.selectedImportIndex];
         if (!source || !source.event_reactions) return;
 
-        await this.characterService.setCharacterProperty(
+        await this.setCharacterProperty(
             "event_reactions",
             { ...source.event_reactions },
         );

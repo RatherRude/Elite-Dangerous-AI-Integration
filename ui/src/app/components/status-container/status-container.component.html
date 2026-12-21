@@ -333,11 +333,12 @@
                             </span>
                         </div>
                         <div class="target-row target-affiliation-row"
-                             *ngIf="target?.Faction || (target?.Bounty || 0) > 0">
-                            <span class="target-faction" *ngIf="target?.Faction">{{ target?.Faction }}</span>
-                            <span class="target-bounty"
-                                  *ngIf="(target?.Bounty || 0) > 0">
-                                {{ target?.Bounty | number:'1.0-0' }} CR
+                             *ngIf="target?.Faction || target?.Power || targetPenalties.length">
+                            <span class="target-faction" *ngIf="target?.Faction || target?.Power"
+                                  [matTooltip]="target?.Power ? 'Power: ' + target.Power : ''">{{ target?.Faction || target?.Power }}</span>
+                            <span class="target-bounty" *ngIf="targetPenalties.length"
+                                  [matTooltip]="targetPenalties.join('; ')">
+                                {{ targetPenalties[0] }}<ng-container *ngIf="targetPenalties.length > 1"> (+{{ targetPenalties.length - 1 }})</ng-container>
                             </span>
                         </div>
                     </div>

@@ -7,6 +7,15 @@ from ..Event import Event, GameEvent, ProjectedEvent
 from ..EventModels import ShipTargetedEvent
 from ..EventManager import Projection
 
+TARGET_PENALTIES = {
+    "GlobalBounty": "global bounty",
+    "GlobalFine": "global fine",
+    "LocalUnconfirmedFactionBounty": "unconfirmed local faction bounty",
+    "LocalUnconfirmedFactionFine": "unconfirmed local faction fine",
+    "LocalUnconfirmedPowerBounty": "unconfirmed local power bounty",
+    "LocalUnconfirmedPowerFine": "unconfirmed local power fine",
+}
+
 
 class TargetStateModel(BaseModel):
     """Information about the currently targeted ship or entity."""
@@ -17,7 +26,13 @@ class TargetStateModel(BaseModel):
     PilotRank: Optional[str] = Field(default=None, description="Target pilot combat rank")
     Faction: Optional[str] = Field(default=None, description="Target's faction")
     LegalStatus: Optional[str] = Field(default=None, description="Target's legal status")
-    Bounty: Optional[int] = Field(default=None, description="Bounty on target in credits")
+    Power: Optional[str] = None
+    GlobalBounty: Optional[int] = None
+    GlobalFine: Optional[int] = None
+    LocalUnconfirmedFactionBounty: Optional[int] = None
+    LocalUnconfirmedFactionFine: Optional[int] = None
+    LocalUnconfirmedPowerBounty: Optional[int] = None
+    LocalUnconfirmedPowerFine: Optional[int] = None
     ShieldHealth: Optional[float] = Field(default=None, description="Target shield health percentage")
     HullHealth: Optional[float] = Field(default=None, description="Target hull health percentage")
     SubsystemHealth: Optional[float] = Field(default=None, description="Targeted subsystem health percentage")
@@ -35,18 +50,7 @@ class Target(Projection[TargetStateModel]):
             self.minimum_bounty = 1
 
     def _reset_state(self) -> None:
-        self.state.EventID = None
-        self.state.Ship = None
-        self.state.ScanStage = None
-        self.state.PilotName = None
-        self.state.PilotRank = None
-        self.state.Faction = None
-        self.state.LegalStatus = None
-        self.state.Bounty = None
-        self.state.ShieldHealth = None
-        self.state.HullHealth = None
-        self.state.SubsystemHealth = None
-        self.state.Subsystem = None
+        self.state = TargetStateModel()
 
     @override
     def process(self, event: Event) -> list[ProjectedEvent]:
@@ -89,15 +93,20 @@ class Target(Projection[TargetStateModel]):
                     if isinstance(legal_status, str):
                         self.state.LegalStatus = legal_status
 
-                if "Bounty" in payload:
-                    bounty_value = payload.get("Bounty", 0)
-                    if isinstance(bounty_value, int):
-                        self.state.Bounty = bounty_value
-                        if bounty_value >= self.minimum_bounty and not payload.get("Subsystem", False):
-                            projected_events.append(ProjectedEvent(content={
-                                "event": "BountyScanned",
-                                "Bounty": bounty_value,
-                            }))
+                self.state.Power = payload.get("Power")
+                penalties: dict[str, int] = {}
+                for key in TARGET_PENALTIES:
+                    amount = payload.get(key)
+                    if isinstance(amount, int):
+                        setattr(self.state, key, amount)
+                        if amount > 0:
+                            penalties[key] = amount
+                if not payload.get("Subsystem") and max(penalties.values(), default=0) >= self.minimum_bounty:
+                    projected_events.append(ProjectedEvent(content={
+                        "event": "BountyScanned",
+                        "LegalStatus": self.state.LegalStatus,
+                        **penalties,
+                    }))
 
                 if "ShieldHealth" in payload:
                     shield_value = payload.get("ShieldHealth", 0.0)

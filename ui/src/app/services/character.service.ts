@@ -9,7 +9,31 @@ export interface ConfigWithCharacters extends Config {
     active_character_index: number;
 }
 
+export function activeCharacterIndices(config: ConfigWithCharacters | null): number[] {
+    if (!config) return [];
+    const crew = config.multicrew_enabled ? config.active_characters ?? [] : [];
+    return [...new Set([config.active_character_index, ...crew])].filter(index =>
+        Number.isInteger(index) && config.characters?.[index] && !config.characters[index].plugin_guid);
+}
+
 export type EventReactionState = "on" | "off" | "hidden";
+
+export function countReactionOverlaps(config: ConfigWithCharacters | null): number {
+    const indices = activeCharacterIndices(config);
+    if (!config || indices.length < 2) return 0;
+    const seen = new Set<string>();
+    const overlaps = new Set<string>();
+    for (const index of indices) {
+        const character = config.characters[index];
+        if (character.event_reaction_enabled_var === false) continue;
+        for (const [event, state] of Object.entries(character.event_reactions ?? {})) {
+            if (state !== 'on') continue;
+            if (seen.has(event)) overlaps.add(event);
+            seen.add(event);
+        }
+    }
+    return overlaps.size;
+}
 
 export interface CharacterTTSDistortionConfig {
     enabled?: boolean;
@@ -256,12 +280,12 @@ export class CharacterService {
 
         await this.tauriService.send_command(message);
     }
-    public async addDefaultCharacter(): Promise<void> {
+    public async addDefaultCharacter(setActive = true): Promise<void> {
         const message: CharacterOperationMessage = {
             type: "change_character",
             timestamp: new Date().toISOString(),
             operation: "add",
-            set_active: true,
+            set_active: setActive,
         };
 
         await this.tauriService.send_command(message);

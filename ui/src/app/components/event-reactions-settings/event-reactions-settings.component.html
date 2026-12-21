@@ -1,6 +1,106 @@
 @if (activeCharacter) {
     <div class="event-reactions">
-        <h2>Event reactions for character "{{ activeCharacter.name || 'Unknown' }}"</h2>
+        @if (crewReactions.length) {
+            <div class="crew-summary" [class.overlap]="overlapCount > 0">
+                <mat-icon>{{ overlapCount ? 'warning' : 'groups' }}</mat-icon>
+                <span role="status">
+                    @if (overlapCount) {
+                        {{ overlapCount }} {{ overlapCount === 1 ? 'event has' : 'events have' }} multiple crew members reacting.
+                    } @else {
+                        No overlapping crew reactions.
+                    }
+                </span>
+                @if (overlapCount && !crewPreview) {
+                    <button mat-button (click)="openPreview(true)">Review overlaps</button>
+                }
+                <button mat-stroked-button (click)="crewPreview ? crewPreview = false : openPreview(false)">
+                    {{ crewPreview ? 'Back to character' : 'Multicrew preview' }}
+                </button>
+            </div>
+        }
+        @if (crewPreview) {
+            <h2>Multicrew preview</h2>
+            <p>Select a count to assign crew members. Click outside the dropdown to save, or press Escape to cancel.</p>
+            <div class="event-search-and-reset">
+                <mat-form-field class="search-box" subscriptSizing="dynamic">
+                    <mat-label>Search events or categories</mat-label>
+                    <input matInput type="search" [(ngModel)]="previewSearch">
+                </mat-form-field>
+                <mat-slide-toggle [(ngModel)]="overlapsOnly">Overlaps only</mat-slide-toggle>
+            </div>
+            @for (row of previewRows; track row.event) {
+                <div class="crew-event" [class.overlap]="row.on.length > 1">
+                    <div class="crew-event-name" [matTooltip]="getEventDescription(row.event)">
+                        {{ row.event }}
+                        <small>{{ row.category }}</small>
+                    </div>
+                    <div class="crew-counts">
+                        @for (group of reactionGroups; track group.state) {
+                            @if (groupNames(row, group.state); as names) {
+                                <button mat-stroked-button [disabled]="savingReaction" cdkOverlayOrigin #origin="cdkOverlayOrigin" aria-haspopup="dialog"
+                                        [attr.aria-expanded]="assignment?.event === row.event && assignment?.state === group.state"
+                                        [attr.aria-label]="row.event + ': ' + names.length + ' ' + group.label"
+                                        [matTooltip]="names.join(', ')" (click)="editGroup(row.event, group.state, origin)">
+                                    <mat-icon>{{ getEventIcon(group.state) }}</mat-icon>{{ names.length }} {{ group.label }} ▾
+                                </button>
+                            }
+                        }
+                    </div>
+                </div>
+            } @empty {
+                <p>{{ overlapsOnly && !overlapCount ? 'All overlaps resolved.' : 'No matching events.' }}</p>
+            }
+            @if (assignment; as draft) {
+                <ng-template cdkConnectedOverlay [cdkConnectedOverlayOrigin]="draft.origin"
+                             [cdkConnectedOverlayOpen]="true" [cdkConnectedOverlayHasBackdrop]="true"
+                             cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+                             (backdropClick)="saveGroup()" (detach)="assignment = null">
+                    <div class="crew-assignment" role="dialog" cdkTrapFocus [cdkTrapFocusAutoCapture]="true"
+                         [attr.aria-label]="draft.origin.elementRef.nativeElement.getAttribute('aria-label')">
+                        @for (entry of activeCrewCharacters; track entry.index) {
+                            <mat-checkbox [checked]="draft.states.get(entry.index) === draft.state"
+                                          [disabled]="entry.character.event_reaction_enabled_var === false"
+                                          (change)="toggleMember(entry.index, $event.checked)">
+                                {{ entry.character.name }}
+                                @if (entry.character.event_reaction_enabled_var === false) { (reactions disabled) }
+                            </mat-checkbox>
+                        }
+                    </div>
+                </ng-template>
+            }
+        } @else {
+        <div class="reaction-character-header">
+            <h2>Event reactions for character</h2>
+            <mat-form-field appearance="outline" class="reaction-character-select" subscriptSizing="dynamic">
+                <mat-label>Active character</mat-label>
+                <mat-select [value]="selectedCharacterIndex" (selectionChange)="selectReactionCharacter($event.value)">
+                    <mat-select-trigger>{{ activeCharacter.name || 'Unknown' }}</mat-select-trigger>
+                    @for (entry of activeCrewCharacters; track entry.index) {
+                        <mat-option [value]="entry.index">
+                            <span class="reaction-character-option">
+                                <span>{{ entry.character.name || 'Unknown' }}</span>
+                                <span class="reaction-counts" aria-label="Character event reaction counts">
+                                    <span><mat-icon>volume_up</mat-icon>{{ getReactionCounts(entry.character).on }}</span>
+                                    <span><mat-icon>visibility</mat-icon>{{ getReactionCounts(entry.character).off }}</span>
+                                    <span><mat-icon>close</mat-icon>{{ getReactionCounts(entry.character).hidden }}</span>
+                                </span>
+                            </span>
+                        </mat-option>
+                    }
+                </mat-select>
+            </mat-form-field>
+            <span class="reaction-counts" aria-label="Selected character event reaction counts">
+                <span matTooltip="Events this character reacts to">
+                    <mat-icon>volume_up</mat-icon>{{ getReactionCounts(activeCharacter).on }}
+                </span>
+                <span matTooltip="Events this character can see but does not react to">
+                    <mat-icon>visibility</mat-icon>{{ getReactionCounts(activeCharacter).off }}
+                </span>
+                <span matTooltip="Events hidden from this character">
+                    <mat-icon>close</mat-icon>{{ getReactionCounts(activeCharacter).hidden }}
+                </span>
+            </span>
+        </div>
 
         <mat-slide-toggle
             [ngModel]="getCharacterProperty('event_reaction_enabled_var', false)"
@@ -197,12 +297,12 @@
                                 <div class="event-suboptions">
                                     <div class="event-suboption">
                                         <mat-form-field appearance="outline">
-                                            <mat-label>Minimum Bounty (credits)</mat-label>
+                                            <mat-label>Minimum bounty or fine (credits)</mat-label>
                                             <input matInput type="number"
                                                    [ngModel]="getCharacterProperty('bounty_scanned_min_bounty_var', 1)"
                                                    (ngModelChange)="setCharacterProperty('bounty_scanned_min_bounty_var', $event)"
                                                    min="1">
-                                            <mat-hint>Only react when the scanned bounty is at least this amount.</mat-hint>
+                                            <mat-hint>Each bounty or fine is checked separately, including unconfirmed amounts.</mat-hint>
                                         </mat-form-field>
                                     </div>
                                 </div>
@@ -256,6 +356,7 @@
                     </div>
                 }
             </div>
+        }
         }
     </div>
 } @else {

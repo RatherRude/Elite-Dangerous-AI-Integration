@@ -146,7 +146,7 @@ class PluginManager:
             return False
         previous = rows[index]
         shared = (
-            'name', 'avatar', 'tts_voice_settings', 'tts_postprocessing', 'tts_speed',
+            'name', 'avatar', 'color', 'tts_voice_settings', 'tts_postprocessing', 'tts_speed',
             'tts_environment_damage_effects_var', 'tts_environment_helmet_effects_var',
             'tts_environment_srv_effects_var',
         )

@@ -18,7 +18,7 @@ class StoredModulesEventItemsItem(TypedDict):
     InTransit: NotRequired[bool]
     BuyPrice: int
     TransferTime: NotRequired[int]
-    Hot: bool
+    Hot: NotRequired[bool]
 class StoredModulesEvent(TypedDict):
     MarketID: int
     StationName: str
@@ -704,7 +704,7 @@ class StoredShipsEventShipshereItem(TypedDict):
     Value: int
     Name: NotRequired[str]
     ShipType_Localised: NotRequired[str]
-    Hot: bool
+    Hot: NotRequired[bool]
 class StoredShipsEventShipsremoteItem(TypedDict):
     TransferPrice: NotRequired[int]
     ShipMarketID: NotRequired[int]
@@ -716,7 +716,7 @@ class StoredShipsEventShipsremoteItem(TypedDict):
     InTransit: NotRequired[bool]
     ShipType_Localised: NotRequired[str]
     TransferTime: NotRequired[int]
-    Hot: bool
+    Hot: NotRequired[bool]
 class StoredShipsEvent(TypedDict):
     MarketID: int
     StationName: str
@@ -772,7 +772,12 @@ class ShipTargetedEvent(TypedDict):
     SquadronID: NotRequired[Literal["EDO1"]]
     HullHealth: NotRequired[float]
     Ship_Localised: NotRequired[str]
-    Bounty: NotRequired[int]
+    GlobalBounty: NotRequired[int]
+    GlobalFine: NotRequired[int]
+    LocalUnconfirmedFactionBounty: NotRequired[int]
+    LocalUnconfirmedFactionFine: NotRequired[int]
+    LocalUnconfirmedPowerBounty: NotRequired[int]
+    LocalUnconfirmedPowerFine: NotRequired[int]
     Ship: NotRequired[str]
     Faction: NotRequired[str]
     ShieldHealth: NotRequired[float]
@@ -881,7 +886,7 @@ class ModuleRetrieveEvent(TypedDict):
     timestamp: str
     Ship: str
     Slot: str
-    Hot: bool
+    Hot: NotRequired[bool]
 
 
 # MaterialCollected: 102400 characters, 603 entries
@@ -1270,7 +1275,7 @@ class MassModuleStoreEventItemsItem(TypedDict):
     Quality: NotRequired[float]
     Name: str
     Slot: str
-    Hot: bool
+    Hot: NotRequired[bool]
 class MassModuleStoreEvent(TypedDict):
     MarketID: int
     ShipID: int
@@ -1327,7 +1332,7 @@ class ModuleStoreEvent(TypedDict):
     timestamp: str
     Ship: str
     Slot: str
-    Hot: bool
+    Hot: NotRequired[bool]
 
 
 # NavRoute: 20340 characters, 339 entries
@@ -1525,15 +1530,27 @@ class MiningRefinedEvent(TypedDict):
     timestamp: str
 
 
-# CommitCrime: 9781 characters, 60 entries
+class CrimeJurisdiction(TypedDict):
+    Type: str
+    Name: str
+    Name_Localised: NotRequired[str]
+    FactionID: NotRequired[int]
+    PowerID: NotRequired[int]
+    Fine: NotRequired[int]
+    Bounty: NotRequired[int]
+    Confirmed: NotRequired[bool]
+    Hostile: NotRequired[bool]
+
+
 class CommitCrimeEvent(TypedDict):
     CrimeType: str
+    Jurisdictions: NotRequired[list[CrimeJurisdiction]]
     Fine: NotRequired[int]
     Bounty: NotRequired[int]
     Victim: NotRequired[str]
     event: Literal["CommitCrime"]
     timestamp: str
-    Faction: str
+    Faction: NotRequired[str]
     Victim_Localised: NotRequired[str]
 
 
