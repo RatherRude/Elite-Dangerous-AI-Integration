@@ -45,7 +45,7 @@ def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp
         "ModelUsageStore",
         "EDKeys",
         "StatusParser",
-        "TTS",
+        "create_tts",
         "STT",
         "EventManager",
         "PluginHelper",
