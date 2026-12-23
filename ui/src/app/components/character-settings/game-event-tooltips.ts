@@ -253,6 +253,7 @@ export const GameEventTooltips: Record<string, string> = {
   // Social
   "QuestEvent": "Occurs when your quest advances.",
   "Idle": "Occurs after a prolonged period of inactivity and may trigger proactive comments. Caution: can lead to endless loops if enabled.",
+  "GalnetNewsAvailable": "New GalNet articles were found on game load after the initial archive download.",
   "CrewAssign": "Occurs when you change a hired NPC crew member’s role, such as activating or idling them.",
   "CrewFire": "Occurs when you dismiss one of your hired crew members from service.",
   "CrewHire": "Occurs when you hire a new NPC crew member, including their name, rank, cost, and faction.",

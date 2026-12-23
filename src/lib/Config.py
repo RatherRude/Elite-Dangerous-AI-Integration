@@ -22,6 +22,7 @@ game_events = {
     # 'Cargo': False,
     # 'ClearSavedGame': False,
     'Idle': False,
+    'GalnetNewsAvailable': True,
     'LoadGame': True,
     'Shutdown': True,
     'NewCommander': True,

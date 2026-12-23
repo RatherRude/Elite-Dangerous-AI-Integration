@@ -244,6 +244,7 @@ export const GameEventCategories: Record<string, string[]> = {
     ],
     "Social": [
         "Idle",
+        "GalnetNewsAvailable",
         "CrewAssign",
         "CrewFire",
         "CrewHire",
