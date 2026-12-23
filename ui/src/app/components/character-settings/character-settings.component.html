@@ -277,6 +277,11 @@
                                 </mat-form-field>
                             </div>
                         </div>
+                        @if (selectedTtsProvider && editedCharacter; as profile) {
+                            <app-voice-preview [character]="profile" />
+                        } @else {
+                            <small>Select a TTS provider in Advanced Settings to test this voice.</small>
+                        }
                         <div class="voice-effects-section">
                             <div class="voice-effects-title">Voice FX</div>
                             <div class="trait-container">

@@ -127,6 +127,8 @@ class TTS:
         postprocessing_config: CharacterTTSPostprocessingConfig | None = None,
         output_device: Optional[str] = None,
         output_volume_multiplier: float = 1.0,
+        *,
+        preview_cancel: threading.Event | None = None,
     ):
         self.tts_model = tts_model
         self.voice = voice
@@ -136,7 +138,8 @@ class TTS:
             postprocessing_config or get_default_character_tts_postprocessing(),
         )
         
-        self._shutdown = threading.Event()
+        self._shutdown = preview_cancel or threading.Event()
+        self._preview = preview_cancel is not None
         self._queue_lock = threading.Lock()
         self._queue_changed = threading.Condition(self._queue_lock)
         self._state_callback: Callable[[], None] | None = None
@@ -161,7 +164,21 @@ class TTS:
         thread = threading.Thread(target=bind_usage_recorder(self._playback_thread))
         thread.daemon = True
         self._thread = thread
-        thread.start()
+        if not self._preview:
+            thread.start()
+
+    def play_preview(self, text: str) -> None:
+        """Play once on the caller's worker, without queueing or retrying failed requests."""
+        if not self._preview:
+            raise RuntimeError('Preview requires a dedicated TTS instance')
+        if self._shutdown.is_set():
+            return
+        stream = PCMOutput(self.output_device, interrupted=self._shutdown.is_set)
+        try:
+            self._playback_one(text, stream, context='preview')
+            stream.finish()
+        finally:
+            stream.close()
 
     def _normalize_queue_item(self, item: Any) -> dict[str, Any]:
         if isinstance(item, str):
@@ -368,6 +385,8 @@ class TTS:
                         break
                     stream.write(self._apply_output_gain_pcm16(chunk))
 
+        if self._preview and not total_audio_bytes and not self._shutdown.is_set():
+            raise RuntimeError('TTS provider returned no audio')
         output_audio_duration_ms = 0.0
         if total_audio_bytes > 0:
             output_audio_duration_ms = (
@@ -596,6 +615,8 @@ class TTS:
                 if metrics is not None:
                     metrics["response_ms"] = (time() - started_at) * 1000
             except Exception as e:
+                if self._preview:
+                    raise
                 log('error', 'TTS synthesis error', e, traceback.format_exc())
                 show_chat_message('error', 'TTS synthesis error:', str(e))
             finally:
@@ -1501,7 +1522,7 @@ class TTS:
     def quit(self):
         self._shutdown.set()
         self.abort()
-        if threading.current_thread() is self._thread:
+        if self._preview or threading.current_thread() is self._thread:
             return
         self._thread.join(timeout=2)
         if self._thread.is_alive():

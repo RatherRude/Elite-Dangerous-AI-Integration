@@ -16,7 +16,6 @@ from lib.Models import (
     LLMModel,
     EmbeddingModel,
     STTModel,
-    TTSModel,
     create_embedding_with_usage,
 )
 
@@ -41,19 +40,7 @@ from lib.CharacterManager import CharacterManager
 from lib.ActionManager import ActionManager
 
 
-def parse_plugin_provider(provider: str) -> tuple[str, str] | None:
-    """
-    Parse a plugin provider string in format 'plugin:<guid>:<id>'.
-
-    Returns:
-        Tuple of (plugin_guid, provider_id) or None if not a plugin provider
-    """
-    if not provider.startswith("plugin:"):
-        return None
-    parts = provider.split(":", 2)
-    if len(parts) != 3:
-        return None
-    return (parts[1], parts[2])
+from lib.TTSPreview import TTSPreview, create_tts, parse_plugin_provider
 
 
 from lib.actions.Actions import register_actions
@@ -74,7 +61,6 @@ from lib.PluginHooks import PluginHooks
 from lib.PromptGenerator import NAV_ROUTE_LIMIT, PromptGenerator, StatusContext
 from lib.Runtime import SessionSignal, blocking_worker
 from lib.STT import STT
-from lib.TTS import TTS
 from lib.StatusParser import StatusParser
 from lib.EDJournal import *
 from lib.EventManager import CheckpointBusy, EventManager
@@ -275,39 +261,9 @@ class Chat:
             else:
                 show_chat_message("warning", f"STT provider is not a registered plugin: {self.config['stt_provider']}")
 
-        self.ttsModel: TTSModel | None = None
         primary_playback = self.characters.playback(self.characters.primary)
-        if self.config["tts_provider"] != "none":
-            tts_plugin = parse_plugin_provider(self.config["tts_provider"])
-            if tts_plugin:
-                model = self.plugin_manager.create_plugin_model(
-                    tts_plugin[0], tts_plugin[1], "tts"
-                )
-                if model is None:
-                    show_chat_message(
-                        "warning",
-                        f"Failed to create TTS model from plugin provider. TTS disabled.",
-                    )
-                else:
-                    self.ttsModel = cast(TTSModel, model)
-            else:
-                show_chat_message("warning", f"TTS provider is not a registered plugin: {self.config['tts_provider']}")
-
-        if self.ttsModel is not None:
-            if hasattr(self.ttsModel, "speed"):
-                self.ttsModel.speed = primary_playback.speed
-
-        self.tts = TTS(
-            tts_model=self.ttsModel,
-            voice=primary_playback.voice,
-            voice_settings=primary_playback.voice_settings,
-            speed=primary_playback.speed,
-            postprocessing_config=primary_playback.postprocessing_layers[0],
-            output_device=self.config["output_device_name"],
-            output_volume_multiplier=float(
-                self.config.get("output_volume_multiplier", 1.0)
-            ),
-        )
+        self.tts = create_tts(self.config, self.plugin_manager, primary_playback)
+        self.ttsModel = self.tts.tts_model
         self.stt = STT(
             stt_model=self.sttModel,
             input_device_name=self.config["input_device_name"],
@@ -1206,16 +1162,24 @@ if __name__ == "__main__":
         quest_catalog_manager = QuestCatalogManager()
         model_usage_store = ModelUsageStore()
         startup_phase = "waiting_for_start_signal"
+        preview = TTSPreview(plugin_manager)
         emit_message("command_ready")
         while True:
             line = sys.stdin.readline()
             if not line:
+                preview.stop()
                 ed_keys.close()
                 sys.exit(0)
 
             try:
                 data = json.loads(line)
                 if handle_genui_command(data):
+                    continue
+                if data.get("type") == "tts_preview":
+                    preview.start(config, data)
+                    continue
+                if data.get("type") == "tts_preview_stop":
+                    preview.stop(data.get('request_id'))
                     continue
                 if data.get("type") == "start":
                     if data.get("oldUi"):
@@ -1318,6 +1282,7 @@ if __name__ == "__main__":
                 continue
 
         # The chat session owns its own bindings watcher.
+        preview.stop()
         ed_keys.close()
         save_config(config)
         plugin_manager.on_settings_changed(config)
