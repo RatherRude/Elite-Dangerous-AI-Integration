@@ -3661,6 +3661,7 @@ class PromptGenerator:
         if profiles is None:
             profiles = (self.character_prompt.active_prompts if isinstance(self.character_prompt, CharacterManager)
                         else ((None, self.character_prompt),))
+        primary_name = profiles[0][0] or 'Primary'
 
         def importance(index: int, event: Event, event_type: str | None) -> str:
             if event_responders is not None:
@@ -3734,8 +3735,8 @@ class PromptGenerator:
 
             if isinstance(event, ConversationEvent) and event.kind in ['user', 'assistant']:
                 piece = self.conversation_message(event)
-                if piece['role'] == 'assistant' and event.character_name and len(profiles) > 1:
-                    piece['content'] = f'[Speaker: {event.character_name}] {event.content}'
+                if piece['role'] == 'assistant' and len(profiles) > 1:
+                    piece['content'] = f'[Speaker: {event.character_name or primary_name}] {event.content}'
                 conversational_pieces.append(piece)
 
             if isinstance(event, QuestEvent):
@@ -3803,7 +3804,7 @@ class PromptGenerator:
                                    for name, prompt in profiles)
                 instructions = (
                     f"\nActive crew (primary first):\n{roster}\n\nSpeaker instructions:\n"
-                    f"Start each utterance with its exact crew name in brackets, e.g. [Speaker: {profiles[0][0] or 'Primary'}] Ready. "
+                    f"Start each utterance with its exact crew name in brackets, e.g. [Speaker: {primary_name}] Ready. "
                     "Choose only relevant speakers. Give each a separate line of one sentence. "
                     "Only crew named in IMPORTANT for may react to that event. Never speak for the commander."
                 )
