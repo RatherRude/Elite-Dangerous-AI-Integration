@@ -21,7 +21,7 @@ from .Logger import (
     tracer,
     show_chat_message,
 )
-from .Config import Config
+from .Config import Config, PROJECTION_ONLY_EVENTS
 from .CharacterManager import CharacterManager, ResolvedCharacter
 from .Database import QuestDatabase, QuestState
 from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, PluginEvent, ProjectedEvent, MemoryEvent, QuestEvent
@@ -77,7 +77,7 @@ class Assistant:
         self.characters = characters if characters is not None else CharacterManager(config)
         self.config = config
         self.enabled_game_events = enabled_game_events
-        self.disabled_game_events = disabled_game_events if disabled_game_events is not None else []
+        self.disabled_game_events = PROJECTION_ONLY_EVENTS.union(disabled_game_events or [])
         self.event_manager = event_manager
         self.action_manager = action_manager
         self.llmModel = llmModel

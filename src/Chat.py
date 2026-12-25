@@ -40,7 +40,8 @@ from lib.CharacterManager import CharacterManager
 from lib.ActionManager import ActionManager
 
 
-from lib.TTSPreview import TTSPreview, create_tts, parse_plugin_provider
+from lib.PluginSettingDefinitions import parse_plugin_provider
+from lib.TTS import TTS
 
 
 from lib.actions.Actions import register_actions
@@ -262,7 +263,7 @@ class Chat:
                 show_chat_message("warning", f"STT provider is not a registered plugin: {self.config['stt_provider']}")
 
         primary_playback = self.characters.playback(self.characters.primary)
-        self.tts = create_tts(self.config, self.plugin_manager, primary_playback)
+        self.tts = TTS.from_config(self.config, self.plugin_manager, primary_playback)
         self.ttsModel = self.tts.tts_model
         self.stt = STT(
             stt_model=self.sttModel,
@@ -1162,12 +1163,11 @@ if __name__ == "__main__":
         quest_catalog_manager = QuestCatalogManager()
         model_usage_store = ModelUsageStore()
         startup_phase = "waiting_for_start_signal"
-        preview = TTSPreview(plugin_manager)
         emit_message("command_ready")
         while True:
             line = sys.stdin.readline()
             if not line:
-                preview.stop()
+                TTS.stop_preview()
                 ed_keys.close()
                 sys.exit(0)
 
@@ -1176,10 +1176,10 @@ if __name__ == "__main__":
                 if handle_genui_command(data):
                     continue
                 if data.get("type") == "tts_preview":
-                    preview.start(config, data)
+                    TTS.start_preview(config, plugin_manager, data)
                     continue
                 if data.get("type") == "tts_preview_stop":
-                    preview.stop(data.get('request_id'))
+                    TTS.stop_preview(data.get('request_id'))
                     continue
                 if data.get("type") == "start":
                     if data.get("oldUi"):
@@ -1282,7 +1282,7 @@ if __name__ == "__main__":
                 continue
 
         # The chat session owns its own bindings watcher.
-        preview.stop()
+        TTS.stop_preview()
         ed_keys.close()
         save_config(config)
         plugin_manager.on_settings_changed(config)

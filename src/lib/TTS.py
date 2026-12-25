@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from time import time
-from typing import Any, Callable, Generator, Iterable, Iterator, Optional, cast, final
+from typing import TYPE_CHECKING, Any, Callable, Generator, Iterable, Iterator, Optional, cast, final
 import wave
 
 from audiostretchy.stretch import AudioStretch
@@ -26,6 +26,7 @@ from num2words import num2words
 
 from .Audio import PCMOutput
 from .Config import (
+    Config,
     CharacterTTSChorusConfig,
     CharacterTTSDistortionConfig,
     CharacterTTSGlitchConfig,
@@ -39,6 +40,12 @@ from .Logger import bind_usage_recorder
 from .Logger import log, observe, show_chat_message
 from .Logger import AudioUsageStats, LatencyUsageStats, TextUsageStats, log_tts_usage
 from .Models import TTSModel, OpenAITTSModel
+from .PluginSettingDefinitions import parse_plugin_provider
+from .UI import emit_message
+
+if TYPE_CHECKING:
+    from .CharacterManager import PlaybackSettings
+    from .PluginManager import PluginManager
 
 
 class TTSLine:
@@ -118,6 +125,29 @@ REVERB_TAIL_HIGHPASS_HZ = 160.0
 
 @final
 class TTS:
+    _preview_lock = threading.Lock()
+    _active_preview: tuple[str, threading.Event] | None = None
+
+    @classmethod
+    def from_config(cls, config: Config, plugins: 'PluginManager', playback: 'PlaybackSettings',
+                    *, preview_cancel: threading.Event | None = None) -> 'TTS':
+        provider = parse_plugin_provider(config['tts_provider'])
+        model = cast(TTSModel | None, plugins.create_plugin_model(*provider, 'tts')) if provider else None
+        if model is None:
+            if preview_cancel is not None:
+                raise RuntimeError('TTS provider unavailable')
+            if config['tts_provider'] != 'none':
+                show_chat_message('warning', 'Failed to create TTS model from plugin provider. TTS disabled.')
+        elif hasattr(model, 'speed'):
+            model.speed = playback.speed
+        return cls(
+            tts_model=model, voice=playback.voice, voice_settings=playback.voice_settings,
+            speed=playback.speed, postprocessing_config=playback.postprocessing_layers[0],
+            output_device=config['output_device_name'],
+            output_volume_multiplier=float(config.get('output_volume_multiplier', 1.0)),
+            preview_cancel=preview_cancel,
+        )
+
     def __init__(
         self,
         tts_model: Optional[TTSModel] = None,
@@ -161,13 +191,66 @@ class TTS:
         )
         self._glitch_state = GlitchState(history=deque(maxlen=64))
 
-        thread = threading.Thread(target=bind_usage_recorder(self._playback_thread))
-        thread.daemon = True
-        self._thread = thread
         if not self._preview:
-            thread.start()
+            self._thread = threading.Thread(target=bind_usage_recorder(self._playback_thread), daemon=True)
+            self._thread.start()
 
-    def play_preview(self, text: str) -> None:
+    @classmethod
+    def stop_preview(cls, request_id: str | None = None) -> None:
+        with cls._preview_lock:
+            active = cls._active_preview
+            if active and (request_id is None or request_id == active[0]):
+                active[1].set()
+                cls._active_preview = None
+
+    @classmethod
+    def start_preview(cls, config: Config, plugins: 'PluginManager', data: dict) -> None:
+        """Replace the current sample without blocking the pre-start command loop."""
+        from .CharacterManager import CharacterManager, ResolvedCharacter
+
+        request_id = data.get('request_id')
+        text = data.get('text')
+        profile = data.get('character')
+        if not isinstance(request_id, str):
+            return
+        if not isinstance(text, str) or not 1 <= len(text.strip()) <= 300 or not isinstance(profile, dict):
+            emit_message('tts_preview_status', request_id=request_id, status='error', message='Invalid preview input.')
+            return
+
+        snapshot = deepcopy(config)
+        cancel = threading.Event()
+        with cls._preview_lock:
+            if cls._active_preview:
+                cls._active_preview[1].set()
+            cls._active_preview = request_id, cancel
+
+        def finish(error: str = '') -> None:
+            with cls._preview_lock:
+                if cancel.is_set():
+                    return
+                cancel.set()
+                cls._active_preview = None
+            emit_message('tts_preview_status', request_id=request_id,
+                         status='error' if error else 'done', message=error)
+
+        def run() -> None:
+            timer = threading.Timer(60, finish, args=('Voice preview timed out.',))
+            timer.start()
+            try:
+                playback = CharacterManager(snapshot, plugins).playback(ResolvedCharacter(None, profile))
+                engine = cls.from_config(snapshot, plugins, playback, preview_cancel=cancel)
+                engine._play_preview(text.strip())
+            except Exception as exc:
+                log('error', 'Voice preview failed', exc)
+                finish('Voice preview failed. Check the TTS provider, voice and output device.')
+            else:
+                finish()
+            finally:
+                timer.cancel()
+
+        threading.Thread(target=run, daemon=True, name='TTS preview').start()
+
+    def _play_preview(self, text: str) -> None:
         """Play once on the caller's worker, without queueing or retrying failed requests."""
         if not self._preview:
             raise RuntimeError('Preview requires a dedicated TTS instance')

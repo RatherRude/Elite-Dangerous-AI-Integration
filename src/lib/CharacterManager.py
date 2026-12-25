@@ -4,6 +4,7 @@ from math import isfinite
 from typing import Any, TYPE_CHECKING, cast
 
 from .Config import (
+    PROJECTION_ONLY_EVENTS,
     Character, CharacterTTSPostprocessingConfig, Config, getDefaultCharacter,
     map_character_tts_postprocessing, TTS_ENVIRONMENT_EFFECTS_IN_SRV,
     TTS_ENVIRONMENT_EFFECTS_ON_FOOT, TTS_ENVIRONMENT_EFFECTS_OVERHEATING,
@@ -42,7 +43,7 @@ class ResolvedCharacter:
         key = data.get('event', '')
         if isinstance(event, ProjectedEvent) and key.startswith('ScanOrganic') and self.reactions.get('ScanOrganic') == 'on':
             return True
-        if self.reactions.get(key) != 'on':
+        if key in PROJECTION_ONLY_EVENTS or self.reactions.get(key) != 'on':
             return False
         if isinstance(event, GameEvent):
             if key == 'ScanOrganic':  # React to the enriched projection only.

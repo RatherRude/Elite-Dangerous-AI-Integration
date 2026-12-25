@@ -235,7 +235,6 @@ export const GameEventCategories: Record<string, string[]> = {
         "CarrierDockingPermission",
         "CarrierNameChanged",
         "CarrierJumpCancelled",
-        "ColonisationConstructionDepot",
         "FetchRemoteModuleCompleted",
         "ShipyardTransferCompleted",
         "CarrierJumpWarning",
