@@ -17,11 +17,14 @@ from .Logger import log
 from .UI import emit_message
 
 # List of game events categorized (legacy boolean defaults)
+PROJECTION_ONLY_EVENTS = frozenset({'ColonisationConstructionDepot'})
+
 game_events = {
     # System
     # 'Cargo': False,
     # 'ClearSavedGame': False,
     'Idle': False,
+    'GalnetNewsAvailable': True,
     'LoadGame': True,
     'Shutdown': True,
     'NewCommander': True,
@@ -261,7 +264,6 @@ game_events = {
     'CarrierJumpCancelled': True,
     'CarrierJumpWarning': True,
     'CarrierJumpCooldownComplete': True,
-    "ColonisationConstructionDepot": False,
 
     # Social
     'CrewAssign': True,
@@ -1598,6 +1600,10 @@ def migrate(data: dict) -> dict:
         if isinstance(character, dict):
             character.pop('tts_voice', None)
             character.pop('tts_prompt', None)
+            reactions = character.get('event_reactions')
+            if isinstance(reactions, dict):
+                for event in PROJECTION_ONLY_EVENTS:
+                    reactions.pop(event, None)
 
     for key in LEGACY_PROVIDER_SETTING_KEYS:
         data.pop(key, None)
@@ -2140,6 +2146,8 @@ def update_config(config: Config, data: dict) -> Config:
 
 
 def update_event_config(config: Config, section: str, event: str, value: str) -> Config:
+    if event in PROJECTION_ONLY_EVENTS:
+        return config
     # Check if we're dealing with a character's event reactions
     active_index = config.get("active_character_index", -1)
     if active_index >= 0 and "characters" in config:

@@ -39,6 +39,7 @@ from .projections.stored_ships import StoredShips
 from .projections.suit_loadout import SuitLoadout
 from .projections.target import Target, TargetStateModel
 from .projections.wing import Wing
+from .projections.galnet import Galnet
 
 
 def registerProjections(
@@ -47,6 +48,11 @@ def registerProjections(
     idle_timeout: int,
     bounty_scanned_min_bounty: int,
 ):
+    galnet = Galnet()
+    event_manager.register_projection(galnet)
+    galnet.start_initial_fetch()
+    event_manager.register_sideeffect(galnet.on_event)
+
     event_manager.register_projection(EventCounter())
     event_manager.register_projection(CurrentStatus())
     event_manager.register_projection(Location())
