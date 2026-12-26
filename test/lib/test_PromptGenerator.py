@@ -45,6 +45,27 @@ def test_history_keeps_assistant_replies_plain_and_renders_plugin_dialogue_once(
     ]
 
 
+@pytest.mark.parametrize(("primary_name", "label"), [("Pilot", "Pilot"), (None, "Primary")])
+def test_multicrew_history_uses_primary_for_legacy_replies(primary_name, label):
+    generator = PromptGenerator("Commander", "Pilot the ship.", [])
+    events = [
+        ConversationEvent(kind='user', content='Report.'),
+        ConversationEvent(kind='assistant', content='Standing by.'),
+        ConversationEvent(kind='assistant', character_name='Navigator', content='Course set.'),
+        ConversationEvent(kind='assistant', plugin_guid='tower', content='Pad clear.'),
+    ]
+    prompt, _ = generator.generate_prompt(
+        events, {"CurrentStatus": CurrentStatusState()}, events, [],
+        profiles=((primary_name, "Pilot the ship."), ("Navigator", "Plot courses.")),
+    )
+    assert prompt[2:] == [
+        {'role': 'user', 'content': 'Report.'},
+        {'role': 'assistant', 'content': f'[Speaker: {label}] Standing by.'},
+        {'role': 'assistant', 'content': '[Speaker: Navigator] Course set.'},
+        {'role': 'user', 'content': '[Character dialogue] Unknown said: Pad clear.'},
+    ]
+
+
 @pytest.mark.parametrize("raw_format", [False, True], ids=["projection", "raw-api"])
 @pytest.mark.parametrize(
     ("government_fields", "expected_government", "engineer"),
