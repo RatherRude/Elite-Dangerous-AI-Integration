@@ -44,6 +44,7 @@ import {
     AvatarCatalogResult,
 } from "../avatar-catalog-dialog/avatar-catalog-dialog.component";
 import { AvatarService } from "../../services/avatar.service";
+import { ConfigService } from "../../services/config.service";
 
 type ConditionValueKind = "string" | "number" | "boolean" | "null";
 const FALLBACK_STAGE_NODE_ID = "__fallback__";
@@ -72,7 +73,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     @Output() closeRequested = new EventEmitter<void>();
     
     catalog: QuestCatalog | null = null;
-    rawYaml = "";
+    exportSelection = new Set<QuestDefinition>();
+    removedIds = new Set<string>();
     selectedQuestId: string | null = null;
     selectedActorId: string | null = null;
     loadError: string | null = null;
@@ -98,7 +100,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     @ViewChild("stageNetwork") stageNetworkRef?: ElementRef<HTMLDivElement>;
 
     constructor(
-        private questsService: QuestsService,
+        readonly questsService: QuestsService,
+        readonly configService: ConfigService,
         private ngZone: NgZone,
         private dialog: MatDialog,
         private snackBar: MatSnackBar,
@@ -109,6 +112,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         window.addEventListener("covas-font-scale-change", this.fontScaleChangeHandler);
         this.subscriptions.push(
             this.questsService.catalog$.subscribe((catalog) => {
+                this.exportSelection.clear();
                 for (const quest of catalog?.quests ?? []) {
                     this.ensureFallbackStage(quest);
                     this.ensureInitialStageId(quest);
@@ -135,11 +139,9 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
                 }
                 this.scheduleLayout();
             }),
-            this.questsService.rawYaml$.subscribe((rawYaml) => {
-                this.rawYaml = rawYaml;
-            }),
             this.questsService.loadError$.subscribe((error) => {
                 this.loadError = error;
+                if (!error) this.removedIds.clear();
             }),
             this.questsService.catalogPath$.subscribe((path) => {
                 this.catalogPath = path;
@@ -151,6 +153,9 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
                 this.lastLoadedAt = timestamp;
             }),
             this.questsService.saveResult$.subscribe((result) => {
+                if (result.success && result.message) {
+                    this.snackBar.open(result.message, 'Dismiss', { duration: 4000 });
+                }
                 this.loadError = result.success
                     ? null
                     : result.message || "Failed to save quest catalog";
@@ -276,19 +281,27 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         this.questsService.loadCatalog();
     }
 
-    saveCatalog(): void {
+    saveCatalog(cleanOrphans = false): void {
         if (this.catalog) {
-            this.questsService.saveCatalog(this.catalog);
+            const removed = [...this.removedIds, ...(cleanOrphans ? this.questsService.orphans : [])]
+                .filter(id => !this.catalog?.quests.some(q => q.id === id));
+            if (removed.length && !window.confirm(`Save and permanently delete progress for: ${removed.join(', ')}?`)) return;
+            this.questsService.saveCatalog(this.catalog, removed);
+        }
+    }
+
+    async transferPackage(exporting: boolean): Promise<void> {
+        if (!this.catalog) return;
+        try {
+            const ids = exporting ? [...this.exportSelection].map(q => q.id) : undefined;
+            await this.questsService.transferPackage(this.catalog, ids);
+        } catch (error) {
+            this.loadError = String(error);
         }
     }
 
     resetQuestProgress(): void {
-        this.questsService.resetQuestProgress();
-        this.snackBar.open(
-            "Quest progress reset. Restart AI to repopulate from YAML.",
-            "Dismiss",
-            { duration: 3000 },
-        );
+        if (window.confirm('Reset all quest progress and reload the saved catalog?')) this.questsService.resetQuestProgress();
     }
 
     addQuest(): void {
@@ -310,6 +323,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             return;
         }
         const removed = this.catalog.quests[index];
+        this.removedIds.add(removed.id);
+        this.exportSelection.delete(removed);
         this.catalog.quests.splice(index, 1);
         if (removed?.id === this.selectedQuestId) {
             this.selectedQuestId =
@@ -500,7 +515,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             id: `actor_${actorIndex + 1}`,
             name: "New Actor",
             name_color: this.defaultActorNameColor,
-            voice: "en-US-AvaMultilingualNeural",
+            voice: "",
             avatar_url: "",
             prompt: "",
         };
@@ -1112,7 +1127,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         const dialogRef = this.dialog.open(AvatarCatalogDialogComponent, {
             width: "53.125rem",
             maxWidth: "calc(100vw - 2rem)",
-            data: { currentAvatarPath: actor.avatar_url },
+            data: { currentAvatarPath: actor.avatar_url, quest: true },
         });
         dialogRef.afterClosed().subscribe((result: AvatarCatalogResult | undefined) => {
             if (!result) {

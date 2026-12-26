@@ -9,6 +9,12 @@
             }
         </div>
         <div class="toolbar-actions">
+            @if (questsService.orphans.length) {
+                <button mat-stroked-button color="warn" (click)="saveCatalog(true)">Save &amp; clear orphaned saves ({{ questsService.orphans.length }})</button>
+            }
+            <button mat-stroked-button [disabled]="!catalog" (click)="transferPackage(false)">Import</button>
+            <button mat-stroked-button [disabled]="!exportSelection.size" (click)="transferPackage(true)"
+                    matTooltip="Includes linked quests, actors and media">Export ({{ exportSelection.size }})</button>
             <button mat-stroked-button color="primary" (click)="reloadCatalog()">
                 Reload
             </button>
@@ -21,6 +27,7 @@
         </div>
     </div>
 
+    @if (loadError) { <div role="alert">{{ loadError }}</div> }
     <div class="quests-layout">
         <mat-card class="left-lists">
             <mat-expansion-panel [expanded]="questsListExpanded" (opened)="questsListExpanded = true" (closed)="questsListExpanded = false">
@@ -30,6 +37,9 @@
                 @if (catalog?.quests?.length) {
                     @for (quest of catalog?.quests; track quest.id; let questIndex = $index) {
                         <div class="quest-entry" [class.selected]="quest.id === selectedQuestId">
+                            <input type="checkbox" [attr.aria-label]="'Export ' + quest.title"
+                                   [checked]="exportSelection.has(quest)" #pick
+                                   (change)="pick.checked ? exportSelection.add(quest) : exportSelection.delete(quest)">
                             <button mat-button (click)="selectQuest(quest.id)">
                                 <span class="quest-title">{{ quest.title || quest.id }}</span>
                             </button>
@@ -126,8 +136,14 @@
                                     <input matInput [(ngModel)]="selectedActor.name">
                                 </mat-form-field>
                                 <mat-form-field>
-                                    <mat-label>Voice</mat-label>
-                                    <input matInput [(ngModel)]="selectedActor.voice">
+                                    <mat-label>Voice ({{ selectedActor.tts_provider || configService.getCurrentConfig()?.tts_provider || 'default' }})</mat-label>
+                                    <input matInput [(ngModel)]="selectedActor.voice" placeholder="Provider default"
+                                           (ngModelChange)="selectedActor.tts_provider = $event ? configService.getCurrentConfig()?.tts_provider : ''">
+                                    <mat-hint>Other providers use their default voice.</mat-hint>
+                                </mat-form-field>
+                                <mat-form-field>
+                                    <mat-label>Speech speed</mat-label>
+                                    <input matInput type="number" min="0.5" max="2" step="0.1" placeholder="Default" [(ngModel)]="selectedActor.tts_speed">
                                 </mat-form-field>
                                 <div class="actor-color-field">
                                     <span class="actor-color-label">Name Color</span>
@@ -172,6 +188,13 @@
                                 [(ngModel)]="selectedQuest.active">
                                 Active on start
                             </mat-slide-toggle>
+                            @if (questsService.activation.has(selectedQuest.id)) {
+                                <mat-slide-toggle
+                                    [checked]="questsService.pendingActivation.get(selectedQuest.id) ?? questsService.activation.get(selectedQuest.id) ?? false"
+                                    (change)="questsService.pendingActivation.set(selectedQuest.id, $event.checked)">
+                                    Active now (apply on save)
+                                </mat-slide-toggle>
+                            }
                         </div>
                     </mat-card-content>
                 </mat-card>

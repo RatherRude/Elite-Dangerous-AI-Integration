@@ -66,7 +66,8 @@ from lib.StatusParser import StatusParser
 from lib.EDJournal import *
 from lib.EventManager import CheckpointBusy, EventManager
 from lib.UI import send_message, emit_message
-from lib.QuestCatalogManager import QuestCatalogManager
+from lib.QuestCatalogManager import QuestCatalogManager, quest_audio_path
+from lib.QuestPackage import export_package, import_package
 from lib.SystemDatabase import SystemDatabase
 from lib.SystemLookups import SystemLookups
 from lib.DatabaseWorker import DatabaseWorker
@@ -323,6 +324,7 @@ class Chat:
         )
         self.quest_catalog_manager = QuestCatalogManager(
             reload_callback=self.assistant._load_quests,
+            db=self.quest_database,
         )
         self.listening = False
 
@@ -877,14 +879,6 @@ class Chat:
         )
         self.assistant.execute_actions([tool_call], projected_states)
 
-    def _resolve_quest_audio_file_path(self, file_name: str) -> Path | None:
-        normalized_name = file_name.replace("\\", "/")
-        if "/" in normalized_name:
-            return None
-        if not normalized_name.lower().endswith((".mp3", ".wav")):
-            return None
-        return Path(__file__).resolve().parent / "data" / "audio" / normalized_name
-
     def _schedule_quest_audio_event(self, action: str, payload: dict[str, Any]) -> None:
         if not isinstance(payload, dict):
             log("warn", f"Invalid quest payload for action {action}: not an object")
@@ -915,7 +909,7 @@ class Chat:
             if not isinstance(file_name, str) or not file_name:
                 log("warn", "Invalid quest payload for action play_sound: missing file_name")
                 return
-            audio_file_path = self._resolve_quest_audio_file_path(file_name)
+            audio_file_path = quest_audio_path(file_name)
             if audio_file_path is None:
                 log("warn", f"Invalid quest payload for action play_sound: unsafe file_name '{file_name}'")
                 return
@@ -953,10 +947,56 @@ class Chat:
             self.tts.say(
                 transcription,
                 voice=voice if isinstance(voice, str) and voice else None,
+                speed=payload.get('tts_speed'),
                 on_start=on_start,
                 on_complete=on_complete,
                 drop_if=lambda: self.stt.recording,
             )
+
+
+QUEST_COMMANDS = {'get_quest_catalog', 'save_quest_catalog', 'reset_quest_progress',
+                  'import_quest_package', 'export_quest_package'}
+
+
+def handle_quest_command(manager: QuestCatalogManager, data: dict) -> None:
+    command = data['type']
+    try:
+        db = manager.db or QuestDatabase()
+        if command in ('import_quest_package', 'export_quest_package'):
+            path = Path(data['path'])
+            if path.suffix.lower() != '.edquest':
+                raise ValueError('Select an .edquest file.')
+            if command == 'export_quest_package':
+                count = export_package(path, data['data'], data['selected'])
+                emit_message('quest_catalog_saved', success=True, message=f'Exported {count} quest(s).')
+            else:
+                catalog = import_package(path, data['data'])
+                emit_message('quest_catalog_saved', success=True, data=catalog,
+                             message='Imported into editor. Save to install the quests.')
+            return
+        if command == 'save_quest_catalog':
+            manager.save_catalog(data['data'], data.get('removed_ids', []), data.get('activation'))
+        if command == 'reset_quest_progress':
+            db.delete_all()
+            if manager.reload_callback:
+                manager.reload_callback()
+            emit_message('quest_progress_reset', success=True)
+        result = manager.get_catalog()
+        if 'error' in result:
+            raise ValueError(result['error'])
+        ids = {q['id'] for q in result['catalog']['quests']}
+        progress = {row['quest_id']: row['active'] for row in db.get_all()}
+        emit_message('quest_catalog', data=result['catalog'], path=result['path'],
+                     orphans=sorted(progress.keys() - ids), activation=progress)
+        if command != 'get_quest_catalog':
+            message = 'Progress reset.' if command == 'reset_quest_progress' else 'Quests saved.'
+            emit_message('quest_catalog_saved', success=True, message=message)
+    except Exception as e:
+        log('error', f'{command}: {e}')
+        if command == 'get_quest_catalog':
+            emit_message('quest_catalog', error=str(e))
+        else:
+            emit_message('quest_catalog_saved', success=False, message=str(e))
 
 
 def change_character(config: Config, manager: PluginManager, data: dict) -> Config:
@@ -1078,31 +1118,8 @@ def handle_command(chat: Chat, line: str):
                 )
             if data.get("type") == "refresh_system_info":
                 emit_message("system", system=get_system_info())
-            if data.get("type") == "get_quest_catalog":
-                results = chat.quest_catalog_manager.get_catalog()
-                emit_message(
-                    "quest_catalog",
-                    data=results.get("catalog"),
-                    raw=results.get("raw", ""),
-                    error=results.get("error"),
-                    path=results.get("path"),
-                )
-            if data.get("type") == "save_quest_catalog":
-                save_result = chat.quest_catalog_manager.save_catalog(data.get("data"))
-                emit_message(
-                    "quest_catalog_saved",
-                    success=save_result.get("success", False),
-                    message=save_result.get("message"),
-                    data=save_result.get("catalog"),
-                    raw=save_result.get("raw", ""),
-                )
-            if data.get("type") == "reset_quest_progress":
-                try:
-                    chat.quest_database.delete_all()
-                    emit_message("quest_progress_reset", success=True)
-                except Exception as e:
-                    log("error", f"Failed to reset quest progress: {e}")
-                    emit_message("quest_progress_reset", success=False, message=str(e))
+            if data.get("type") in QUEST_COMMANDS:
+                handle_quest_command(chat.quest_catalog_manager, data)
             if data.get("type") == "init_overlay":
                 chat.emit_runtime_state()
             if data.get("type") == "web_search":
@@ -1225,24 +1242,8 @@ if __name__ == "__main__":
                 if data.get("type") == "init_overlay":
                     plugin_manager.broadcast_model_providers()
                     update_config(config, {}) # Ensure that the overlay gets a new config on start
-                if data.get("type") == "get_quest_catalog":
-                    results = quest_catalog_manager.get_catalog()
-                    emit_message(
-                        "quest_catalog",
-                        data=results.get("catalog"),
-                        raw=results.get("raw", ""),
-                        error=results.get("error"),
-                        path=results.get("path"),
-                    )
-                if data.get("type") == "save_quest_catalog":
-                    save_result = quest_catalog_manager.save_catalog(data.get("data"))
-                    emit_message(
-                        "quest_catalog_saved",
-                        success=save_result.get("success", False),
-                        message=save_result.get("message"),
-                        data=save_result.get("catalog"),
-                        raw=save_result.get("raw", ""),
-                    )
+                if data.get("type") in QUEST_COMMANDS:
+                    handle_quest_command(quest_catalog_manager, data)
                 if data.get("type") == "get_model_usage_history":
                     results = get_model_usage_history_payload(
                         model_usage_store=model_usage_store,
@@ -1257,13 +1258,6 @@ if __name__ == "__main__":
                         request_id=data.get("request_id"),
                         data=results,
                     )
-                if data.get("type") == "reset_quest_progress":
-                    try:
-                        QuestDatabase().delete_all()
-                        emit_message("quest_progress_reset", success=True)
-                    except Exception as e:
-                        log("error", f"Failed to reset quest progress: {e}")
-                        emit_message("quest_progress_reset", success=False, message=str(e))
                 if data.get("type") == "plugin_search_options":
                     plugin_manager.search_settings_options(data)
                 if data.get("type") == "plugin_settings_button":

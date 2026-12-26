@@ -215,9 +215,21 @@ You likely need an `advance_stage` or `set_active` action to move out of that st
 
 When you save, the editor checks that everything is in order. If it fails, read the message: it usually means something is missing (e.g. an NPC message with no actor chosen) or an action points to an actor or quest that no longer exists. Fix those and try again.
 
+### Sharing a storyline
+
+Check one or more quests and click **Export**. The `.edquest` file contains the selected quests, quests linked by `set_active` (including fallback actions), their actors, local avatars and audio clips. Progress stays on your machine.
+
+**Import** adds a preview to the editor. Matching IDs get a numeric suffix and links are updated within the copy. Review the quests, then click **Save** to install or **Reload** to discard changes. Media is copied into `quests/avatars` and `quests/audio` at import. A voice entered in the editor is tied to your current TTS provider. Other providers use their default voice. Leave speed blank for the default.
+
+### Progress and cleanup
+
+The bundled `quests.yaml` provides defaults. Your edits and imported definitions are saved alongside the application database in `quests/quests.yaml`. SQLite remembers stage and activation changes across restarts and catalog updates. **Active on start** sets the initial state for new saves. For an existing save, toggle **Active now** and save to resume or pause at the current stage.
+
+Removing a quest and saving asks you to confirm deletion of its progress. If a definition goes missing outside the editor, progress is retained. Restore the original ID to resume, or use **Save & clear orphaned saves** to review and delete missing IDs. Keep stage IDs stable when editing a live quest.
+
 ### "Quest feels stuck" after I changed it
 
-The game remembers each player's progress (which stage they're on). If you changed your quest structure a lot, saved progress might not match the new stages. Use the **reset all quests' progress** button in the quest editor when testing after big edits.
+If a saved stage no longer exists, restore its original ID to resume. **Reset Quest Progress** restarts every quest from its saved definition, including unrelated quests.
 
 ---
 

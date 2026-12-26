@@ -39,16 +39,16 @@ export class AvatarService {
     return typeof url === 'string' && url.startsWith('blob:');
   }
 
-  async uploadAvatar(file: File): Promise<string> {
-    return this.writeAvatarBlob(file, file.name, file.type || undefined);
+  async uploadAvatar(file: File, quest = false): Promise<string> {
+    return this.writeAvatarBlob(file, file.name, file.type || undefined, quest);
   }
 
-  async writeAvatarBlob(blob: Blob, fileName: string, mimeType?: string): Promise<string> {
+  async writeAvatarBlob(blob: Blob, fileName: string, mimeType?: string, quest = false): Promise<string> {
     const electronAPI = this.getElectronAPI();
     const dataBase64 = await this.blobToBase64(blob);
-    const response = await (electronAPI.userAssets?.writeFile
+    const response = await (!quest && electronAPI.userAssets?.writeFile
       ? electronAPI.userAssets.writeFile({ fileName, mimeType, dataBase64 })
-      : electronAPI.invoke('write_user_asset_file', { fileName, mimeType, dataBase64 }));
+      : electronAPI.invoke('write_user_asset_file', { fileName, mimeType, dataBase64, quest }));
     if (!response?.path || typeof response.path !== 'string') {
       throw new Error('Avatar write failed: invalid response');
     }
@@ -86,9 +86,9 @@ export class AvatarService {
     };
   }
 
-  async getAllAvatars(): Promise<AvatarData[]> {
+  async getAllAvatars(quest = false): Promise<AvatarData[]> {
     const electronAPI = this.getElectronAPI();
-    const response = await (electronAPI.userAssets?.listFiles
+    const response = await (quest ? electronAPI.invoke('list_user_asset_files', { quest }) : electronAPI.userAssets?.listFiles
       ? electronAPI.userAssets.listFiles()
       : electronAPI.invoke('list_user_asset_files'));
     if (!Array.isArray(response)) {

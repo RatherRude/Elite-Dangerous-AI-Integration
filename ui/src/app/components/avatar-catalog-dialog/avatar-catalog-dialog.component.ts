@@ -10,6 +10,7 @@ import { MatTooltipModule } from '@angular/material/tooltip';
 import { CharacterService } from '../../services/character.service';
 
 export interface AvatarCatalogDialogData {
+  quest?: boolean;
   currentAvatarPath?: string;
   defaultAvatarPath?: string;
 }
@@ -76,7 +77,7 @@ export class AvatarCatalogDialogComponent implements OnInit {
         }
       });
       this.avatarUrls.clear();
-      this.avatars = await this.avatarService.getAllAvatars();
+      this.avatars = await this.avatarService.getAllAvatars(this.data.quest);
       
       // Generate URLs for all avatars
       for (const avatar of this.avatars) {
@@ -124,7 +125,7 @@ export class AvatarCatalogDialogComponent implements OnInit {
 
     this.uploading = true;
     try {
-      await this.avatarService.uploadAvatar(file);
+      await this.avatarService.uploadAvatar(file, this.data.quest);
       this.snackBar.open('Avatar uploaded successfully', 'Dismiss', { duration: 3000 });
       await this.loadAvatars(); // Refresh the list
     } catch (error) {

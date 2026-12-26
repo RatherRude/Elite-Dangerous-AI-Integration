@@ -18,24 +18,6 @@ from lib.projections.current_status import CurrentStatusState
 
 
 def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp_path):
-    class QuestStore:
-        def __init__(self):
-            self.set("test_quest", "start", True, "1")
-
-        def get(self, quest_id):
-            return self.state if self.state["quest_id"] == quest_id else None
-
-        def get_all(self):
-            return [self.state]
-
-        def set(self, quest_id, stage_id, active, version):
-            self.state = {
-                "quest_id": quest_id,
-                "stage_id": stage_id,
-                "active": active,
-                "version": version,
-            }
-
     for name in (
         "ControllerManager",
         "ActionManager",
@@ -51,9 +33,6 @@ def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp
         "PluginHelper",
     ):
         monkeypatch.setattr(ChatModule, name, MagicMock())
-    quest_factory = MagicMock(side_effect=QuestStore)
-    monkeypatch.setattr(ChatModule, "QuestDatabase", quest_factory)
-
     quest = {
         "id": "test_quest",
         "title": "Test Quest",
@@ -103,7 +82,7 @@ def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp
         assert chat.get_quest_overview()["quests"][0]["stage_id"] == "start"
         assert prompt_contains_stage(chat, "First stage")
 
-    chat_a.assistant._advance_quest_stage(quest, "finish", quest["id"])
+    chat_a.assistant._run_quest_actions(quest, [{"action": "advance_stage", "target_stage_id": "finish"}])
 
     assert chat_a.get_quest_overview()["quests"][0]["stage_id"] == "finish"
     assert prompt_contains_stage(chat_a, "Final stage")

@@ -463,8 +463,8 @@ function getUserAssetsDirectory() {
   return path.join(app.getPath('userData'), 'userAssets');
 }
 
-async function ensureUserAssetsDirectory() {
-  const userAssetsDir = getUserAssetsDirectory();
+async function ensureUserAssetsDirectory(quest = false) {
+  const userAssetsDir = quest ? path.join(config.backend_cwd, 'quests', 'avatars') : getUserAssetsDirectory();
   await fsPromises.mkdir(userAssetsDir, { recursive: true });
   return userAssetsDir;
 }
@@ -480,8 +480,8 @@ function sanitizeUserAssetFileName(fileName) {
   return sanitized || 'asset.png';
 }
 
-async function buildUserAssetDestinationPath(fileName) {
-  const userAssetsDir = await ensureUserAssetsDirectory();
+async function buildUserAssetDestinationPath(fileName, quest) {
+  const userAssetsDir = await ensureUserAssetsDirectory(quest);
   const safeName = sanitizeUserAssetFileName(fileName);
   const extension = path.extname(safeName);
   const baseName = path.basename(safeName, extension) || 'asset';
@@ -513,6 +513,8 @@ async function resolveManagedUserAssetPath(filePath) {
   if (typeof filePath !== 'string' || !filePath.trim()) {
     throw new Error('Missing user asset file path');
   }
+  const questDir = path.resolve(config.backend_cwd, 'quests', 'avatars');
+  if (path.dirname(path.resolve(filePath)) === questDir) return path.resolve(filePath);
   const userAssetsDir = await ensureUserAssetsDirectory();
   const safeName = sanitizeUserAssetFileName(path.basename(filePath));
   return assertUserAssetPath(path.join(userAssetsDir, safeName));
@@ -1515,6 +1517,15 @@ app.whenReady().then(async ()=>{
     }));
     return result;
   });
+  ipcMain.handle('select_quest_package', async (event, { exporting }) => {
+    const filters = [{ name: 'Quest package', extensions: ['edquest'] }];
+    if (exporting) {
+      const result = await dialog.showSaveDialog(mainWindow, { filters, defaultPath: 'quests.edquest' });
+      return result.filePath;
+    }
+    const result = await dialog.showOpenDialog(mainWindow, { filters, properties: ['openFile'] });
+    return result.filePaths[0];
+  });
   ipcMain.handle('select_quest_audio_file', async (event, opts) => {
     const catalogPath = opts?.catalogPath;
     if (typeof catalogPath !== 'string' || !catalogPath) {
@@ -1566,7 +1577,7 @@ app.whenReady().then(async ()=>{
     if (typeof dataBase64 !== 'string' || !dataBase64) {
       throw new Error('Missing user asset image data');
     }
-    const destinationPath = await buildUserAssetDestinationPath(fileName);
+    const destinationPath = await buildUserAssetDestinationPath(fileName, opts?.quest);
     const buffer = Buffer.from(dataBase64, 'base64');
     await fsPromises.writeFile(destinationPath, buffer);
     const stats = await fsPromises.stat(destinationPath);
@@ -1588,8 +1599,8 @@ app.whenReady().then(async ()=>{
       dataBase64: buffer.toString('base64'),
     };
   });
-  ipcMain.handle('list_user_asset_files', async () => {
-    const userAssetsDir = await ensureUserAssetsDirectory();
+  ipcMain.handle('list_user_asset_files', async (event, opts) => {
+    const userAssetsDir = await ensureUserAssetsDirectory(opts?.quest);
     const entries = await fsPromises.readdir(userAssetsDir, { withFileTypes: true });
     const files = await Promise.all(entries
       .filter((entry) => entry.isFile())

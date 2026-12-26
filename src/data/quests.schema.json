@@ -9,7 +9,7 @@
   "properties": {
     "version": {
       "type": "string",
-      "description": "Catalog version used to refresh stored quest state when newer."
+      "description": "Content version. Changing it does not reset progress."
     },
     "actors": {
       "type": "array",
@@ -20,7 +20,6 @@
     "quests": {
       "type": "array",
       "description": "List of quest definitions.",
-      "minItems": 1,
       "items": { "$ref": "#/$defs/quest" }
     }
   },
@@ -48,9 +47,11 @@
           "type": "string",
           "description": "Voice identifier used by TTS."
         },
+        "tts_provider": { "type": "string" },
+        "tts_speed": { "type": ["number", "null"], "minimum": 0.5, "maximum": 2 },
         "avatar_url": {
           "type": "string",
-          "description": "Avatar URL (external URL or avatar://<avatarId>)."
+          "description": "Local avatar path, or a relative avatar asset in a quest archive."
         },
         "prompt": {
           "type": "string",
