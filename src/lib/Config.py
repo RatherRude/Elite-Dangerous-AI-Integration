@@ -22,6 +22,7 @@ game_events = {
     # 'Cargo': False,
     # 'ClearSavedGame': False,
     'Idle': False,
+    'GalnetNewsAvailable': True,
     'LoadGame': True,
     'Shutdown': True,
     'NewCommander': True,
@@ -261,7 +262,6 @@ game_events = {
     'CarrierJumpCancelled': True,
     'CarrierJumpWarning': True,
     'CarrierJumpCooldownComplete': True,
-    "ColonisationConstructionDepot": False,
 
     # Social
     'CrewAssign': True,
@@ -1590,6 +1590,12 @@ def migrate(data: dict) -> dict:
             mistral_settings.pop('tts_voice', None)
         data['config_version'] = 24
 
+    if data['config_version'] < 25:
+        for character in data.get('characters', []):
+            if isinstance(character, dict) and isinstance(character.get('event_reactions'), dict):
+                character['event_reactions'].pop('ColonisationConstructionDepot', None)
+        data['config_version'] = 25
+
     data.pop('tools_var', None)
 
     # Legacy voice fields are consumed only by the migration above. Never retain
@@ -1726,7 +1732,7 @@ def _backup_config(contents: bytes) -> None:
 
 def load_config() -> Config:
     defaults: Config = {
-        'config_version': 24,
+        'config_version': 25,
         'commander_name': "",
         'characters': [],
         'active_character_index': 0,  # -1 means using the default legacy character

@@ -246,13 +246,13 @@ export const GameEventTooltips: Record<string, string> = {
   "CarrierJumpWarning": "Occurs 10 minutes before a carrier jump, warning about the upcoming departure.",
   "CarrierJumpArrived": "Occurs when your carrier completes its jump, including the destination system.",
   "CarrierJumpCooldownComplete": "Occurs when your carrier’s jump cooldown ends and it is ready to jump again.",
-  "ColonisationConstructionDepot": "Occurs when you arrive at a colonisation construction depot.",
   "FetchRemoteModuleCompleted": "Occurs when your remotely fetched modules have arrived.",
   "ShipyardTransferCompleted": "Occurs when your remotely fetched ships have arrived.",
 
   // Social
   "QuestEvent": "Occurs when your quest advances.",
   "Idle": "Occurs after a prolonged period of inactivity and may trigger proactive comments. Caution: can lead to endless loops if enabled.",
+  "GalnetNewsAvailable": "New GalNet articles were found on game load after the initial archive download.",
   "CrewAssign": "Occurs when you change a hired NPC crew member’s role, such as activating or idling them.",
   "CrewFire": "Occurs when you dismiss one of your hired crew members from service.",
   "CrewHire": "Occurs when you hire a new NPC crew member, including their name, rank, cost, and faction.",

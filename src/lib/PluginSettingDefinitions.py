@@ -111,6 +111,13 @@ def settings_fields(elements: list[SettingsElement]) -> Iterator[SettingsField]:
             yield element
 
 
+def parse_plugin_provider(provider: str) -> tuple[str, str] | None:
+    parts = provider.split(':', 2)
+    if len(parts) != 3 or parts[0] != 'plugin':
+        return None
+    return parts[1], parts[2]
+
+
 def resolve_voice_settings(
     grids: list[SettingsGrid], plugin_settings: dict[str, Any], character_settings: dict[str, Any],
 ) -> dict[str, Any]:

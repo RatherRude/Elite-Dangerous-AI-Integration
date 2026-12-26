@@ -5,8 +5,8 @@
             <div>
                 <div class="crew-heading">
                     <h3 id="crew-roster-title">Active Crew</h3>
-<!--                    <mat-slide-toggle [checked]="config.multicrew_enabled ?? false" [disabled]="saving"-->
-<!--                                      (change)="setMulticrew($event.checked)">Multicrew</mat-slide-toggle>-->
+                    <mat-slide-toggle [checked]="config.multicrew_enabled ?? false" [disabled]="saving"
+                                      (change)="setMulticrew($event.checked)">Multicrew</mat-slide-toggle>
                 </div>
                 <div class="crew-subtitle">{{ activeIndices.length }} / {{ config.multicrew_enabled ? maxActiveCharacters : 1 }} active crew, {{ standbyEntries.length }} standby</div>
             </div>

@@ -45,6 +45,7 @@ import { CharacterPresets } from "./character-presets";
 import {MatSlideToggle} from "@angular/material/slide-toggle";
 import { MatExpansionModule } from "@angular/material/expansion";
 import { ChatService } from "../../services/chat.service";
+import { VoicePreviewComponent } from './voice-preview.component';
 import { SettingsGridComponent } from "../settings-grid/settings-grid.component";
 import { CharacterAvatarDirective } from './character-avatar.directive';
 import { PluginCharacterDraft } from './plugin-character-draft';
@@ -115,6 +116,7 @@ interface LowHighPassPresetOption {
         SettingsGridComponent,
         CharacterAvatarDirective,
         CrewRosterComponent,
+        VoicePreviewComponent,
     ],
     templateUrl: "./character-settings.component.html",
     styleUrl: "./character-settings.component.scss",

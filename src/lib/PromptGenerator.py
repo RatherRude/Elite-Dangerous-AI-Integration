@@ -2393,6 +2393,8 @@ class PromptGenerator:
         # if event_name == 'ExternalTwitchNotification':
         #     twitch_event = cast(Dict[str, Any], content)
         #     return f"{self.commander_name} has received a Discord notification."
+        if event_name == 'GalnetNewsAvailable':
+            return f"GalNet has {content['count']} new articles: {content['articles']}"
         if event_name == 'Idle':
             return f"Your conversation with {self.commander_name} hasgone silent for a while. Get their attention by making a joke fitting to the current situation or self-reflecting on the recent past.",
 

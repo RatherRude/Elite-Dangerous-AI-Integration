@@ -178,11 +178,11 @@ def test_load_config_backs_up_original_before_version_migration(version_field, e
     monkeypatch.setattr(ConfigModule, 'migrate', check_backup_then_migrate)
     loaded = ConfigModule.load_config()
 
-    assert loaded['config_version'] == 24
+    assert loaded['config_version'] == 25
     assert loaded['commander_name'] == 'Léa'
 
 
-@pytest.mark.parametrize('version', [24, 25])
+@pytest.mark.parametrize('version', [25, 26])
 def test_load_config_leaves_backup_untouched_without_version_upgrade(version, monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     Path('config.json').write_text(json.dumps({'config_version': version}), encoding='utf-8')
@@ -205,7 +205,7 @@ def test_load_config_migrates_if_backup_replacement_fails(monkeypatch, tmp_path)
     monkeypatch.setattr(Path, 'replace', fail_replace)
     loaded = ConfigModule.load_config()
 
-    assert loaded['config_version'] == 24
+    assert loaded['config_version'] == 25
     assert loaded['commander_name'] == 'Keep settings'
     assert backup.read_bytes() == b'{"older_backup": true}'
     assert not list(tmp_path.glob('.config.bak.*'))
@@ -273,7 +273,7 @@ def test_migrate_removes_tools_var_and_migrates_providers() -> None:
         "tts_provider": "edge-tts",
     })
 
-    assert migrated["config_version"] == 24
+    assert migrated["config_version"] == 25
     assert "tools_var" not in migrated
     assert migrated["llm_provider"] == "plugin:7f6f8e98-576f-4d1d-9d87-0f8f7f2f3c61:llm"
     assert migrated["tts_provider"] == "plugin:e2d57ec0-56f5-45de-88ed-621d4a28d7b5:tts"
@@ -307,7 +307,7 @@ def test_migrate_removes_tools_var_from_current_config() -> None:
         "tools_var": True,
     })
 
-    assert migrated["config_version"] == 24
+    assert migrated["config_version"] == 25
     assert "tools_var" not in migrated
 
 
@@ -461,7 +461,7 @@ def test_versionless_backup_import_migrates_legacy_providers(monkeypatch) -> Non
         "llm_reasoning_effort": "none",
     })
 
-    assert updated["config_version"] == 24
+    assert updated["config_version"] == 25
     assert updated["llm_provider"].endswith(":llm")
     assert updated["plugin_settings"]["7f6f8e98-576f-4d1d-9d87-0f8f7f2f3c61"]["llm_model"] == "legacy-model"
     assert "llm_model_name" not in updated
@@ -512,7 +512,7 @@ def test_legacy_json_config_loads_then_migrates_through_current_provider_plugins
     (tmp_path / "config.json").write_text(json.dumps(legacy), encoding="utf-8")
     config = ConfigModule.load_config()
 
-    assert config["config_version"] == 24
+    assert config["config_version"] == 25
     assert not set(ConfigModule.LEGACY_PROVIDER_SETTING_KEYS).intersection(config)
     assert config["llm_provider"] == f"plugin:{OPENAI_PLUGIN_GUID}:llm"
     assert config["agent_llm_provider"] == f"plugin:{GOOGLE_AI_STUDIO_PLUGIN_GUID}:agent-llm"

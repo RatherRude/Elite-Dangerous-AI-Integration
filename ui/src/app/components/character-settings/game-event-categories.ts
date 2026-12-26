@@ -235,7 +235,6 @@ export const GameEventCategories: Record<string, string[]> = {
         "CarrierDockingPermission",
         "CarrierNameChanged",
         "CarrierJumpCancelled",
-        "ColonisationConstructionDepot",
         "FetchRemoteModuleCompleted",
         "ShipyardTransferCompleted",
         "CarrierJumpWarning",
@@ -244,6 +243,7 @@ export const GameEventCategories: Record<string, string[]> = {
     ],
     "Social": [
         "Idle",
+        "GalnetNewsAvailable",
         "CrewAssign",
         "CrewFire",
         "CrewHire",

@@ -90,12 +90,12 @@ describe("CrewRosterComponent", () => {
         expect(configService.changeConfig).toHaveBeenCalledOnceWith({ active_character_index: 1, active_characters: [1] });
     });
 
-    // it("moves support characters to standby when multicrew is turned off", () => {
-    //     fixture.componentRef.setInput('showManager', true);
-    //     fixture.detectChanges();
-    //     fixture.nativeElement.querySelector('mat-slide-toggle button').click();
-    //     expect(configService.changeConfig).toHaveBeenCalledOnceWith({ multicrew_enabled: false, active_characters: [0] });
-    // });
+    it("moves support characters to standby when multicrew is turned off", () => {
+        fixture.componentRef.setInput('showManager', true);
+        fixture.detectChanges();
+        fixture.nativeElement.querySelector('mat-slide-toggle button').click();
+        expect(configService.changeConfig).toHaveBeenCalledOnceWith({ multicrew_enabled: false, active_characters: [0] });
+    });
 
     it("saves crew membership without changing the primary or other config", async () => {
         await component.setCrewMember(2, true);

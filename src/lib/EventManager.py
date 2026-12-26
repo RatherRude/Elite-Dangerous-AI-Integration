@@ -503,7 +503,7 @@ class EventManager:
             timestamp = datetime.now(timezone.utc).timestamp()
             projected_events: list[ProjectedEvent] = []
             projected_states: dict[str, Any] | None = None
-            timer_projection_names = {"Idle", "StoredShips", "StoredModules", "FleetCarriers"}
+            timer_projection_names = {"Idle", "StoredShips", "StoredModules", "FleetCarriers", "Galnet"}
 
             timed = [p for p in self.projections if p.__class__.__name__ in timer_projection_names]
             if not timed:
