@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
 from lib.DatabaseWorker import DatabaseWorker
 from lib.EventManager import EventManager
 from lib.Event import QuestEvent
-from lib.QuestCatalogManager import QuestCatalogManager, actions, validate_catalog
+from lib.QuestCatalogManager import DATA, QuestCatalogManager, actions, validate_catalog
 from lib.QuestPackage import export_package, import_package
 
 
@@ -141,6 +141,19 @@ def test_package_roundtrip_cycle_collision_and_media(story, tmp_path):
     assert (tmp_path / 'quests' / 'audio' / list(actions(second))[0]['file_name']).read_bytes() == b'clip'
     QuestCatalogManager().save_catalog(result)
     assert QuestCatalogManager().get_catalog()['catalog']['quests'] == result['quests']
+
+
+def test_unknown_avatar_is_bundled_and_travels_with_quest(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    catalog = QuestCatalogManager().get_catalog()['catalog']
+    unknown = next(actor for actor in catalog['actors'] if actor['id'] == 'unknown')
+    assert unknown['avatar_url'] == 'assets/quests/unknown.png'
+    portrait = (DATA / unknown['avatar_url']).read_bytes()
+    path = tmp_path / 'signal.edquest'
+    export_package(path, catalog, ['ancient_orb_pilgrimage_intro'])
+    imported = import_package(path, dict(version='1', quests=[]))
+    actor = next(a for a in imported['actors'] if a['id'] == 'unknown')
+    assert Path(actor['avatar_url']).read_bytes() == portrait
 
 
 def test_main_character_roundtrip_without_actor_or_profile(story, tmp_path):

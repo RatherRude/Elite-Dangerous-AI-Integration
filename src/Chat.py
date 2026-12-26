@@ -978,6 +978,7 @@ def handle_quest_command(manager: QuestCatalogManager, data: dict) -> None:
         ids = {q['id'] for q in result['catalog']['quests']}
         progress = {key: row.active for key, row in manager.quests.state.progress.items()}
         emit_message('quest_catalog', data=result['catalog'], path=result['path'],
+                     default_avatars={a['id']: a['avatar_url'] for a in result['defaults'].get('actors', []) if a.get('avatar_url')},
                      disabled_quests=result['local'].get('disabled_quests', []),
                      orphans=sorted(progress.keys() - ids), activation=progress)
         if command != 'get_quest_catalog':

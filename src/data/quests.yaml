@@ -4,7 +4,7 @@ actors:
   name: Unknown
   name_color: '#ff0000'
   voice: ''
-  avatar_url: ''
+  avatar_url: assets/quests/unknown.png
   prompt: >-
     Introduce yourself as the COVAS system aboard a missing commander's ship.
     Ask for help finding your pilot. Your signal is faint and intermittent,
@@ -15,7 +15,7 @@ actors:
   name: Meridian
   name_color: '#7fe6ff'
   voice: ''
-  avatar_url: ''
+  avatar_url: assets/quests/meridian.png
   prompt: >-
     You are Meridian, the same voice that sent the distress call as Unknown.
     Your signal is now strong and clear. Speak in a steady, precise voice.

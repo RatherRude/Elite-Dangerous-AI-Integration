@@ -95,6 +95,7 @@ export interface ResetQuestProgressMessage extends BaseCommand {
 export interface QuestCatalogMessage extends BaseMessage {
     type: "quest_catalog";
     data: QuestCatalog;
+    default_avatars?: Record<string, string>;
     orphans?: string[];
     disabled_quests?: string[];
     activation?: Record<string, boolean>;
@@ -116,6 +117,7 @@ export class QuestsService {
     private catalogSubject = new BehaviorSubject<QuestCatalog | null>(null);
     public catalog$ = this.catalogSubject.asObservable();
     orphans: string[] = [];
+    defaultAvatars = new Map<string, string>();
     disabled = new Set<string>();
     activation = new Map<string, boolean>();
     pendingActivation = new Map<string, boolean>();
@@ -151,6 +153,7 @@ export class QuestsService {
                     this.catalogPathSubject.next(message.path || null);
                     if (message.data) {
                         this.orphans = message.orphans ?? [];
+                        this.defaultAvatars = new Map(Object.entries(message.default_avatars ?? {}));
                         this.disabled = new Set(message.disabled_quests ?? []);
                         this.activation = new Map(Object.entries(message.activation ?? {}));
                         this.pendingActivation.clear();

@@ -968,7 +968,11 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         const dialogRef = this.dialog.open(AvatarCatalogDialogComponent, {
             width: "53.125rem",
             maxWidth: "calc(100vw - 2rem)",
-            data: { currentAvatarPath: actor.avatar_url, quest: true },
+            data: {
+                currentAvatarPath: actor.avatar_url,
+                defaultAvatarPath: this.questsService.defaultAvatars.get(actor.id),
+                quest: true,
+            },
         });
         dialogRef.afterClosed().subscribe((result: AvatarCatalogResult | undefined) => {
             if (!result) {

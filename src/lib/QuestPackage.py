@@ -8,7 +8,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 import yaml
 
 from .Config import get_cn_appdata_path
-from .QuestCatalogManager import actions, quest_audio_path, validate_catalog
+from .QuestCatalogManager import DATA, actions, quest_audio_path, validate_catalog
 
 MAX_SIZE = 128 * 1024 * 1024
 IMAGES = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif'}
@@ -40,6 +40,8 @@ def export_package(path: Path, catalog: dict, selected: list[str]) -> int:
     for actor in cast:
         if actor['avatar_url']:
             source = Path(actor['avatar_url'])
+            if source.parent == Path('assets/quests'):
+                source = DATA / source
             if source.suffix.lower() not in IMAGES or not source.is_file():
                 raise ValueError(f"Select a local avatar for {actor['name']} before exporting.")
             actor['avatar_url'] = 'avatars/' + actor['id'] + source.suffix.lower()

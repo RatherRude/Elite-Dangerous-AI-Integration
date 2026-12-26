@@ -5,7 +5,7 @@ actors:
   name: Unknown
   name_color: '#ff0000'
   voice: ''
-  avatar_url: C:\Users\treme\AppData\Roaming\Electron\userAssets\noid-1798299185282-5o5wh4-1798299185601-965emo-1798299186115-66ij8g-1798299186380-atyo9u-1798299186637-905shv-1798299186853-ihjd6c-1798299187127-vybuwu-1798299187626-wea3gy-1798299187851-j8dslv.png
+  avatar_url: assets/quests/unknown.png
   prompt: Introduce yourself as the COVAS system aboard a missing commander's ship.
     Ask for help finding your pilot. Your signal is faint and intermittent, but you
     can get a full sentence or two through between dropouts. Use precise flight terminology.
@@ -43,7 +43,7 @@ actors:
   name: Meridian
   name_color: '#7fe6ff'
   voice: ''
-  avatar_url: C:\Users\treme\AppData\Roaming\Electron\userAssets\cn_avatar_default_mad-1774390533228-x5plz3-1798299185307-zkjovc-1798299185654-z8m4bm-1798299186156-j5hr7g-1798299186435-tyonlb-1798299186673-rvvo6d-1798299186935-hqs43o-1798299187227-4nv88m-1798299187670-jw1fai-1798299187937-ulra8k.png
+  avatar_url: assets/quests/meridian.png
   prompt: You are Meridian, the same voice that sent the distress call as Unknown.
     Your signal is now strong and clear. Speak in a steady, precise voice. Thank the
     commander for coming, then admit that you lied about being a COVAS. You are a
