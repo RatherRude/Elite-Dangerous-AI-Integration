@@ -110,6 +110,42 @@ def test_openai_compatible_speaker_tags_route_separate_conversation_items():
         ('Ready.', 'Pilot', 'pilot.svg'), ('Course set.', 'Nav', 'nav.svg')]
 
 
+def test_quest_npc_speaker_prompt_and_voice_without_multicrew():
+    from src.lib.Event import QuestEvent
+    from src.lib.projections.current_status import CurrentStatusState
+    from src.lib.projections.quests import Quests
+
+    assistant = make_assistant([ConversationEvent(kind='user', content='Meridian, are you there?')])
+    assistant.config.update(characters=[{'name': 'Pilot', 'character': 'Fly the ship.', 'event_reactions': {'quest': 'on'}}])
+    quests = assistant.characters.quests = Quests()
+    quests.definitions = {'orb': {}, 'relay': {}}
+    quests.actors = {'ai': dict(id='ai', name='Meridian', prompt='Guide {commander_name}.', voice='sky',
+                                avatar_url='meridian.svg', name_color='#123456', tts_speed=1.2)}
+    for key in quests.definitions:
+        quests.process(QuestEvent(content=dict(action='initialize', quest_id=key, stage_id='start')))
+        change = QuestEvent(content=dict(action='set_actor_conversation', quest_id=key, actor_id='ai', active=True, context=key))
+        quests.process(change)
+        assert not assistant.characters.responders(change, {})
+    assistant.prompt_generator = PromptGenerator('Alex', assistant.characters, [])
+    assistant.llmModel.generate.return_value = ('[Speaker: Meridian] Yes.', None, ModelUsageStats())
+    asyncio.run(assistant.reply({'Quests': quests.state, 'CurrentStatus': CurrentStatusState()}))
+    system = assistant.llmModel.generate.call_args.kwargs['messages'][0]['content']
+    assert system.index('Pilot: Fly the ship.') < system.index('Active NPCs') < system.index('Meridian: Guide Alex.')
+    assert system.count('Meridian: Guide Alex.') == 1 and 'Current context: orb\nrelay' in system
+    assert '[Speaker: Pilot]' in system and len(assistant.characters.active_crew) == 1
+    playback = assistant.tts.say.call_args.kwargs
+    assert playback['voice'] == 'sky' and playback['speed'] == 1.2
+    playback['on_start']()
+    history = assistant.event_manager.add_conversation_event.call_args.kwargs
+    assert history['character_name'] == 'Meridian' and history['avatar_url'] == 'meridian.svg'
+    assert history['character_color'] == '#123456'
+    quests.disabled.add('orb')
+    assert assistant.characters.resolve_model('Meridian').prompt.endswith('Current context: relay')
+    quests.process(QuestEvent(content=dict(action='set_actor_conversation', quest_id='relay', actor_id='ai', active=False)))
+    assert assistant.characters.resolve_model('Meridian') is None
+    assert assistant.queue_model_line(LLMResponse(text='Gone', character_name='Meridian')) is None
+
+
 def test_native_provider_owns_dialogue_parsing():
     assistant = make_assistant([ConversationEvent(kind='user', content='Report')])
     assistant.config.update(multicrew_enabled=True, active_characters=[0, 1],

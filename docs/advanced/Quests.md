@@ -108,6 +108,19 @@ Can optionally use an actor reference.
 Makes an actor speak a line.
 Best for story beats and character banter. The AI assistant sees these lines and can respond to them in conversation—so your quest dialog can shape how the AI talks to the player.
 
+### 6) Set Actor Conversation
+
+Choose `set_actor_conversation`, select an actor and turn on **Available for conversation**. The actor can now answer the commander using their own voice, avatar and color, even with a single crew member. The action itself is silent. Use **NPC Message** for a scripted opening line.
+
+```yaml
+- action: set_actor_conversation
+  actor_id: meridian
+  active: true
+  context: You have just awakened. You do not know what happened to your creators.
+```
+
+The optional context supplements the actor's permanent prompt. Repeat the action to replace this quest's context, or set `active: false` to end the conversation. Availability persists across stage changes and restarts. Pausing or disabling a quest hides its contributions. If multiple active quests enable the same actor, the actor appears once with their combined context.
+
 ---
 
 ## Recommended workflow (step-by-step)

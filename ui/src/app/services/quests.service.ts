@@ -57,7 +57,8 @@ export interface QuestCondition {
 }
 
 export interface QuestAction {
-    action: "log" | "advance_stage" | "set_active" | "play_sound" | "npc_message";
+    action: "log" | "advance_stage" | "set_active" | "play_sound" | "npc_message" | "set_actor_conversation";
+    context?: string;
     message?: string;
     target_stage_id?: string;
     quest_id?: string;

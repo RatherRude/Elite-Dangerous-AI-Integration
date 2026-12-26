@@ -446,6 +446,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         delete action.file_name;
         delete action.transcription;
         delete action.actor_id;
+        delete action.context;
 
         switch (nextType) {
             case "log":
@@ -464,6 +465,10 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
                 action.file_name = preservedFileName;
                 action.transcription = preservedTranscription;
                 action.actor_id = preservedActorId ?? null;
+                break;
+            case "set_actor_conversation":
+                action.actor_id = preservedActorId ?? null;
+                action.active = true;
                 break;
             case "npc_message":
                 action.actor_id = preservedActorId ?? null;

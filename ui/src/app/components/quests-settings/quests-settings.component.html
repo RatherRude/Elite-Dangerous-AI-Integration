@@ -328,6 +328,7 @@
                                                             <mat-option value="set_active">set_active</mat-option>
                                                             <mat-option value="play_sound">play_sound</mat-option>
                                                             <mat-option value="npc_message">npc_message</mat-option>
+                                                            <mat-option value="set_actor_conversation">set_actor_conversation</mat-option>
                                                         </mat-select>
                                                     </mat-form-field>
 
@@ -394,7 +395,7 @@
                                                             </mat-select>
                                                         </mat-form-field>
                                                     }
-                                                    @if (action.action === 'npc_message') {
+                                                    @if (action.action === 'npc_message' || action.action === 'set_actor_conversation') {
                                                         <mat-form-field>
                                                             <mat-label>Actor</mat-label>
                                                             <mat-select [(ngModel)]="action.actor_id">
@@ -405,6 +406,18 @@
                                                                 }
                                                             </mat-select>
                                                         </mat-form-field>
+                                                    }
+                                                    @if (action.action === 'set_actor_conversation') {
+                                                        <mat-slide-toggle [(ngModel)]="action.active">Available for conversation</mat-slide-toggle>
+                                                        @if (action.active) {
+                                                            <mat-form-field>
+                                                                <mat-label>Conversation context (optional)</mat-label>
+                                                                <textarea matInput rows="3" [(ngModel)]="action.context"
+                                                                    placeholder="What does this actor know right now?"></textarea>
+                                                            </mat-form-field>
+                                                        }
+                                                    }
+                                                    @if (action.action === 'npc_message') {
                                                         <mat-form-field>
                                                             <mat-label>Transcription</mat-label>
                                                             <textarea matInput rows="2"

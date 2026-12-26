@@ -464,6 +464,7 @@ class Assistant:
     ) -> Generator[LLMResponse | ToolCall | ModelUsageStats, None, None]:
         context = deepcopy(ReplyContext(
             commander_name=self.config["commander_name"], characters=self.characters.active_prompts,
+            npcs=tuple((npc.name, npc.prompt) for npc in self.characters.conversation_npcs(states) if npc.name),
             events=events, pending_events=pending, memories=self.event_manager.get_latest_memories(limit=5),
             projected_states=states, status=status,
             plugin_status=list(self.plugin_hooks.status_entries(states)), tools=[tool["function"] for tool in tools],

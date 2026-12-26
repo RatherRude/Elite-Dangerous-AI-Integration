@@ -36,7 +36,7 @@ from lib.Config import (
     reset_game_events,
 )
 from lib.PluginManager import PluginManager
-from lib.CharacterManager import CharacterManager, ResolvedCharacter
+from lib.CharacterManager import CharacterManager
 from lib.ActionManager import ActionManager
 
 
@@ -320,6 +320,7 @@ class Chat:
             characters=self.characters,
         )
         self.quest_catalog_manager = QuestCatalogManager(self.event_manager)
+        self.characters.quests = self.quest_catalog_manager.quests
         self.listening = False
 
         log("debug", "Registering side effect...")
@@ -935,13 +936,7 @@ class Chat:
                 drop_if=lambda: self.stt.recording,
             )
         else:
-            profile = {k: v for k, v in payload.items() if k.startswith('tts_')}
-            if not profile.get('tts_provider') or profile['tts_provider'] == self.config.get('tts_provider'):
-                profile['tts_voice'] = payload.get('voice')
-            # Quest actors are remote speakers; environmental effects are opt-in.
-            for effect in ('helmet', 'srv', 'damage'):
-                profile.setdefault(f'tts_environment_{effect}_effects_var', False)
-            playback = self.characters.playback(ResolvedCharacter(actor_name, profile), states)
+            playback = self.characters.playback(self.characters.quest_character(actor_name, payload), states)
             self.tts.say(
                 transcription,
                 **playback.kwargs(),
