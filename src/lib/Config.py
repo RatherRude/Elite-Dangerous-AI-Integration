@@ -17,8 +17,6 @@ from .Logger import log
 from .UI import emit_message
 
 # List of game events categorized (legacy boolean defaults)
-PROJECTION_ONLY_EVENTS = frozenset({'ColonisationConstructionDepot'})
-
 game_events = {
     # System
     # 'Cargo': False,
@@ -1592,6 +1590,12 @@ def migrate(data: dict) -> dict:
             mistral_settings.pop('tts_voice', None)
         data['config_version'] = 24
 
+    if data['config_version'] < 25:
+        for character in data.get('characters', []):
+            if isinstance(character, dict) and isinstance(character.get('event_reactions'), dict):
+                character['event_reactions'].pop('ColonisationConstructionDepot', None)
+        data['config_version'] = 25
+
     data.pop('tools_var', None)
 
     # Legacy voice fields are consumed only by the migration above. Never retain
@@ -1600,10 +1604,6 @@ def migrate(data: dict) -> dict:
         if isinstance(character, dict):
             character.pop('tts_voice', None)
             character.pop('tts_prompt', None)
-            reactions = character.get('event_reactions')
-            if isinstance(reactions, dict):
-                for event in PROJECTION_ONLY_EVENTS:
-                    reactions.pop(event, None)
 
     for key in LEGACY_PROVIDER_SETTING_KEYS:
         data.pop(key, None)
@@ -1732,7 +1732,7 @@ def _backup_config(contents: bytes) -> None:
 
 def load_config() -> Config:
     defaults: Config = {
-        'config_version': 24,
+        'config_version': 25,
         'commander_name': "",
         'characters': [],
         'active_character_index': 0,  # -1 means using the default legacy character
@@ -2146,8 +2146,6 @@ def update_config(config: Config, data: dict) -> Config:
 
 
 def update_event_config(config: Config, section: str, event: str, value: str) -> Config:
-    if event in PROJECTION_ONLY_EVENTS:
-        return config
     # Check if we're dealing with a character's event reactions
     active_index = config.get("active_character_index", -1)
     if active_index >= 0 and "characters" in config:
