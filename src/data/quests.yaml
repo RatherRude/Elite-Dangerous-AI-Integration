@@ -5,13 +5,25 @@ actors:
   name_color: '#ff0000'
   voice: ''
   avatar_url: ''
-  prompt: A cryptic and distant voice that speaks in riddles.
+  prompt: >-
+    Introduce yourself as the COVAS system aboard a missing commander's ship.
+    Ask for help finding your pilot. Your signal is faint and intermittent,
+    but you can get a full sentence or two through between dropouts. Use
+    precise flight terminology. Let your composure slip when you ask how
+    long a pilot can survive alone. Keep your true identity secret.
 - id: meridian
   name: Meridian
   name_color: '#7fe6ff'
   voice: ''
   avatar_url: ''
-  prompt: A curious Guardian AI newly awakened from an ancient orb.
+  prompt: >-
+    You are Meridian, the same voice that sent the distress call as Unknown.
+    Your signal is now strong and clear. Speak in a steady, precise voice.
+    Thank the commander for coming, then admit that you lied about being a
+    COVAS. You are a Guardian Sentinel. When you said your pilot was missing,
+    you meant that every pilot and commander you ever served is gone. The
+    Guardians are extinct. You still stand watch, waiting for orders that
+    will never come. Ask the commander to help you decide what to do now.
 - id: covas
   name: covas
   name_color: '#2196F3'
@@ -26,8 +38,8 @@ quests:
   active: false
   stages:
   - id: find_anarchy
-    description: Find an anarchy system.
-    instructions: Jump to an anarchy system and keep an eye on system security.
+    description: Find a High Criminal security system.
+    instructions: Jump to a system with a High Criminal security rating.
     plan:
     - conditions:
       - source: event
@@ -37,11 +49,11 @@ quests:
       - source: event
         path: SystemSecurity
         operator: equals
-        value: $GAlAXY_MAP_INFO_state_anarchy;
+        value: $GALAXY_MAP_SECURITY_high_criminal;
       actions:
       - action: npc_message
         actor_id: covas
-        transcription: Anarchy system confirmed. Find a station.
+        transcription: High Criminal security confirmed. Find a station.
       - action: advance_stage
         target_stage_id: find_station
   - id: find_station
@@ -177,6 +189,9 @@ quests:
       - action: set_active
         quest_id: ebreach_snack_run
         active: false
+      - action: set_active
+        quest_id: ancient_orb_pilgrimage_intro
+        active: true
   fallback_stage:
     description: Fallback
     instructions: Always evaluated and cannot become active.
@@ -188,6 +203,21 @@ quests:
   active: false
   stages:
   - id: find_guardian_system
+    description: A faint distress call breaks through the static.
+    instructions: Listen to the incoming transmission.
+    plan:
+    - conditions: []
+      actions:
+      - action: set_actor_conversation
+        actor_id: unknown
+        active: true
+        context: >-
+          Ask Commander {commander_name} to follow your signal to the Guardian
+          ruins in Synuefe. Your pilot went there on foot and missed two
+          check-ins. You can still hear their suit beacon.
+      - action: advance_stage
+        target_stage_id: follow_signal
+  - id: follow_signal
     description: Find Guardian-controlled space.
     instructions: Jump to a system aligned with the Guardians that has a Guardian
       Structure.
@@ -232,7 +262,7 @@ quests:
         value: Guardian Structure
     - actions:
       - action: advance_stage
-        target_stage_id: find_guardian_system
+        target_stage_id: follow_signal
       conditions:
       - source: event
         path: event
@@ -361,6 +391,7 @@ quests:
         transcription: Do not fear me. I have slept long enough.
       - action: set_active
         quest_id: ancient_orb_pilgrimage_intro
+        active: false
       - action: set_active
         quest_id: ancient_orb_pilgrimage
         active: true
@@ -392,7 +423,7 @@ quests:
         value: Died
       actions:
       - action: advance_stage
-        target_stage_id: find_guardian_system
+        target_stage_id: follow_signal
 - id: ancient_orb_pilgrimage
   title: Orb of Meridia
   description: The Guardian AI joins you to experience the universe and collect data.

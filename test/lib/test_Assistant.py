@@ -131,7 +131,7 @@ def test_quest_npc_speaker_prompt_and_voice_without_multicrew():
     asyncio.run(assistant.reply({'Quests': quests.state, 'CurrentStatus': CurrentStatusState()}))
     system = assistant.llmModel.generate.call_args.kwargs['messages'][0]['content']
     assert system.index('Pilot: Fly the ship.') < system.index('Active NPCs') < system.index('Meridian: Guide Alex.')
-    assert system.count('Meridian: Guide Alex.') == 1 and 'Current context: orb\nrelay' in system
+    assert system.count('Meridian: Guide Alex.') == 1 and 'Meridian: Guide Alex. orb\nrelay' in system
     assert '[Speaker: Pilot]' in system and len(assistant.characters.active_crew) == 1
     playback = assistant.tts.say.call_args.kwargs
     assert playback['voice'] == 'sky' and playback['speed'] == 1.2
@@ -140,7 +140,7 @@ def test_quest_npc_speaker_prompt_and_voice_without_multicrew():
     assert history['character_name'] == 'Meridian' and history['avatar_url'] == 'meridian.svg'
     assert history['character_color'] == '#123456'
     quests.disabled.add('orb')
-    assert assistant.characters.resolve_model('Meridian').prompt.endswith('Current context: relay')
+    assert assistant.characters.resolve_model('Meridian').prompt == 'Guide {commander_name}. relay'
     quests.process(QuestEvent(content=dict(action='set_actor_conversation', quest_id='relay', actor_id='ai', active=False)))
     assert assistant.characters.resolve_model('Meridian') is None
     assert assistant.queue_model_line(LLMResponse(text='Gone', character_name='Meridian')) is None

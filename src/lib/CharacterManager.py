@@ -147,7 +147,7 @@ class CharacterManager:
             profile.setdefault(f'tts_environment_{effect}_effects_var', False)
         prompt = actor.get('prompt') or ''
         if context:
-            prompt += f'\nCurrent context: {context}'
+            prompt = f'{prompt.rstrip()} {context.lstrip()}'.strip()
         profile.update(character=prompt, avatar=actor.get('avatar_url'), color=actor.get('name_color'))
         return ResolvedCharacter(name, profile)
 
