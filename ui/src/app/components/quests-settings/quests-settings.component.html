@@ -383,22 +383,15 @@
                                                                       [(ngModel)]="action.transcription"
                                                                       placeholder="Text description of the sound"></textarea>
                                                         </mat-form-field>
-                                                        <mat-form-field>
-                                                            <mat-label>Actor (optional)</mat-label>
-                                                            <mat-select [(ngModel)]="action.actor_id">
-                                                                <mat-option [value]="null">None</mat-option>
-                                                                @for (actorOption of catalog?.actors ?? []; track actorOption.id) {
-                                                                    <mat-option [value]="actorOption.id">
-                                                                        {{ actorOption.name || actorOption.id }}
-                                                                    </mat-option>
-                                                                }
-                                                            </mat-select>
-                                                        </mat-form-field>
                                                     }
-                                                    @if (action.action === 'npc_message' || action.action === 'set_actor_conversation') {
+                                                    @if (action.action === 'play_sound' || action.action === 'npc_message' || action.action === 'set_actor_conversation') {
                                                         <mat-form-field>
                                                             <mat-label>Actor</mat-label>
-                                                            <mat-select [(ngModel)]="action.actor_id">
+                                                            <mat-select [ngModel]="action.actor_id ?? ''"
+                                                                        (ngModelChange)="action.actor_id = $event || undefined">
+                                                                @if (action.action !== 'set_actor_conversation') {
+                                                                    <mat-option value="">Main character</mat-option>
+                                                                }
                                                                 @for (actorOption of catalog?.actors ?? []; track actorOption.id) {
                                                                     <mat-option [value]="actorOption.id">
                                                                         {{ actorOption.name || actorOption.id }}

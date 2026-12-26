@@ -12,7 +12,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import Chat as ChatModule
-from lib.Event import ConversationEvent, PluginEvent, QuestEvent
+from lib.Event import ConversationEvent, GameEvent, PluginEvent, QuestEvent
 from lib.Runtime import NotifyingQueue, SessionSignal
 from lib.projections.current_status import CurrentStatusState
 
@@ -22,7 +22,7 @@ def test_quest_speech_uses_actor_settings_and_environment():
     chat.config = {'tts_provider': 'plugin:demo:tts'}
     chat.characters = ChatModule.CharacterManager(chat.config)
     chat.tts = MagicMock()
-    line = dict(transcription='Welcome', actor_name='Pilot', voice='old', tts_provider='other',
+    line = dict(transcription='Welcome', actor_id='pilot', actor_name='Pilot', voice='old', tts_provider='other',
                 tts_voice_settings={'plugin:demo:tts': {'voice': 'pilot', 'style': 'calm'}},
                 tts_speed=1.2, tts_postprocessing={'volume': 0.75}, tts_environment_srv_effects_var=True)
     chat._schedule_quest_audio_event('npc_message', line, {'CurrentStatus': {'flags': {'InSRV': True}}})
@@ -31,6 +31,53 @@ def test_quest_speech_uses_actor_settings_and_environment():
     assert playback['speed'] == 1.2 and playback['voice'] == 'pilot'
     assert playback['postprocessing_layers'][0]['volume'] == 0.75
     assert len(playback['postprocessing_layers']) == 2
+
+
+def test_bundled_quest_speaks_as_current_main_character(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    show = MagicMock()
+    monkeypatch.setattr(ChatModule, 'show_chat_message', show)
+    chat = ChatModule.Chat.__new__(ChatModule.Chat)
+    chat.event_manager = MagicMock()
+    chat.tts = MagicMock()
+    chat.characters = ChatModule.CharacterManager(dict(
+        active_character_index=1, multicrew_enabled=True, active_characters=[0, 1],
+        characters=[dict(name='Pilot', tts_voice='pilot'), dict(
+            name='Nova', color='#abcd12', avatar='nova.png', character='Private prompt',
+            tts_speed='1.3', tts_voice_settings={'demo': {'voice': 'nova'}},
+            tts_postprocessing={'volume': 0.6})], tts_provider='demo'))
+    manager = ChatModule.QuestCatalogManager(chat.event_manager)
+    assert 'covas' not in {a['id'] for a in manager.get_catalog()['catalog']['actors']}
+    quests = manager.quests
+    quests.apply(dict(action='initialize', quest_id='ebreach_snack_run', stage_id='outro'))
+    line = quests.process(GameEvent(content={'event': 'Docked'}, historic=False))[0]
+    assert 'actor_id' not in line.content and not line.content.get('actor_name')
+    assert not line.content.get('prompt') and 'tts_voice_settings' not in line.content
+    prompt = ChatModule.PromptGenerator('CMDR', chat.characters, [])
+    assert 'Main character said:' in prompt.quest_conversation_message(line)['content']
+    chat._schedule_quest_audio_event('npc_message', line.content, {})
+    playback = chat.tts.say.call_args.kwargs
+    assert playback['voice'] == 'nova' and playback['speed'] == 1.3
+    assert playback['postprocessing_layers'][0]['volume'] == 0.6
+    playback['on_start']()
+    assert show.call_args.args[0] == 'covas'
+    assert show.call_args.kwargs['display_name'] == 'Nova'
+    assert show.call_args.kwargs['display_color'] == '#abcd12'
+    assert show.call_args.kwargs['avatar_url'] == 'nova.png'
+
+    chat.characters.config['active_character_index'] = 0
+    chat._schedule_quest_audio_event('npc_message', line.content, {})
+    assert chat.tts.say.call_args.kwargs['voice'] == 'pilot'
+    chat.tts.say.call_args.kwargs['on_start']()
+    assert show.call_args.kwargs['display_name'] == 'Pilot'
+
+    clip = tmp_path / 'quests' / 'audio' / 'intro.wav'
+    clip.parent.mkdir(parents=True)
+    clip.touch()
+    chat._schedule_quest_audio_event('play_sound', dict(file_name=clip.name, transcription='Intro'), {})
+    chat.tts.play_audio_file.call_args.kwargs['on_start']()
+    assert show.call_args.kwargs['display_name'] == 'Pilot'
+    assert chat.tts.say.call_count == 2
 
 
 def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp_path):

@@ -24,12 +24,6 @@ actors:
     you meant that every pilot and commander you ever served is gone. The
     Guardians are extinct. You still stand watch, waiting for orders that
     will never come. Ask the commander to help you decide what to do now.
-- id: covas
-  name: covas
-  name_color: '#2196F3'
-  voice: ''
-  avatar_url: ''
-  prompt: ''
 quests:
 - id: ebreach_snack_run
   title: E-Breach Emergency
@@ -52,7 +46,6 @@ quests:
         value: $GALAXY_MAP_SECURITY_high_criminal;
       actions:
       - action: npc_message
-        actor_id: covas
         transcription: High Criminal security confirmed. Find a station.
       - action: advance_stage
         target_stage_id: find_station
@@ -184,7 +177,6 @@ quests:
     - conditions: []
       actions:
       - action: npc_message
-        actor_id: covas
         transcription: Crisis averted. It was just a snack run.
       - action: set_active
         quest_id: ebreach_snack_run

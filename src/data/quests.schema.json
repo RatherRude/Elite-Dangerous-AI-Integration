@@ -248,7 +248,7 @@
             "actor_id": { "type": "string", "pattern": "^[A-Za-z0-9_\\-]+$" },
             "transcription": { "type": "string" }
           },
-          "required": ["action", "actor_id", "transcription"]
+          "required": ["action", "transcription"]
         }
       ]
     },

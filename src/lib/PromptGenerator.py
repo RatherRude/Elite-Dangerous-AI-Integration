@@ -2568,7 +2568,7 @@ class PromptGenerator:
             return None
         actor_name = event.content.get("actor_name") if isinstance(event.content, dict) else None
         transcription = event.content.get("transcription") if isinstance(event.content, dict) else None
-        resolved_name = actor_name if isinstance(actor_name, str) and actor_name else "Unknown quest character"
+        resolved_name = actor_name or event.content.get("actor_id") or "Main character"
         resolved_text = transcription if isinstance(transcription, str) and transcription else ""
         if action == "play_sound":
             return {

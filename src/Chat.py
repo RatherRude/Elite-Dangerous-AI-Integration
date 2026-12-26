@@ -885,13 +885,14 @@ class Chat:
         actor_id = payload.get("actor_id")
         if not isinstance(actor_id, str) or not actor_id:
             actor_id = None
-        actor_name = payload.get("actor_name")
+        main = self.characters.primary if actor_id is None else None
+        actor_name = (main.name or "Main character") if main else payload.get("actor_name")
         if not isinstance(actor_name, str) or not actor_name:
             actor_name = None
-        actor_name_color = payload.get("actor_name_color")
+        actor_name_color = main.profile.get("color") if main else payload.get("actor_name_color")
         if not isinstance(actor_name_color, str) or not actor_name_color:
             actor_name_color = None
-        avatar_url = payload.get("avatar_url")
+        avatar_url = main.profile.get("avatar") if main else payload.get("avatar_url")
         if not isinstance(avatar_url, str) or not avatar_url:
             avatar_url = None
 
@@ -912,7 +913,7 @@ class Chat:
         def on_start() -> None:
             if action in ("npc_message", "play_sound"):
                 show_chat_message(
-                    "npc_message",
+                    "covas" if main else "npc_message",
                     transcription,
                     actor_id=actor_id if isinstance(actor_id, str) else None,
                     actor_name=actor_name if isinstance(actor_name, str) else None,
@@ -936,7 +937,8 @@ class Chat:
                 drop_if=lambda: self.stt.recording,
             )
         else:
-            playback = self.characters.playback(self.characters.quest_character(actor_name, payload), states)
+            speaker = main or self.characters.quest_character(actor_name, payload)
+            playback = self.characters.playback(speaker, states)
             self.tts.say(
                 transcription,
                 **playback.kwargs(),

@@ -34,8 +34,14 @@ An actor gives your quest dialog personality:
 - avatar image
 - optional character prompt/personality notes
 
-When a quest stage triggers dialog, it references an actor.
-That is how "who is speaking" is determined.
+Choose **Main character** in **NPC Message** to use the player's current main character, including their name, avatar, color and voice settings. In **Play Sound**, the same option credits the character while playing the recorded clip. The main character is already available for conversation.
+
+In YAML, omit `actor_id` to use the main character.
+
+```yaml
+- action: npc_message
+  transcription: High Criminal security confirmed. Find a station.
+```
 
 ---
 
@@ -226,7 +232,7 @@ You likely need an `advance_stage` or `set_active` action to move out of that st
 
 ### "Save failed" or validation errors
 
-When you save, the editor checks that everything is in order. If it fails, read the message: it usually means something is missing (e.g. an NPC message with no actor chosen) or an action points to an actor or quest that no longer exists. Fix those and try again.
+When you save, the editor checks that everything is in order. If it fails, read the message: it usually means something is missing (e.g. a conversation action with no actor chosen) or an action points to an actor or quest that no longer exists. Fix those and try again.
 
 ### Sharing a storyline
 

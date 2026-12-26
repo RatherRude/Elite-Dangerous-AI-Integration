@@ -464,14 +464,14 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             case "play_sound":
                 action.file_name = preservedFileName;
                 action.transcription = preservedTranscription;
-                action.actor_id = preservedActorId ?? null;
+                action.actor_id = preservedActorId ?? undefined;
                 break;
             case "set_actor_conversation":
                 action.actor_id = preservedActorId ?? null;
                 action.active = true;
                 break;
             case "npc_message":
-                action.actor_id = preservedActorId ?? null;
+                action.actor_id = preservedActorId ?? undefined;
                 action.transcription = preservedTranscription;
                 break;
             default:

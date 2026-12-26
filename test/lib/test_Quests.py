@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
 from lib.DatabaseWorker import DatabaseWorker
 from lib.EventManager import EventManager
 from lib.Event import QuestEvent
-from lib.QuestCatalogManager import QuestCatalogManager, actions
+from lib.QuestCatalogManager import QuestCatalogManager, actions, validate_catalog
 from lib.QuestPackage import export_package, import_package
 
 
@@ -141,6 +141,22 @@ def test_package_roundtrip_cycle_collision_and_media(story, tmp_path):
     assert (tmp_path / 'quests' / 'audio' / list(actions(second))[0]['file_name']).read_bytes() == b'clip'
     QuestCatalogManager().save_catalog(result)
     assert QuestCatalogManager().get_catalog()['catalog']['quests'] == result['quests']
+
+
+def test_main_character_roundtrip_without_actor_or_profile(story, tmp_path):
+    for quest in story['quests']:
+        for action in actions(quest):
+            action.pop('actor_id', None)
+    path = tmp_path / 'main.edquest'
+    assert export_package(path, story, ['first']) == 2
+    with ZipFile(path) as archive:
+        assert yaml.safe_load(archive.read('quests.yaml'))['actors'] == []
+    imported = import_package(path, dict(version='1', quests=[]))
+    assert all('actor_id' not in a for q in imported['quests'] for a in actions(q))
+    story['quests'][0]['stages'][0]['plan'][0]['actions'][0] = dict(
+        action='set_actor_conversation', active=True)
+    with pytest.raises(ValueError):
+        validate_catalog(story)
 
 
 def test_reject_package_with_external_avatar(story, tmp_path):
