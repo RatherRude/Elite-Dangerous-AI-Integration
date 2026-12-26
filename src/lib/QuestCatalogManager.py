@@ -1,12 +1,13 @@
 import json
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import yaml
 from jsonschema import Draft202012Validator
 
 from .Config import get_cn_appdata_path
-from .Database import QuestDatabase, QuestState
+from .EventManager import EventManager
+from .projections.quests import Quests, QuestsState
 from .Logger import log
 
 DATA = Path(__file__).resolve().parent.parent / 'data'
@@ -51,10 +52,41 @@ def validate_catalog(catalog):
 
 
 class QuestCatalogManager:
-    def __init__(self, reload_callback: Callable[[], None] | None = None, db: QuestDatabase | None = None):
-        self.reload_callback = reload_callback
-        self.db = db
+    def __init__(self, events: EventManager | None = None):
         self.path = Path(get_cn_appdata_path()) / 'quests' / 'quests.yaml'
+        self.events = events
+        self.quests = Quests()
+        if events is not None:
+            events.register_projection(self.quests)
+            result = self.get_catalog()
+            if 'catalog' in result:
+                self.sync(result['catalog'], disabled=result['local'].get('disabled_quests', []))
+
+    def sync(self, catalog, removed_ids=(), activation=None, *, reset=False, disabled=None):
+        if self.events is None:
+            return
+        with self.events.processing_lock:
+            if disabled is not None:
+                self.quests.disabled = set(disabled)
+            self.quests.definitions = {q['id']: q for q in catalog['quests']}
+            self.quests.actors = {a['id']: a for a in catalog.get('actors', [])}
+            progress = self.quests.state.progress
+            changes = [{'action': 'reset'}] if reset else []
+            for key in set(removed_ids) - self.quests.definitions.keys():
+                if key in progress:
+                    changes.append(dict(action='remove', quest_id=key))
+            for key, quest in self.quests.definitions.items():
+                active = (activation or {}).get(key)
+                if reset or key not in progress:
+                    changes.append(dict(action='initialize', quest_id=key,
+                                        stage_id=quest.get('initial_stage_id') or quest['stages'][0]['id'],
+                                        active=active if isinstance(active, bool) else quest.get('active', False)))
+                elif key not in self.quests.disabled and isinstance(active, bool) and active != progress[key].active:
+                    changes.append(dict(action='set_active', quest_id=key, quest_title=quest['title'], active=active))
+            if changes:
+                for change in changes:
+                    self.events.add_quest_event(dict(event='QuestEvent', **change))
+                self.events.process()
 
     def get_catalog(self) -> dict[str, Any]:
         try:
@@ -75,12 +107,15 @@ class QuestCatalogManager:
             log('error', f'Cannot load quests: {e}')
             return {'error': str(e), 'path': str(self.path)}
 
-    def save_catalog(self, catalog, removed_ids=(), activation: dict[str, bool] | None = None):
+    def save_catalog(self, catalog, removed_ids=(), activation: dict[str, bool] | None = None, disabled=None):
         validate_catalog(catalog)
         current = self.get_catalog()
         if 'error' in current:
             raise ValueError(current['error'])
-        changes = {}
+        if disabled is None:
+            disabled = current['local'].get('disabled_quests', [])
+        ids = {quest['id'] for quest in catalog['quests']}
+        changes = {'disabled_quests': sorted(set(disabled) & ids)}
         for key in ('actors', 'quests'):
             defaults = {item['id']: item for item in current['defaults'].get(key, [])}
             items = catalog.get(key, [])
@@ -91,32 +126,15 @@ class QuestCatalogManager:
         temp = self.path.with_suffix('.tmp')
         temp.write_text(yaml.safe_dump(changes, sort_keys=False, allow_unicode=True), encoding='utf-8')
         temp.replace(self.path)
-        # A missing definition alone is not consent to erase a save.
-        ids = {q['id'] for q in catalog['quests']}
-        removed = set(removed_ids) - ids
-        if removed or activation:
-            db = self.db or QuestDatabase()
-            for quest_id in removed:
-                db.delete(quest_id)
-            if activation:
-                db.apply_changes([(key, None, active) for key, active in activation.items()
-                                  if key in ids and isinstance(active, bool)])
-        if self.reload_callback:
-            self.reload_callback()
+        self.sync(catalog, removed_ids, activation, disabled=changes['disabled_quests'])
 
-    def active_quests(self, states: list[QuestState], *, include_unknown: bool = False) -> list[dict[str, Any]]:
-        active = [state for state in states if state["active"]]
-        if not active:
-            return []
-        catalog = self.get_catalog().get("catalog", {})
-        definitions = {
-            quest["id"]: quest for quest in catalog.get("quests", [])
-            if isinstance(quest, dict) and isinstance(quest.get("id"), str)
-        }
+    def active_quests(self, state: QuestsState | None = None, *, include_unknown: bool = False) -> list[dict[str, Any]]:
         quests = []
-        for state in active:
-            quest_id, stage_id = state["quest_id"], state["stage_id"]
-            quest = definitions.get(quest_id, {})
+        for quest_id, saved in (state or self.quests.state).progress.items():
+            if not saved.active or quest_id in self.quests.disabled:
+                continue
+            stage_id = saved.stage_id
+            quest = self.quests.definitions.get(quest_id, {})
             if not quest and not include_unknown:
                 continue
             stage = next((s for s in quest.get("stages", []) if isinstance(s, dict) and s.get("id") == stage_id), {})

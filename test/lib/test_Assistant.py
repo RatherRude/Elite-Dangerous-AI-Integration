@@ -170,7 +170,6 @@ def test_screenshot_uses_selected_primary_reaction(monkeypatch):
     assistant = make_assistant([])
     assistant.config.update(characters=[{'event_reactions': {}}, {'event_reactions': {'Screenshot': 'on'}}],
                             active_character_index=1, vision_provider='test')
-    assistant._process_active_quests = MagicMock()
     describe = MagicMock(return_value='View of a station')
     monkeypatch.setattr('src.lib.Assistant.get_visuals', describe)
     assistant.on_event(GameEvent(content={'event': 'Screenshot'}, historic=False), {})
@@ -255,7 +254,6 @@ def test_replacement_starts_before_obsolete_request_releases_and_keeps_unanswere
     original = ConversationEvent(kind='user', content='Original request', responded_at=None, processed_at=1)
     replacement = ConversationEvent(kind='user', content='Correction', responded_at=None, processed_at=2)
     assistant = make_assistant([original])
-    assistant._process_active_quests = MagicMock()
     old_entered, release_old = ThreadEvent(), ThreadEvent()
     new_entered, release_new = ThreadEvent(), ThreadEvent()
     prompts = []

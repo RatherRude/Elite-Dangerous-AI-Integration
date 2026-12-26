@@ -20,6 +20,7 @@ from .Logger import log, show_chat_message
 
 import threading
 from collections import defaultdict
+from collections.abc import Sequence
 
 # Type alias for projected states dictionary
 ProjectedStates = dict[str, BaseModel]
@@ -77,7 +78,7 @@ class Projection(ABC, Generic[StateModel]):
             return cast(StateModel, state_model_type.model_construct())
 
     @abstractmethod
-    def process(self, event: Event) -> None | list[ProjectedEvent]:
+    def process(self, event: Event) -> None | Sequence[ProjectedEvent | QuestEvent]:
         pass
 
     def process_timer(self) -> None | list[ProjectedEvent]:
@@ -250,7 +251,7 @@ class EventManager:
             self.short_term_memory.replied_before(processed_at)
         self.incoming.put(event)
 
-    def add_projected_event(self, event: ProjectedEvent, source: Event):
+    def add_projected_event(self, event: ProjectedEvent | QuestEvent, source: Event):
         event.processed_at = source.processed_at
         if not isinstance(source, GameEvent) or not source.historic:
             self.pending.append(event)
@@ -392,14 +393,14 @@ class EventManager:
         """Serialize turn publication with event processing and its database writes."""
         return self._processing_lock
 
-    def update_projections(self, event: Event, save_later: bool = False) -> list[ProjectedEvent]:
-        projected_events: list[ProjectedEvent] = []
+    def update_projections(self, event: Event, save_later: bool = False) -> list[ProjectedEvent | QuestEvent]:
+        projected_events: list[ProjectedEvent | QuestEvent] = []
         for projection in self.projections:
             evts = self.update_projection(projection, event, save_later=save_later)
             projected_events.extend(evts)
         return projected_events
     
-    def update_projection(self, projection: Projection[BaseModel], event: Event, save_later: bool = False) -> list[ProjectedEvent]:
+    def update_projection(self, projection: Projection[BaseModel], event: Event, save_later: bool = False) -> Sequence[ProjectedEvent | QuestEvent]:
         projection_name = projection.__class__.__name__
         try:
             projected_events = projection.process(event)

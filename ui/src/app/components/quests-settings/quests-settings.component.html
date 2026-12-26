@@ -1,95 +1,56 @@
 <div class="quests-settings">
-    <div class="quests-toolbar">
-        <div class="toolbar-title">
-            <h2>Quest Catalog</h2>
-            @if (catalog) {
-                <button mat-stroked-button color="warn" (click)="resetQuestProgress()">
-                    Reset Quest Progress
-                </button>
-            }
-        </div>
+    <header class="quests-toolbar">
+        <h1><mat-icon>account_tree</mat-icon>Quest editor</h1>
         <div class="toolbar-actions">
-            @if (questsService.orphans.length) {
-                <button mat-stroked-button color="warn" (click)="saveCatalog(true)">Save &amp; clear orphaned saves ({{ questsService.orphans.length }})</button>
-            }
-            <button mat-stroked-button [disabled]="!catalog" (click)="transferPackage(false)">Import</button>
-            <button mat-stroked-button [disabled]="!exportSelection.size" (click)="transferPackage(true)"
-                    matTooltip="Includes linked quests, actors and media">Export ({{ exportSelection.size }})</button>
-            <button mat-stroked-button color="primary" (click)="reloadCatalog()">
-                Reload
+            <button class="tool" [disabled]="!catalog" (click)="transferPackage(false)"><mat-icon>file_download</mat-icon>Import</button>
+            <button class="tool" [disabled]="!exportSelection.size" (click)="transferPackage(true)"
+                    matTooltip="Check quests in the library to export them with linked quests, actors and media">
+                <mat-icon>file_upload</mat-icon>Export @if (exportSelection.size) { ({{ exportSelection.size }}) }
             </button>
-            <button mat-raised-button color="primary" (click)="saveCatalog()">
-                Save
-            </button>
-            <button mat-stroked-button color="accent" (click)="closeEditor()">
-                Close
-            </button>
+            <button class="tool primary" [disabled]="!catalog" (click)="saveCatalog()"><mat-icon>save</mat-icon>Save</button>
+            <button class="tool" [matMenuTriggerFor]="more" aria-label="Catalog options"><mat-icon>more_vert</mat-icon></button>
+            <mat-menu #more="matMenu">
+                <button mat-menu-item (click)="reloadCatalog()"><mat-icon>refresh</mat-icon>Reload catalog</button>
+                @if (questsService.orphans.length) {
+                    <button mat-menu-item (click)="saveCatalog(true)"><mat-icon>cleaning_services</mat-icon>Save &amp; clear orphaned saves ({{ questsService.orphans.length }})</button>
+                }
+                <button mat-menu-item [disabled]="!catalog" (click)="resetQuestProgress()"><mat-icon>restart_alt</mat-icon>Reset all quest progress</button>
+            </mat-menu>
+            <button class="tool" (click)="closeEditor()" aria-label="Close editor" matTooltip="Close editor"><mat-icon>close</mat-icon></button>
         </div>
-    </div>
-
+    </header>
     @if (loadError) { <div role="alert">{{ loadError }}</div> }
     <div class="quests-layout">
-        <mat-card class="left-lists">
-            <mat-expansion-panel [expanded]="questsListExpanded" (opened)="questsListExpanded = true" (closed)="questsListExpanded = false">
-                <mat-expansion-panel-header>
-                    <mat-panel-title>Quests</mat-panel-title>
-                </mat-expansion-panel-header>
-                @if (catalog?.quests?.length) {
-                    @for (quest of catalog?.quests; track quest.id; let questIndex = $index) {
-                        <div class="quest-entry" [class.selected]="quest.id === selectedQuestId">
-                            <input type="checkbox" [attr.aria-label]="'Export ' + quest.title"
-                                   [checked]="exportSelection.has(quest)" #pick
-                                   (change)="pick.checked ? exportSelection.add(quest) : exportSelection.delete(quest)">
-                            <button mat-button (click)="selectQuest(quest.id)">
-                                <span class="quest-title">{{ quest.title || quest.id }}</span>
-                            </button>
-                            <button mat-icon-button color="warn" (click)="removeQuest(questIndex)" aria-label="Remove quest" matTooltip="Remove this quest">
-                                <mat-icon>remove</mat-icon>
-                            </button>
-                        </div>
-                    }
-                } @else {
-                    <p class="empty-state">No quests yet.</p>
-                }
-                <div class="list-footer-actions">
-                    <button mat-stroked-button color="primary" (click)="addQuest()">Add Quest</button>
+        <aside class="library">
+            <header><span class="eyebrow">Quests · {{ catalog?.quests?.length ?? 0 }}</span>
+                <button class="tool" (click)="addQuest()" aria-label="Add quest" matTooltip="Add quest"><mat-icon>add</mat-icon></button>
+            </header>
+            @for (quest of catalog?.quests; track quest; let i = $index) {
+                <div class="entry" [class.selected]="quest.id === selectedQuestId">
+                    <input type="checkbox" [attr.aria-label]="'Export ' + quest.title" matTooltip="Include in export"
+                           [checked]="exportSelection.has(quest)" #pick (change)="pick.checked ? exportSelection.add(quest) : exportSelection.delete(quest)">
+                    <button class="item" (click)="selectQuest(quest.id)">{{ quest.title || quest.id }}
+                        <small>{{ quest.stages.length }} stages
+                            @if (questsService.disabled.has(quest.id)) { · Disabled }
+                            @else if (questsService.pendingActivation.get(quest.id) ?? questsService.activation.get(quest.id) ?? quest.active) { <b>Active</b> }
+                        </small>
+                    </button>
+                    <button class="tool delete" (click)="removeQuest(i)" aria-label="Remove quest" matTooltip="Remove quest"><mat-icon>delete_outline</mat-icon></button>
                 </div>
-            </mat-expansion-panel>
-
-            <mat-expansion-panel [expanded]="actorsListExpanded" (opened)="actorsListExpanded = true" (closed)="actorsListExpanded = false">
-                <mat-expansion-panel-header>
-                    <mat-panel-title>Actors</mat-panel-title>
-                </mat-expansion-panel-header>
-                @if (catalog?.actors?.length) {
-                    @for (actor of catalog?.actors ?? []; track actor.id; let actorIndex = $index) {
-                        <div class="quest-entry" [class.selected]="actor.id === selectedActorId">
-                            <button mat-button (click)="selectActor(actor.id)">
-                                <span class="actor-list-avatar">
-                                    @if (getActorAvatarPreviewUrl(actor)) {
-                                        <img class="sprite-corner" [src]="getActorAvatarPreviewUrl(actor)" [alt]="actor.name + ' avatar'">
-                                    } @else if (actor.avatar_url) {
-                                        <img class="sprite-corner" [src]="actor.avatar_url" [alt]="actor.name + ' avatar'">
-                                    } @else {
-                                        <mat-icon>person</mat-icon>
-                                    }
-                                </span>
-                                <span class="quest-title">{{ actor.name || actor.id }}</span>
-                            </button>
-                            <button mat-icon-button color="warn" (click)="removeActor(actorIndex)" aria-label="Remove actor" matTooltip="Remove this actor">
-                                <mat-icon>remove</mat-icon>
-                            </button>
-                        </div>
-                    }
-                } @else {
-                    <p class="empty-state">No actors yet.</p>
-                }
-                <div class="list-footer-actions">
-                    <button mat-stroked-button color="primary" (click)="addActor()">Add Actor</button>
-                </div>
-            </mat-expansion-panel>
-        </mat-card>
-
-        <div class="quest-editor">
+            } @empty { <p>{{ loadPending ? 'Loading…' : 'No quests yet.' }}</p> }
+            <header><span class="eyebrow">Actors · {{ catalog?.actors?.length ?? 0 }}</span>
+                <button class="tool" (click)="addActor()" aria-label="Add actor" matTooltip="Add actor"><mat-icon>add</mat-icon></button>
+            </header>
+            @for (actor of catalog?.actors; track actor) {
+                <button class="entry actor" [class.selected]="actor.id === selectedActorId" (click)="selectActor(actor.id)">
+                    <span class="actor-list-avatar" [style.--actor]="actor.name_color">
+                        @if (actor.avatar_url) { <img [appCharacterAvatar]="actor.avatar_url" alt=""> }
+                        @else { {{ actor.name.slice(0, 1).toUpperCase() || '?' }} }
+                    </span>{{ actor.name || actor.id }}
+                </button>
+            } @empty { <p>No actors yet.</p> }
+        </aside>
+        <div class="quest-editor" [class.split]="!!selectedQuest">
             @if (selectedActor) {
                 <mat-card class="actor-details">
                     <mat-card-header>
@@ -108,19 +69,18 @@
                     <mat-card-content>
                         <div class="actor-top-row">
                             <button
-                                mat-stroked-button
+                                type="button"
                                 class="avatar-picker-button"
                                 (click)="openActorAvatarCatalog(selectedActor)"
                                 aria-label="Change avatar">
                                 <span class="actor-avatar-large">
-                                    @if (getActorAvatarPreviewUrl(selectedActor)) {
-                                        <img class="sprite-corner" [src]="getActorAvatarPreviewUrl(selectedActor)" [alt]="selectedActor.name + ' avatar'">
-                                    } @else if (selectedActor.avatar_url) {
-                                        <img class="sprite-corner" [src]="selectedActor.avatar_url" [alt]="selectedActor.name + ' avatar'">
+                                    @if (selectedActor.avatar_url) {
+                                        <img [appCharacterAvatar]="selectedActor.avatar_url" [alt]="selectedActor.name + ' avatar'">
                                     } @else {
                                         <mat-icon>person</mat-icon>
                                     }
                                 </span>
+                                <mat-icon>edit</mat-icon>
                             </button>
                             <div class="quest-fields actor-fields">
                                 <mat-form-field>
@@ -134,16 +94,6 @@
                                 <mat-form-field>
                                     <mat-label>Name</mat-label>
                                     <input matInput [(ngModel)]="selectedActor.name">
-                                </mat-form-field>
-                                <mat-form-field>
-                                    <mat-label>Voice ({{ selectedActor.tts_provider || configService.getCurrentConfig()?.tts_provider || 'default' }})</mat-label>
-                                    <input matInput [(ngModel)]="selectedActor.voice" placeholder="Provider default"
-                                           (ngModelChange)="selectedActor.tts_provider = $event ? configService.getCurrentConfig()?.tts_provider : ''">
-                                    <mat-hint>Other providers use their default voice.</mat-hint>
-                                </mat-form-field>
-                                <mat-form-field>
-                                    <mat-label>Speech speed</mat-label>
-                                    <input matInput type="number" min="0.5" max="2" step="0.1" placeholder="Default" [(ngModel)]="selectedActor.tts_speed">
                                 </mat-form-field>
                                 <div class="actor-color-field">
                                     <span class="actor-color-label">Name Color</span>
@@ -160,15 +110,48 @@
                             <mat-label>Prompt</mat-label>
                             <textarea matInput rows="4" [(ngModel)]="selectedActor.prompt"></textarea>
                         </mat-form-field>
+                        <app-voice-settings [editedCharacter]="actorVoice(selectedActor)"
+                            [config]="configService.config$ | async"
+                            [pluginTTSProviders]="(configService.plugin_model_providers$ | async) ?? []"
+                            (changed)="updateActorVoice(selectedActor, $event)" />
                     </mat-card-content>
                 </mat-card>
             } @else if (selectedQuest) {
+                <section class="stage-map">
+                    <header class="map-title">
+                        <div><h2>{{ selectedQuest.title || selectedQuest.id }}</h2>
+                            <p>{{ selectedQuest.description }}</p></div>
+                        <button class="tool" (click)="showDetails = true" matTooltip="Edit quest details" aria-label="Edit quest details"><mat-icon>edit</mat-icon></button>
+                    </header>
+                    <div class="stage-toolbar">
+                        <span class="eyebrow">Stage map · {{ selectedQuest.stages.length }}</span>
+                        <button class="tool" (click)="addStage(selectedQuest)"><mat-icon>add</mat-icon> Stage</button>
+                    </div>
+                    <div class="stage-graph">
+                        <div class="stage-network" #stageNetwork></div>
+                        <div class="zoom-controls">
+                            <button class="tool" (click)="zoom(1.25)" aria-label="Zoom in"><mat-icon>add</mat-icon></button>
+                            <button class="tool" (click)="zoom(0.8)" aria-label="Zoom out"><mat-icon>remove</mat-icon></button>
+                            <button class="tool" (click)="zoom()" aria-label="Fit all stages" matTooltip="Fit all stages"><mat-icon>fit_screen</mat-icon></button>
+                        </div>
+                    </div>
+                    <button class="fallback tool" [class.selected]="isFallbackSelected" (click)="selectStage('__fallback__')">
+                        <mat-icon>all_inclusive</mat-icon> Fallback <small>Checked at every stage</small>
+                    </button>
+                </section>
+                <section class="inspector">
+                    <nav class="inspector-tabs">
+                        <button class="tool" [class.selected]="!showDetails" (click)="showDetails = false">Stage</button>
+                        <button class="tool" [class.selected]="showDetails" (click)="showDetails = true">Quest details</button>
+                    </nav>
+                    <div class="inspector-scroll" #inspector>
+                @if (showDetails) {
                 <mat-card class="quest-meta">
-                    <mat-card-title>Quest Details</mat-card-title>
+                    <mat-card-title>Quest details</mat-card-title>
                     <mat-card-content>
                         <div class="quest-fields">
                             <mat-form-field>
-                                <mat-label>Quest Id</mat-label>
+                                <mat-label>Quest ID</mat-label>
                                 <input
                                     matInput
                                     [(ngModel)]="selectedQuest.id"
@@ -184,12 +167,20 @@
                                 <textarea matInput rows="3"
                                           [(ngModel)]="selectedQuest.description"></textarea>
                             </mat-form-field>
+                            <mat-slide-toggle [checked]="!questsService.disabled.has(selectedQuest.id)"
+                                (change)="setEnabled(selectedQuest.id, $event.checked)">
+                                Enabled
+                            </mat-slide-toggle>
+                            @if (questsService.disabled.has(selectedQuest.id)) {
+                                <small>Progress is preserved. Events and linked quests cannot trigger this quest.</small>
+                            }
                             <mat-slide-toggle
                                 [(ngModel)]="selectedQuest.active">
                                 Active on start
                             </mat-slide-toggle>
                             @if (questsService.activation.has(selectedQuest.id)) {
                                 <mat-slide-toggle
+                                    [disabled]="questsService.disabled.has(selectedQuest.id)"
                                     [checked]="questsService.pendingActivation.get(selectedQuest.id) ?? questsService.activation.get(selectedQuest.id) ?? false"
                                     (change)="questsService.pendingActivation.set(selectedQuest.id, $event.checked)">
                                     Active now (apply on save)
@@ -199,39 +190,30 @@
                     </mat-card-content>
                 </mat-card>
 
-                <div class="stage-toolbar">
-                    <h3>
-                        Stages
-                        <button mat-icon-button color="primary" matTooltip="Add a new stage"
-                                (click)="addStage(selectedQuest)">
-                            <mat-icon>add</mat-icon>
-                        </button>
-                    </h3>
-                </div>
-
-                <div class="stage-graph">
-                    <div class="stage-network" #stageNetwork></div>
-                </div>
-
-                @if (selectedStageEditor) {
+                } @else if (selectedStageEditor) {
                     <mat-card class="stage-card selected-stage">
                         <mat-card-header>
                             <mat-card-title>
-                                <span>{{ selectedStageEditor.description || (isFallbackSelected ? 'Fallback' : 'Stage') }}</span>
+                                <select class="stage-jump" aria-label="Jump to stage" [ngModel]="selectedStageId" (ngModelChange)="selectStage($event, true)">
+                                    @for (option of selectedQuest.stages; track option; let i = $index) {
+                                        <option [value]="option.id">{{ i + 1 }} · {{ option.description || option.id }}</option>
+                                    }
+                                    <option value="__fallback__">Fallback</option>
+                                </select>
                                 @if (!isFallbackSelected && selectedStage) {
                                     @if (isQuestStartStage(selectedQuest, selectedStage)) {
-                                        <span class="quest-start-indicator">Quest starts at this stage</span>
+                                        <span class="quest-start-indicator">Start</span>
                                     } @else {
                                         <button mat-stroked-button color="primary"
                                                 (click)="setQuestStartStage(selectedQuest, selectedStage)">
-                                            Set as Quest Start
+                                            Set start
                                         </button>
                                     }
                                 }
                                 @if (!isFallbackSelected && selectedStage) {
                                     <button mat-icon-button color="warn" matTooltip="Remove this stage"
                                             (click)="removeStage(selectedQuest, selectedQuest.stages.indexOf(selectedStage))">
-                                        <mat-icon>remove</mat-icon>
+                                        <mat-icon>delete_outline</mat-icon>
                                     </button>
                                 }
                             </mat-card-title>
@@ -240,7 +222,7 @@
                             <div class="stage-meta">
                                 @if (!isFallbackSelected && selectedStage) {
                                     <mat-form-field>
-                                        <mat-label>Stage Id</mat-label>
+                                        <mat-label>Stage ID</mat-label>
                                     <input
                                         matInput
                                         [(ngModel)]="selectedStage.id"
@@ -285,7 +267,7 @@
                                         <div class="plan-section">
                                             <div class="plan-section-header">
                                                 <h5>
-                                                    Conditions
+                                                    When · Conditions
                                                     <button mat-icon-button color="primary" matTooltip="Add a condition"
                                                             (click)="addCondition(step)">
                                                         <mat-icon>add</mat-icon>
@@ -328,7 +310,7 @@
                                         <div class="plan-section">
                                             <div class="plan-section-header">
                                                 <h5>
-                                                    Actions
+                                                    Then · Actions
                                                     <button mat-icon-button color="primary" matTooltip="Add an action"
                                                             (click)="addAction(step)">
                                                         <mat-icon>add</mat-icon>
@@ -370,7 +352,7 @@
                                                     }
                                                     @if (action.action === 'set_active') {
                                                         <mat-form-field>
-                                                            <mat-label>Quest Id</mat-label>
+                                                            <mat-label>Quest ID</mat-label>
                                                             <mat-select [(ngModel)]="action.quest_id">
                                                                 @for (questOption of catalog?.quests ?? []; track questOption.id) {
                                                                     <mat-option [value]="questOption.id">
@@ -459,6 +441,8 @@
                         </mat-card-content>
                     </mat-card>
                 }
+                    </div>
+                </section>
             } @else {
                 <mat-card class="empty-editor">
                     <mat-card-content>

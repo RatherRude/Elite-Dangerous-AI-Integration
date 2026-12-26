@@ -194,11 +194,30 @@ describe("CharacterSettingsComponent crew overview", () => {
         expect(characterService.setActiveCharacter).not.toHaveBeenCalled();
     });
 
+    it('shows the regular character voice effects even without a TTS provider', () => {
+        config$.next({ ...config$.value, active_character_index: 1, active_characters: [1], tts_provider: 'none' });
+        fixture.detectChanges();
+        fixture.nativeElement.querySelector('.character-buttons button').click();
+        fixture.detectChanges();
+        const effects = fixture.nativeElement.querySelector('#character-creation .voice-effects-section');
+        expect(effects.getBoundingClientRect().height).toBeGreaterThan(0);
+        expect(getComputedStyle(effects).visibility).toBe('visible');
+        expect(effects.closest('.mat-expansion-panel').classList.contains('mat-expanded')).toBeTrue();
+        expect(effects.querySelectorAll('mat-select')).toHaveSize(6);
+        expect(effects.querySelectorAll('mat-slide-toggle')).toHaveSize(3);
+        fixture.nativeElement.querySelector('.character-buttons button').click();
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('#character-creation')).toBeNull();
+    });
+
     it("updates the edited character's provider voice settings rather than the primary", async () => {
         component.pluginTTSProviders = [{ plugin_guid: "voice-plugin", id: "tts", kind: "tts" } as any];
         config$.next({ ...config$.value, tts_provider: "plugin:voice-plugin:tts" });
         component.editCharacter(undefined, 1);
-        await component.setVoiceSettingValue("voice", "sample");
+        fixture.detectChanges();
+        const voice = fixture.nativeElement.querySelector('.provider-voice-settings input');
+        voice.value = 'sample';
+        voice.dispatchEvent(new Event('input'));
         expect(characterService.updateCharacter).toHaveBeenCalledWith(1, jasmine.objectContaining({
             tts_voice_settings: { "plugin:voice-plugin:tts": { voice: "sample" } },
         }));

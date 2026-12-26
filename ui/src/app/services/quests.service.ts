@@ -1,6 +1,7 @@
 import { Injectable } from "@angular/core";
 import { BehaviorSubject, filter, Subject } from "rxjs";
 import { BaseCommand, BaseMessage, TauriService } from "./tauri.service";
+import type { Character } from './character.service';
 
 export interface QuestCatalog {
     version: string;
@@ -8,7 +9,8 @@ export interface QuestCatalog {
     quests: QuestDefinition[];
 }
 
-export interface QuestActor {
+export interface QuestActor extends Partial<Pick<Character, 'tts_voice_settings' | 'tts_postprocessing' |
+    'tts_environment_helmet_effects_var' | 'tts_environment_srv_effects_var' | 'tts_environment_damage_effects_var'>> {
     id: string;
     name: string;
     name_color: string;
@@ -81,6 +83,7 @@ export interface SaveQuestCatalogMessage extends BaseCommand {
     type: "save_quest_catalog";
     data: QuestCatalog;
     removed_ids: string[];
+    disabled_quests: string[];
     activation: Record<string, boolean>;
 }
 
@@ -92,6 +95,7 @@ export interface QuestCatalogMessage extends BaseMessage {
     type: "quest_catalog";
     data: QuestCatalog;
     orphans?: string[];
+    disabled_quests?: string[];
     activation?: Record<string, boolean>;
     error?: string;
     path?: string;
@@ -111,6 +115,7 @@ export class QuestsService {
     private catalogSubject = new BehaviorSubject<QuestCatalog | null>(null);
     public catalog$ = this.catalogSubject.asObservable();
     orphans: string[] = [];
+    disabled = new Set<string>();
     activation = new Map<string, boolean>();
     pendingActivation = new Map<string, boolean>();
     private catalogPathSubject = new BehaviorSubject<string | null>(null);
@@ -145,6 +150,7 @@ export class QuestsService {
                     this.catalogPathSubject.next(message.path || null);
                     if (message.data) {
                         this.orphans = message.orphans ?? [];
+                        this.disabled = new Set(message.disabled_quests ?? []);
                         this.activation = new Map(Object.entries(message.activation ?? {}));
                         this.pendingActivation.clear();
                         this.catalogSubject.next(message.data);
@@ -173,6 +179,7 @@ export class QuestsService {
             timestamp: new Date().toISOString(),
             data: catalog,
             removed_ids,
+            disabled_quests: [...this.disabled],
             activation: Object.fromEntries(this.pendingActivation),
         };
         this.tauriService.send_command(command);

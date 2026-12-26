@@ -2329,7 +2329,7 @@ class PromptGenerator:
             return f"{self.commander_name} is no longer in combat."
         if event_name == 'QuestEvent':
             action = content.get('action')
-            if action in ('play_sound', 'npc_message'):
+            if action in ('play_sound', 'npc_message', 'initialize', 'remove', 'reset'):
                 return None
             quest_title = content.get('quest_title') or content.get('quest_id') or 'Unknown quest'
             if action == 'advance_stage':

@@ -18,7 +18,7 @@ import { MatIconModule } from "@angular/material/icon";
 import { MatInputModule } from "@angular/material/input";
 import { MatSelectModule } from "@angular/material/select";
 import { MatSlideToggle } from "@angular/material/slide-toggle";
-import { MatExpansionModule } from "@angular/material/expansion";
+import { MatMenuModule } from "@angular/material/menu";
 import { MatDialog } from "@angular/material/dialog";
 import { MatSnackBarModule } from "@angular/material/snack-bar";
 import { MatSnackBar } from "@angular/material/snack-bar";
@@ -43,7 +43,9 @@ import {
     AvatarCatalogDialogComponent,
     AvatarCatalogResult,
 } from "../avatar-catalog-dialog/avatar-catalog-dialog.component";
-import { AvatarService } from "../../services/avatar.service";
+import { CharacterAvatarDirective } from '../character-settings/character-avatar.directive';
+import { VoiceKey, VoiceSettingsComponent } from '../character-settings/voice-settings.component';
+import type { Character } from '../../services/character.service';
 import { ConfigService } from "../../services/config.service";
 
 type ConditionValueKind = "string" | "number" | "boolean" | "null";
@@ -62,7 +64,9 @@ const FALLBACK_STAGE_NODE_ID = "__fallback__";
         MatInputModule,
         MatSelectModule,
         MatSlideToggle,
-        MatExpansionModule,
+        MatMenuModule,
+        CharacterAvatarDirective,
+        VoiceSettingsComponent,
         MatSnackBarModule,
         MatTooltipModule,
     ],
@@ -82,6 +86,9 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     loadPending = false;
     lastLoadedAt: string | null = null;
     selectedStageId: string | null = null;
+    showDetails = false;
+    private displayedQuest: QuestDefinition | null = null;
+    @ViewChild('inspector') inspector?: ElementRef<HTMLElement>;
     private network: Network | null = null;
     private networkContainer: HTMLDivElement | null = null;
     private nodes = new DataSet<Node>();
@@ -89,12 +96,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     private subscriptions: Subscription[] = [];
     private layoutPending = false;
     private stageGraphSubscriptions: Subscription[] = [];
-    private collapsedStageKeys = new Set<string>();
-    private collapseInitialized = false;
-    private actorAvatarPreviewUrls = new Map<QuestActor, string>();
     private readonly fontScaleChangeHandler = () => this.updateNetworkScale();
-    questsListExpanded = true;
-    actorsListExpanded = true;
     readonly defaultActorNameColor = "#2196F3";
 
     @ViewChild("stageNetwork") stageNetworkRef?: ElementRef<HTMLDivElement>;
@@ -105,7 +107,6 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         private ngZone: NgZone,
         private dialog: MatDialog,
         private snackBar: MatSnackBar,
-        private avatarService: AvatarService,
     ) {}
 
     ngOnInit(): void {
@@ -119,7 +120,6 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
                 }
                 this.catalog = catalog;
                 this.normalizeActorNameColors(catalog?.actors ?? []);
-                void this.syncActorAvatarPreviews(catalog?.actors ?? []);
                 if (
                     this.selectedQuestId &&
                     !catalog?.quests.some((quest) => quest.id === this.selectedQuestId)
@@ -133,9 +133,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
                 ) {
                     this.selectedActorId = null;
                 }
-                if (catalog && !this.collapseInitialized) {
-                    this.collapseAllStages(catalog);
-                    this.collapseInitialized = true;
+                if (!this.selectedActor && !this.selectedQuest && catalog?.quests.length) {
+                    this.selectQuest(catalog.quests[0].id);
                 }
                 this.scheduleLayout();
             }),
@@ -181,12 +180,6 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         this.stageGraphSubscriptions.forEach((subscription) =>
             subscription.unsubscribe(),
         );
-        this.actorAvatarPreviewUrls.forEach((url) => {
-            if (this.avatarService.isObjectUrl(url)) {
-                URL.revokeObjectURL(url);
-            }
-        });
-        this.actorAvatarPreviewUrls.clear();
         if (this.network) {
             this.network.destroy();
             this.network = null;
@@ -239,8 +232,28 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     selectQuest(questId: string): void {
         this.selectedQuestId = questId;
         this.selectedActorId = null;
-        this.selectedStageId = null;
+        this.selectedStageId = this.selectedQuest?.initial_stage_id ?? null;
+        this.showDetails = !this.selectedStageId;
+        this.inspector?.nativeElement.scrollTo(0, 0);
         this.scheduleLayout();
+    }
+
+    selectStage(id: string, focus = false): void {
+        this.showDetails = false;
+        this.selectedStageId = id;
+        this.inspector?.nativeElement.scrollTo(0, 0);
+        if (this.nodes.get(id)) {
+            this.network?.selectNodes([id]);
+            if (focus) this.network?.focus(id, { scale: 1, animation: { duration: 200, easingFunction: 'easeInOutQuad' } });
+        } else {
+            this.network?.unselectAll();
+        }
+    }
+
+    zoom(factor?: number): void {
+        if (!this.network) return;
+        if (!factor) this.network.fit();
+        else this.network.moveTo({ scale: Math.max(0.1, Math.min(3, this.network.getScale() * factor)) });
     }
 
     selectActor(actorId: string): void {
@@ -259,8 +272,17 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     }
 
     onQuestIdChange(quest: QuestDefinition): void {
-        if (this.selectedQuest === quest) {
-            this.selectedQuestId = quest.id;
+        if (this.selectedQuestId && this.questsService.disabled.delete(this.selectedQuestId)) {
+            this.questsService.disabled.add(quest.id);
+        }
+        this.selectedQuestId = quest.id;
+    }
+
+    setEnabled(id: string, enabled: boolean): void {
+        if (enabled) this.questsService.disabled.delete(id);
+        else {
+            this.questsService.disabled.add(id);
+            this.questsService.pendingActivation.delete(id);
         }
     }
 
@@ -313,8 +335,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         this.catalog.quests = [...this.catalog.quests, newQuest];
         this.selectedQuestId = newQuest.id;
         this.selectedActorId = null;
-        this.selectedStageId = null;
-        this.collapseStagesForQuest(newQuest);
+        this.selectedStageId = newQuest.initial_stage_id ?? null;
+        this.showDetails = true;
         this.scheduleLayout();
     }
 
@@ -327,9 +349,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         this.exportSelection.delete(removed);
         this.catalog.quests.splice(index, 1);
         if (removed?.id === this.selectedQuestId) {
-            this.selectedQuestId =
-                this.catalog.quests[0]?.id ?? null;
-            this.selectedStageId = null;
+            this.selectQuest(this.catalog.quests[0]?.id ?? '');
         }
         this.scheduleLayout();
     }
@@ -353,11 +373,6 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             return;
         }
         const removedActor = this.catalog.actors[index];
-        const previousUrl = this.actorAvatarPreviewUrls.get(removedActor);
-        if (previousUrl) {
-            URL.revokeObjectURL(previousUrl);
-            this.actorAvatarPreviewUrls.delete(removedActor);
-        }
         this.catalog.actors.splice(index, 1);
         if (removedActor.id === this.selectedActorId) {
             this.selectedActorId = this.catalog.actors[0]?.id ?? null;
@@ -368,10 +383,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         const newStage = this.createStage(quest);
         quest.stages = [...quest.stages, newStage];
         this.ensureInitialStageId(quest);
-        const collapseKey = this.getStageCollapseKey(quest.id, newStage.id);
-        if (collapseKey) {
-            this.collapsedStageKeys.add(collapseKey);
-        }
+        this.selectedStageId = newStage.id;
+        this.showDetails = false;
         this.scheduleLayout();
     }
 
@@ -379,12 +392,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         const removedStageId = quest.stages[index]?.id;
         quest.stages.splice(index, 1);
         this.ensureInitialStageId(quest);
-        const collapseKey = this.getStageCollapseKey(quest.id, removedStageId);
-        if (collapseKey) {
-            this.collapsedStageKeys.delete(collapseKey);
-        }
         if (removedStageId && removedStageId === this.selectedStageId) {
-            this.selectedStageId = null;
+            this.selectedStageId = quest.initial_stage_id ?? null;
         }
         this.scheduleLayout();
     }
@@ -611,17 +620,6 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         condition.value = rawValue;
     }
 
-    getStageColumns(quest: QuestDefinition): QuestStage[][] {
-        return this.buildStageGraph(quest).columns;
-    }
-
-    getStageDistance(quest: QuestDefinition, stageId?: string): number | null {
-        if (!stageId) {
-            return null;
-        }
-        return this.buildStageGraph(quest).distances.get(stageId) ?? null;
-    }
-
     getStageById(
         quest: QuestDefinition,
         stageId?: string,
@@ -673,51 +671,13 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         return links;
     }
 
-    isLoopback(
-        quest: QuestDefinition,
-        fromStageId?: string,
-        targetStageId?: string,
-    ): boolean {
-        if (!fromStageId || !targetStageId) {
-            return false;
-        }
-        const fromDistance = this.getStageDistance(quest, fromStageId);
-        const targetDistance = this.getStageDistance(quest, targetStageId);
-        if (fromDistance === null || targetDistance === null) {
-            return false;
-        }
-        return targetDistance <= fromDistance;
-    }
-
-    isStageCollapsed(questId: string | null | undefined, stageId: string): boolean {
-        const key = this.getStageCollapseKey(questId, stageId);
-        return key ? this.collapsedStageKeys.has(key) : false;
-    }
-
-    toggleStageCollapsed(questId: string | null | undefined, stageId: string): void {
-        const key = this.getStageCollapseKey(questId, stageId);
-        if (!key) {
-            return;
-        }
-        if (this.collapsedStageKeys.has(key)) {
-            this.collapsedStageKeys.delete(key);
-        } else {
-            this.collapsedStageKeys.add(key);
-        }
-        this.scheduleLayout();
-    }
-
-    private buildStageGraph(quest: QuestDefinition): {
-        columns: QuestStage[][];
-        distances: Map<string, number>;
-    } {
+    private stageLevels(quest: QuestDefinition): Map<string, number> {
         const stageMap = new Map<string, QuestStage>();
         quest.stages.forEach((stage) => stageMap.set(stage.id, stage));
         const distances = new Map<string, number>();
-        const columns: QuestStage[][] = [];
         const startStage = this.getQuestStartStage(quest);
         if (!startStage) {
-            return { columns, distances };
+            return distances;
         }
         const queue: string[] = [startStage.id];
         distances.set(startStage.id, 0);
@@ -752,42 +712,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             }
         }
 
-        const maxDistance = Math.max(
-            ...Array.from(distances.values()),
-            0,
-        );
-        for (let i = 0; i <= maxDistance; i += 1) {
-            columns.push([]);
-        }
-        for (const stage of quest.stages) {
-            const distance = distances.get(stage.id) ?? 0;
-            columns[distance].push(stage);
-        }
-
-        return { columns, distances };
-    }
-
-    private getStageCollapseKey(
-        questId?: string | null,
-        stageId?: string | null,
-    ): string | null {
-        if (!questId || !stageId) {
-            return null;
-        }
-        return `${questId}:${stageId}`;
-    }
-
-    private collapseStagesForQuest(quest: QuestDefinition): void {
-        quest.stages.forEach((stage) => {
-            const key = this.getStageCollapseKey(quest.id, stage.id);
-            if (key) {
-                this.collapsedStageKeys.add(key);
-            }
-        });
-    }
-
-    private collapseAllStages(catalog: QuestCatalog): void {
-        catalog.quests.forEach((quest) => this.collapseStagesForQuest(quest));
+        return distances;
     }
 
     private replaceActorReferences(previousId: string, nextId: string): void {
@@ -795,7 +720,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             return;
         }
         for (const quest of this.catalog.quests) {
-            for (const stage of quest.stages) {
+            for (const stage of [...quest.stages, this.ensureFallbackStage(quest)]) {
                 for (const step of stage.plan ?? []) {
                     for (const action of step.actions ?? []) {
                         if (action.actor_id === previousId) {
@@ -852,9 +777,9 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
                     hierarchical: {
                         direction: "UD",
                         sortMethod: "directed",
-                        levelSeparation: 160 * fontScale,
-                        nodeSpacing: 220 * fontScale,
-                        treeSpacing: 260 * fontScale,
+                        levelSeparation: 144 * fontScale,
+                        nodeSpacing: 288 * fontScale,
+                        treeSpacing: 300 * fontScale,
                         blockShifting: true,
                         edgeMinimization: true,
                         parentCentralization: true,
@@ -869,55 +794,19 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
                         bottom: 8 * fontScale,
                         left: 8 * fontScale,
                     },
+                    widthConstraint: { minimum: 208 * fontScale, maximum: 224 * fontScale },
                     color: {
-                        background: "rgba(32, 32, 32, 0.9)",
-                        border: "rgba(70, 70, 70, 0.9)",
-                        highlight: {
-                            background: "#ffa724",
-                            border: "#ffa724",
-                        },
-                        hover: {
-                            background: "#ffa724",
-                            border: "#ffa724",
-                        },
+                        background: '#161f26', border: '#465765',
+                        highlight: { background: '#382312', border: '#ff8b31' },
+                        hover: { background: '#202f39', border: '#80d1d9' },
                     },
-                    font: { color: "#f0f0f0", size: 12 * fontScale },
-                    chosen: {
-                        node: (
-                            _values: any,
-                            _id: string | number,
-                            _selected: boolean,
-                            _hovering: boolean,
-                        ) => {
-                            _values.color = "#ffa724";
-                            _values.borderColor = "#ffa724";
-                        },
-                        label: (
-                            values: { color?: string },
-                            _id: string | number,
-                            _selected: boolean,
-                            _hovering: boolean,
-                        ) => {
-                            values.color = "#000000";
-                        },
-                    },
-                    widthConstraint: { maximum: 220 * fontScale },
+                    font: { face: 'Segoe UI', color: '#edf4f8', size: 14 * fontScale },
+                    shapeProperties: { borderRadius: 6 },
                 },
                 edges: {
-                    arrows: { to: { enabled: true, scaleFactor: 0.7 } },
-                    color: { color: "rgba(126, 224, 129, 0.7)" },
-                    smooth: {
-                        enabled: true,
-                        type: "cubicBezier",
-                        forceDirection: "vertical",
-                        roundness: 0.3,
-                    },
-                    font: {
-                        color: "rgba(126, 224, 129, 0.9)",
-                        size: 11 * fontScale,
-                        strokeWidth: 3 * fontScale,
-                        strokeColor: "rgba(20, 35, 24, 0.8)",
-                    },
+                    arrows: { to: { enabled: true, scaleFactor: 0.6 } },
+                    color: { color: '#5599a5', highlight: '#ff963f' },
+                    font: { face: 'Segoe UI', size: 12 * fontScale, color: '#90dce6', background: '#0a1116', strokeWidth: 0 },
                 },
                 interaction: {
                     hover: true,
@@ -930,7 +819,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             (params: { nodes: Array<string | number> }) => {
             const [nodeId] = params.nodes;
             this.ngZone.run(() => {
-                this.selectedStageId = nodeId ? String(nodeId) : null;
+                if (nodeId) this.selectStage(String(nodeId));
+                else if (this.selectedStageId && this.nodes.get(this.selectedStageId)) this.network?.selectNodes([this.selectedStageId]);
             });
             },
         );
@@ -939,6 +829,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     private refreshNetwork(): void {
         const quest = this.selectedQuest;
         if (!quest) {
+            this.displayedQuest = null;
             this.nodes.clear();
             this.edges.clear();
             if (this.network) {
@@ -950,87 +841,48 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             return;
         }
 
-        const fontScale = this.getFontScale();
-        const graph = this.buildStageGraph(quest);
+        const levels = this.stageLevels(quest);
         const fallbackStage = this.ensureFallbackStage(quest);
-        const maxLevel = Math.max(...Array.from(graph.distances.values()), 0);
-        const nodes: Node[] = [
-            ...quest.stages.map((stage) => ({
-                id: stage.id,
-                label: stage.description || stage.id,
-                level: graph.distances.get(stage.id) ?? 0,
-            })),
-            {
-                id: FALLBACK_STAGE_NODE_ID,
-                label: `${fallbackStage.description || "Fallback"}\n(Fallback)`,
-                level: 0,
-                x: (maxLevel + 1) * 280 * fontScale,
-                fixed: { x: true, y: false },
-            },
-        ];
+        const nodes: Node[] = quest.stages.map((stage, index) => ({
+            id: stage.id,
+            label: `${String(index + 1).padStart(2, '0')}  ${stage.id === quest.initial_stage_id ? 'START' : 'STAGE'}\n${stage.description || stage.id}`,
+            level: levels.get(stage.id),
+        }));
+        const links = this.getAdvanceStageLinks(fallbackStage);
+        if (links.length) nodes.push({ id: FALLBACK_STAGE_NODE_ID, label: 'Fallback', level: 0 });
         const edges: Edge[] = [];
-
-        let edgeIndex = 0;
-        for (const stage of quest.stages) {
+        for (const node of nodes) {
+            const stage = quest.stages.find(s => s.id === node.id) ?? fallbackStage;
             for (const link of this.getAdvanceStageLinks(stage)) {
-                if (!this.getStageById(quest, link.targetId)) {
-                    continue;
-                }
-                const loopback = this.isLoopback(quest, stage.id, link.targetId);
-                const edgeColor = loopback
-                    ? "rgba(120, 170, 255, 0.85)"
-                    : "rgba(126, 224, 129, 0.7)";
-                edges.push({
-                    id: `edge-${edgeIndex += 1}`,
-                    from: stage.id,
-                    to: link.targetId,
-                    label: link.label || undefined,
-                    arrows: { to: { enabled: true, scaleFactor: 0.7 } },
-                    color: {
-                        color: edgeColor,
-                    },
-                    font: {
-                        color: loopback
-                            ? "rgba(170, 200, 255, 0.95)"
-                            : "rgba(126, 224, 129, 0.9)",
-                        size: 11 * fontScale,
-                        strokeWidth: 3 * fontScale,
-                        strokeColor: "rgba(20, 35, 24, 0.8)",
-                    },
-                    smooth: loopback
-                        ? { enabled: true, type: "curvedCW", roundness: 0.35 }
-                        : { enabled: true, type: "cubicBezier", roundness: 0.2 },
+                if (!levels.has(link.targetId)) continue;
+                const loop = levels.get(link.targetId)! <= (node.level ?? 0);
+                if (edges.some(edge => edge.from === node.id && edge.to === link.targetId)) continue;
+                edges.push({ from: node.id, to: link.targetId,
+                    label: loop ? undefined : link.label.slice(0, 32),
+                    dashes: loop, smooth: loop ? { enabled: true, type: 'curvedCW', roundness: 0.8 } : false,
+                    color: loop ? { color: '#596c7a', highlight: '#7499aa' } : undefined,
                 });
             }
         }
-        for (const link of this.getAdvanceStageLinks(fallbackStage)) {
-            if (!this.getStageById(quest, link.targetId)) {
-                continue;
-            }
-            edges.push({
-                id: `edge-${edgeIndex += 1}`,
-                from: FALLBACK_STAGE_NODE_ID,
-                to: link.targetId,
-                label: link.label || undefined,
-                arrows: { to: { enabled: true, scaleFactor: 0.7 } },
-                color: {
-                    color: "rgba(255, 180, 90, 0.8)",
-                },
-                font: {
-                    color: "rgba(255, 210, 150, 0.95)",
-                    size: 11 * fontScale,
-                    strokeWidth: 3 * fontScale,
-                    strokeColor: "rgba(35, 22, 8, 0.8)",
-                },
-                smooth: { enabled: true, type: "cubicBezier", roundness: 0.2 },
-            });
-        }
-        this.nodes.clear();
+        if (new Set(nodes.map(n => n.id)).size !== nodes.length) return;
+        const sameMap = this.displayedQuest === quest;
+        const view = { position: this.network.getViewPosition(), scale: this.network.getScale() };
+        const id = this.selectedStageId;
+        const focus = id && !this.nodes.get(id);
         this.edges.clear();
+        this.nodes.clear();
         this.nodes.add(nodes);
         this.edges.add(edges);
         this.network.setData({ nodes: this.nodes, edges: this.edges });
-        this.network.fit({ animation: false });
+        this.displayedQuest = quest;
+        if (sameMap) this.network.moveTo(view);
+        if (id && this.nodes.get(id)) {
+            this.network.selectNodes([id]);
+            if (focus || !sameMap) {
+                const offset = !sameMap ? Math.min(0, 76 - this.networkContainer!.clientHeight / 2) : 0;
+                this.network.focus(id, { scale: 1, offset: { x: 0, y: offset } });
+            }
+        }
     }
 
     private getFontScale(): number {
@@ -1041,30 +893,9 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         if (!this.network) {
             return;
         }
-        const fontScale = this.getFontScale();
-        this.network.setOptions({
-            layout: {
-                hierarchical: {
-                    levelSeparation: 160 * fontScale,
-                    nodeSpacing: 220 * fontScale,
-                    treeSpacing: 260 * fontScale,
-                },
-            },
-            nodes: {
-                margin: {
-                    top: 8 * fontScale,
-                    right: 8 * fontScale,
-                    bottom: 8 * fontScale,
-                    left: 8 * fontScale,
-                },
-                font: { size: 12 * fontScale },
-                widthConstraint: { maximum: 220 * fontScale },
-            },
-            edges: {
-                font: { size: 11 * fontScale, strokeWidth: 3 * fontScale },
-            },
-        });
-        this.refreshNetwork();
+        this.network.destroy();
+        this.network = null;
+        this.scheduleLayout();
     }
 
     private getAdvanceStageLabel(step: QuestPlanStep): string {
@@ -1072,22 +903,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         if (!conditions.length) {
             return "";
         }
-        return conditions
-            .map((condition) => this.formatConditionValue(condition.value))
-            .join(" & ");
-    }
-
-    private formatConditionValue(value: unknown): string {
-        if (value === null) {
-            return "null";
-        }
-        if (value === undefined) {
-            return "";
-        }
-        if (typeof value === "string") {
-            return value;
-        }
-        return JSON.stringify(value);
+        const trigger = conditions.find(condition => condition.path === 'event') ?? conditions[0];
+        return String(trigger.value ?? '');
     }
 
     private ensureFallbackStage(quest: QuestDefinition): QuestFallbackStage {
@@ -1123,6 +940,25 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         this.closeRequested.emit();
     }
 
+    actorVoice(actor: QuestActor): Partial<Character> {
+        const provider = actor.tts_provider || this.configService.getCurrentConfig()?.tts_provider;
+        const settings = { ...actor.tts_voice_settings };
+        if (actor.voice && provider) settings[provider] = { voice: actor.voice, ...settings[provider] };
+        return { tts_voice_settings: settings, tts_speed: String(actor.tts_speed ?? 1),
+            tts_postprocessing: actor.tts_postprocessing,
+            tts_environment_helmet_effects_var: actor.tts_environment_helmet_effects_var ?? false,
+            tts_environment_srv_effects_var: actor.tts_environment_srv_effects_var ?? false,
+            tts_environment_damage_effects_var: actor.tts_environment_damage_effects_var ?? false };
+    }
+
+    updateActorVoice(actor: QuestActor, change: { key: VoiceKey; value: Character[VoiceKey] }): void {
+        if (change.key === 'tts_speed') {
+            actor.tts_speed = change.value ? Number(change.value) : null;
+            return;
+        }
+        Object.assign(actor, { [change.key]: change.value });
+    }
+
     openActorAvatarCatalog(actor: QuestActor): void {
         const dialogRef = this.dialog.open(AvatarCatalogDialogComponent, {
             width: "53.125rem",
@@ -1134,31 +970,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
                 return;
             }
             actor.avatar_url = result.avatarPath || "";
-            void this.updateActorAvatarPreview(actor);
         });
-    }
-
-    getActorAvatarPreviewUrl(actor: QuestActor): string {
-        if (!actor.avatar_url) {
-            return "";
-        }
-        if (!this.avatarService.isAbsoluteFilePath(actor.avatar_url)) {
-            return actor.avatar_url;
-        }
-        return this.actorAvatarPreviewUrls.get(actor) ?? "";
-    }
-
-    private async syncActorAvatarPreviews(actors: QuestActor[]): Promise<void> {
-        const actorSet = new Set(actors);
-        for (const [actor, existingUrl] of this.actorAvatarPreviewUrls.entries()) {
-            if (!actorSet.has(actor)) {
-                if (this.avatarService.isObjectUrl(existingUrl)) {
-                    URL.revokeObjectURL(existingUrl);
-                }
-                this.actorAvatarPreviewUrls.delete(actor);
-            }
-        }
-        await Promise.all(actors.map((actor) => this.updateActorAvatarPreview(actor)));
     }
 
     private normalizeActorNameColors(actors: QuestActor[]): void {
@@ -1169,56 +981,6 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             ) {
                 actor.name_color = this.defaultActorNameColor;
             }
-        }
-    }
-
-    private async updateActorAvatarPreview(actor: QuestActor): Promise<void> {
-        const existingUrl = this.actorAvatarPreviewUrls.get(actor);
-        const avatarPath = actor.avatar_url;
-        if (!avatarPath) {
-            if (existingUrl) {
-                if (this.avatarService.isObjectUrl(existingUrl)) {
-                    URL.revokeObjectURL(existingUrl);
-                }
-                this.actorAvatarPreviewUrls.delete(actor);
-            }
-            return;
-        }
-        if (!this.avatarService.isAbsoluteFilePath(avatarPath)) {
-            if (existingUrl) {
-                if (this.avatarService.isObjectUrl(existingUrl)) {
-                    URL.revokeObjectURL(existingUrl);
-                }
-                this.actorAvatarPreviewUrls.delete(actor);
-            }
-            return;
-        }
-        try {
-            const avatarUrl = await this.avatarService.getAvatar(avatarPath);
-            if (!avatarUrl) {
-                if (existingUrl) {
-                    if (this.avatarService.isObjectUrl(existingUrl)) {
-                        URL.revokeObjectURL(existingUrl);
-                    }
-                    this.actorAvatarPreviewUrls.delete(actor);
-                }
-                return;
-            }
-            if (existingUrl && existingUrl !== avatarUrl && this.avatarService.isObjectUrl(existingUrl)) {
-                URL.revokeObjectURL(existingUrl);
-            }
-            this.actorAvatarPreviewUrls.set(actor, avatarUrl);
-        } catch (error) {
-            if (existingUrl) {
-                if (this.avatarService.isObjectUrl(existingUrl)) {
-                    URL.revokeObjectURL(existingUrl);
-                }
-                this.actorAvatarPreviewUrls.delete(actor);
-            }
-            this.snackBar.open("Failed to load actor avatar", "Dismiss", {
-                duration: 3000,
-            });
-            console.error("Error loading actor avatar:", error);
         }
     }
 }

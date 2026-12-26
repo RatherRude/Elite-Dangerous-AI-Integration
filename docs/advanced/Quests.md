@@ -219,13 +219,17 @@ When you save, the editor checks that everything is in order. If it fails, read 
 
 Check one or more quests and click **Export**. The `.edquest` file contains the selected quests, quests linked by `set_active` (including fallback actions), their actors, local avatars and audio clips. Progress stays on your machine.
 
-**Import** adds a preview to the editor. Matching IDs get a numeric suffix and links are updated within the copy. Review the quests, then click **Save** to install or **Reload** to discard changes. Media is copied into `quests/avatars` and `quests/audio` at import. A voice entered in the editor is tied to your current TTS provider. Other providers use their default voice. Leave speed blank for the default.
+**Import** adds a preview to the editor. Matching IDs get a numeric suffix and links are updated within the copy. Review the quests, then click **Save** to install or **Reload** to discard changes. Media is copied into `quests/avatars` and `quests/audio` at import.
+
+Select an actor and open **Voice & processing** to set provider-specific voices, speed, volume, voice effects and optional environment effects. These settings travel with the actor. If your provider has no saved voice for that actor, it uses its default. **Test voice** is available while configuring the app. **Play Sound** uses the recorded clip directly.
 
 ### Progress and cleanup
 
-The bundled `quests.yaml` provides defaults. Your edits and imported definitions are saved alongside the application database in `quests/quests.yaml`. SQLite remembers stage and activation changes across restarts and catalog updates. **Active on start** sets the initial state for new saves. For an existing save, toggle **Active now** and save to resume or pause at the current stage.
+The bundled `quests.yaml` provides defaults. Your edits and imported definitions are saved alongside the application database in `quests/quests.yaml`. The event log and its Quests projection preserve stage and activation changes across restarts and catalog updates. **Active on start** sets the initial state for new saves. For an existing save, toggle **Active now** and save to resume or pause at the current stage.
 
-Removing a quest and saving asks you to confirm deletion of its progress. If a definition goes missing outside the editor, progress is retained. Restore the original ID to resume, or use **Save & clear orphaned saves** to review and delete missing IDs. Keep stage IDs stable when editing a live quest.
+Turn off **Enabled** in **Quest details** and save to block all triggers, including linked quests. Re-enabling restores the previous stage and activation. This preference lives in `disabled_quests` in the user YAML and stays local when you export.
+
+Removing a quest and saving asks you to confirm deletion of its progress. If a definition goes missing outside the editor, progress is retained. Restore the original ID to resume, or use **Save & clear orphaned saves** in the toolbar menu to review and delete missing IDs. Keep stage IDs stable when editing a live quest.
 
 ### "Quest feels stuck" after I changed it
 

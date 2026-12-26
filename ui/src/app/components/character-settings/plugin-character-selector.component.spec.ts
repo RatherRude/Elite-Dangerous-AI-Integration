@@ -30,9 +30,12 @@ describe('Plugin speaker selection', () => {
                 imports: [page, NoopAnimationsModule],
                 providers: [
                     ConfigService,
-                    { provide: TauriService, useValue: { output$, getOverlayRuntimeInfo: async () => null } },
+                    { provide: TauriService, useValue: {
+                        output$, runMode$: of('configuring'), buildInfo: { channel: 'stable' },
+                        availableUpdate$: of(null), getOverlayRuntimeInfo: async () => null,
+                    } },
                     { provide: CharacterService, useValue: {
-                        character$: of(primary), characterList$: of(characters), setActiveCharacter,
+                        character$: of(primary), characterList$: of(characters), setActiveCharacter, getCurrentCharacter: () => primary,
                         avatarUrl$: of('assets/cn_avatar_default.png'), avatarMime$: of('image/png'), getAvatarUrl: () => 'assets/cn_avatar_default.png',
                     } },
                     { provide: MatDialog, useValue: { open } },
@@ -50,7 +53,8 @@ describe('Plugin speaker selection', () => {
             output$.next({ type: 'config', config: { characters, active_character_index: 0, tts_provider: 'none' } });
             fixture.detectChanges();
             const profile = {
-                plugin_guid: 'edcp', plugin_character_id: 'default', active: true,
+                // General Settings shows a roster instead of the selector with multiple active speakers.
+                plugin_guid: 'edcp', plugin_character_id: 'default', active: page === CharacterSettingsComponent,
                 settings_config: [{ key: 'commentary', label: 'Commentary', fields: [
                     { key: 'read_commentary', type: 'toggle', label: 'Read EDCoPilot messages aloud', default_value: false },
                 ] }],
@@ -91,7 +95,7 @@ describe('Plugin speaker selection', () => {
                     expect(root.textContent).toContain('Read EDCoPilot messages aloud');
                     await checkVoiceEffects();
                     const input = root.querySelector<HTMLInputElement>('#character-creation .character-edit-header input')!;
-                    expect(root.querySelector('input[type=color]')).toBeNull();
+                    expect(root.querySelector<HTMLInputElement>('input[type=color]')?.value).toBe(edcp.color);
                     expect(root.textContent).toContain('Voice & processing');
                     expect(root.textContent).toContain('Voice FX');
                     expect(root.textContent).toContain('Helmet effects on foot');
@@ -134,15 +138,6 @@ describe('Plugin speaker selection', () => {
                 fixture.detectChanges();
                 expect(edit()).toBeNull();
                 expect(root.textContent).not.toContain('Plugin Characters');
-                output$.next({ type: 'config', config: { characters, active_character_index: 2, tts_provider: 'none' } });
-                fixture.detectChanges();
-                root.querySelector<HTMLButtonElement>('.character-buttons button')!.click();
-                fixture.detectChanges();
-                await checkVoiceEffects();
-                root.querySelector<HTMLButtonElement>('.character-buttons button')!.click();
-                fixture.detectChanges();
-                expect(root.querySelector('#character-creation')).toBeNull();
-                output$.next({ type: 'config', config: { characters, active_character_index: 0, tts_provider: 'none' } });
             }
             const current = await loader.getHarness(MatSelectHarness);
             expect(await current.getValueText()).toContain('COVAS');

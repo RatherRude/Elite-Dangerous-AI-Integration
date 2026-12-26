@@ -49,6 +49,21 @@
         },
         "tts_provider": { "type": "string" },
         "tts_speed": { "type": ["number", "null"], "minimum": 0.5, "maximum": 2 },
+        "tts_voice_settings": {
+          "type": "object",
+          "additionalProperties": { "type": "object" }
+        },
+        "tts_postprocessing": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "volume": { "type": "number", "minimum": 0, "maximum": 2 },
+            "effects": { "type": "object", "additionalProperties": { "type": "object" } }
+          }
+        },
+        "tts_environment_helmet_effects_var": { "type": "boolean" },
+        "tts_environment_srv_effects_var": { "type": "boolean" },
+        "tts_environment_damage_effects_var": { "type": "boolean" },
         "avatar_url": {
           "type": "string",
           "description": "Local avatar path, or a relative avatar asset in a quest archive."

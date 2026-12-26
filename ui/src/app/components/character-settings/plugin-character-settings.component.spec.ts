@@ -9,6 +9,7 @@ import { ChatService } from '../../services/chat.service';
 import { ConfigService, PluginCharacter } from '../../services/config.service';
 import { ConfirmationDialogService } from '../../services/confirmation-dialog.service';
 import { CharacterSettingsComponent } from './character-settings.component';
+import { VoiceSettingsComponent } from './voice-settings.component';
 import { AvatarCatalogDialogComponent } from '../avatar-catalog-dialog/avatar-catalog-dialog.component';
 import { CrewRosterComponent } from '../crew-roster/crew-roster.component';
 import { ToggleSetting } from '../../services/plugin-settings';
@@ -115,7 +116,8 @@ describe('Plugin character editor', () => {
         await component.setCharacterProperty('tts_voice_settings', {
             'plugin:tts-plugin:tts': { voice: 'echo' },
         });
-        await component.applyVoiceEffectPreset('reverb', 'small-room');
+        fixture.detectChanges();
+        await fixture.debugElement.query(By.directive(VoiceSettingsComponent)).componentInstance.applyVoiceEffectPreset('reverb', 'small-room');
         component.editingPlugin!.setSetting('read_commentary', true);
         component.editingPlugin!.setSetting('react_to_commentary', true);
         await component.saveCharacters();
@@ -135,7 +137,8 @@ describe('Plugin character editor', () => {
         component.editCharacter(pluginCharacters$.value[0]);
         component.config!.tts_provider = 'plugin:tts-plugin:tts';
         component.pluginTTSProviders = [{ plugin_guid: 'tts-plugin', id: 'tts', kind: 'tts', label: 'Test TTS', is_builtin: false, settings_config: [], voice_settings_config: [] }];
-        await component.setVoiceSettingValue('voice', 'own-voice');
+        fixture.detectChanges();
+        await fixture.debugElement.query(By.directive(VoiceSettingsComponent)).componentInstance.setVoiceSettingValue('voice', 'own-voice');
         await component.saveCharacters();
         expect(configService.updatePluginCharacter.calls.mostRecent().args[2].tts_voice_settings)
             .toEqual({ 'plugin:tts-plugin:tts': { voice: 'own-voice' } });
