@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -13,16 +14,25 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+import plugins.CovasLabsPlugin as covaslabs_module
 import plugins.CovasPluginHostBase as base_module
 from lib.Models import LLMError
 from lib.PluginBase import PluginManifest
 from lib.PluginManager import PluginManager
 from lib.PluginSettingDefinitions import resolve_voice_settings, settings_fields
+from plugins.CovasLabsPlugin import (
+    COVASLABS_API_URL,
+    COVASLABS_PLUGIN_GUID,
+    CovasLabsPlugin,
+)
 from plugins.CovasPluginHostBase import (
+    CovasEdgeAuthClient,
     CovasPluginHostBasePlugin,
     CovasPluginHostEmbeddingModel,
     CovasPluginHostSTTModel,
     CovasPluginHostTTSModel,
+    REFRESH_WINDOW_SEC,
+    has_leading_zero_bits,
 )
 from plugins.CovasPluginHostPlugin import (
     COVAS_PLUGIN_HOST_DEFAULT_URL,
@@ -172,6 +182,7 @@ def setting_keys(plugin: Any) -> set[str]:
 @pytest.fixture
 def isolated_appdata(tmp_path, monkeypatch):
     monkeypatch.setattr(base_module, "get_cn_appdata_path", lambda: str(tmp_path))
+    monkeypatch.setattr(covaslabs_module, "get_cn_appdata_path", lambda: str(tmp_path))
     return tmp_path
 
 
@@ -206,7 +217,7 @@ def fake_scheduler(monkeypatch):
     return now, timers, workers
 
 
-def test_plugin_host_is_registered_as_builtin_without_ui_clutter(isolated_appdata, monkeypatch) -> None:
+def test_both_plugins_are_registered_as_builtin_and_share_base(isolated_appdata, monkeypatch) -> None:
     import lib.PluginManager as manager_module
 
     monkeypatch.setattr(manager_module, "emit_message", lambda *args, **kwargs: None)
@@ -216,33 +227,68 @@ def test_plugin_host_is_registered_as_builtin_without_ui_clutter(isolated_appdat
     manager.register_settings()
 
     assert COVAS_PLUGIN_HOST_PLUGIN_GUID in manager.builtin_plugin_guids
+    assert COVASLABS_PLUGIN_GUID in manager.builtin_plugin_guids
+
     host_plugin = manager.plugin_list[COVAS_PLUGIN_HOST_PLUGIN_GUID]
+    labs_plugin = manager.plugin_list[COVASLABS_PLUGIN_GUID]
     assert isinstance(host_plugin, CovasPluginHostBasePlugin)
+    assert isinstance(labs_plugin, CovasPluginHostBasePlugin)
+    # No cluttered separate Plugin Settings tabs.
     assert host_plugin.settings_config is None
+    assert labs_plugin.settings_config is None
 
-    for kind in ("stt", "tts", "embedding"):
-        provider = manager.get_plugin_provider(COVAS_PLUGIN_HOST_PLUGIN_GUID, kind)
-        assert provider is not None
-        assert provider["label"] == "COVAS Plugin Host"
-        assert provider["is_builtin"] is True
-        assert provider["slots"] == [kind]
-        field_types = [f["type"] for f in settings_fields(provider["settings_config"][0]["fields"])]
-        assert "notification" not in field_types
-        assert "button" not in field_types
+    for guid, expected_label in (
+        (COVAS_PLUGIN_HOST_PLUGIN_GUID, "COVAS Plugin Host"),
+        (COVASLABS_PLUGIN_GUID, "COVASLabs"),
+    ):
+        for kind in ("stt", "tts", "embedding"):
+            provider = manager.get_plugin_provider(guid, kind)
+            assert provider is not None
+            assert provider["label"] == expected_label
+            assert provider["is_builtin"] is True
+            assert provider["slots"] == [kind]
+            # No noisy status notifications or refresh buttons while healthy.
+            field_types = [f["type"] for f in settings_fields(provider["settings_config"][0]["fields"])]
+            assert "notification" not in field_types
+            assert "button" not in field_types
 
 
-def test_plugin_host_config_and_no_hardcoded_models(isolated_appdata) -> None:
+def test_covaslabs_has_no_hardcoded_models_and_fixed_edge_url(isolated_appdata) -> None:
+    assert COVASLABS_API_URL == "https://covaslabs-edge-router.git-419.workers.dev"
+
+    labs = CovasLabsPlugin(manifest(COVASLABS_PLUGIN_GUID, "COVASLabs Plugin"))
     host = CovasPluginHostPlugin(manifest(COVAS_PLUGIN_HOST_PLUGIN_GUID, "COVAS Plugin Host Plugin"))
 
-    assert {"endpoint", "api_key", "tts_model", "stt_model", "embedding_model"} <= setting_keys(host)
-    for provider in host.model_providers or []:
-        model_field = next(
-            f for f in settings_fields(provider["settings_config"][0]["fields"])
-            if f["key"].endswith("_model")
-        )
-        assert model_field["default_value"] == ""
-        assert model_field["select_options"] == []
+    labs_keys = setting_keys(labs)
+    assert "endpoint" not in labs_keys
+    assert "api_key" not in labs_keys
+    assert {"tts_model", "stt_model", "embedding_model"} <= labs_keys
 
+    # Neither plugin hardcodes any models before the catalog is fetched.
+    for plugin in (labs, host):
+        for provider in plugin.model_providers or []:
+            model_field = next(
+                f for f in settings_fields(provider["settings_config"][0]["fields"])
+                if f["key"].endswith("_model")
+            )
+            assert model_field["default_value"] == ""
+            assert model_field["select_options"] == []
+
+    # COVASLabs ignores stale endpoint overrides and uses its fixed edge URL.
+    labs_tts = labs.create_model(
+        "tts",
+        {
+            "endpoint": "https://evil.example",
+            "tts_endpoint": "https://evil.example",
+            "tts_model": "any-plugin/any-tts",
+        },
+    )
+    assert isinstance(labs_tts, CovasPluginHostTTSModel)
+    assert labs_tts.base_url == COVASLABS_API_URL
+    assert labs_tts.model_name == "any-plugin/any-tts"
+    assert labs_tts.provider_name == "covaslabs"
+
+    # Self-hosted Plugin Host honors custom endpoint & optional API key.
     host_tts = host.create_model(
         "tts",
         {"endpoint": "http://10.0.0.5:8000/", "api_key": "my-jwt", "tts_model": "pocket-tts/pocket-tts"},
@@ -256,6 +302,82 @@ def test_plugin_host_config_and_no_hardcoded_models(isolated_appdata) -> None:
     host_anon = host.create_model("tts", {"tts_model": "phonon-tts/phonon-tts"})
     assert host_anon.base_url == COVAS_PLUGIN_HOST_DEFAULT_URL
     assert "Authorization" not in host_anon.token_provider.get_headers()
+
+
+def test_selecting_covaslabs_auto_registers_and_loads_catalog_once(
+    isolated_appdata, fake_scheduler, monkeypatch
+) -> None:
+    import lib.PluginManager as manager_module
+
+    now, timers, workers = fake_scheduler
+    monkeypatch.setattr(manager_module, "emit_message", lambda *args, **kwargs: None)
+
+    calls: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(f"{request.method} {request.url.path}")
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "registration_method": "pow"})
+        if request.url.path == "/v1/register/challenge":
+            return httpx.Response(
+                200,
+                json={"challenge": "seed", "difficulty_bits": 8, "expires_at": now[0] + 120, "sig": "sig"},
+            )
+        if request.url.path == "/v1/register":
+            return httpx.Response(
+                200,
+                json={"token": "edge-jwt", "token_type": "Bearer", "subject": "covas-next:1", "expires_at": now[0] + 30 * 86_400},
+            )
+        if request.url.path == "/api/v1/catalog":
+            assert request.headers.get("Authorization") == "Bearer edge-jwt"
+            return httpx.Response(200, json=sample_catalog())
+        return httpx.Response(404)
+
+    http_client = httpx.Client(base_url=COVASLABS_API_URL, transport=httpx.MockTransport(handle))
+    plugin = CovasLabsPlugin(manifest(COVASLABS_PLUGIN_GUID, "COVASLabs Plugin"))
+    assert isinstance(plugin._token_provider, CovasEdgeAuthClient)
+    plugin._token_provider._client = http_client
+    plugin._catalog._client = http_client
+
+    # Inactive at startup: zero network calls, zero workers.
+    config: Any = {"tts_provider": "none", "plugin_settings": {}}
+    manager = PluginManager(config)
+    manager.plugin_list[COVASLABS_PLUGIN_GUID] = manager._initialize_plugin_settings(plugin)
+    manager.register_settings()
+    assert not workers and not calls
+
+    # Selecting COVASLabs immediately queues auto-registration + catalog fetch.
+    config["tts_provider"] = f"plugin:{COVASLABS_PLUGIN_GUID}:tts"
+    manager.on_settings_changed(config)
+    assert len(workers) == 1
+    workers.pop()()
+    assert calls == [
+        "GET /health",
+        "GET /v1/register/challenge",
+        "POST /v1/register",
+        "GET /api/v1/catalog",
+    ]
+
+    # Models and voice settings are now populated automatically from /api/v1/catalog.
+    tts = manager.get_plugin_provider(COVASLABS_PLUGIN_GUID, "tts")
+    assert tts is not None
+    tts_model_field = next(f for f in settings_fields(tts["settings_config"][0]["fields"]) if f["key"] == "tts_model")
+    assert tts_model_field["default_value"] == "phonon-tts/phonon-tts"
+    assert [opt["value"] for opt in tts_model_field["select_options"]] == [
+        "phonon-tts/phonon-tts",
+        "pocket-tts/pocket-tts",
+    ]
+    assert {f["key"] for g in tts["voice_settings_config"] for f in settings_fields(g["fields"])} == {
+        "language", "voice", "duration_delta"
+    }
+
+    # Deselecting and re-selecting while token + catalog are up to date makes zero extra network calls.
+    calls.clear()
+    config["tts_provider"] = "none"
+    manager.on_settings_changed(config)
+    config["tts_provider"] = f"plugin:{COVASLABS_PLUGIN_GUID}:tts"
+    manager.on_settings_changed(config)
+    assert not workers and not calls
 
 
 def test_catalog_refresh_updates_models_and_dynamic_voice_settings(
@@ -297,15 +419,6 @@ def test_catalog_refresh_updates_models_and_dynamic_voice_settings(
     assert len(requests_seen) == 1
     tts_provider = manager.get_plugin_provider(COVAS_PLUGIN_HOST_PLUGIN_GUID, "tts")
     assert tts_provider is not None
-
-    tts_model_field = next(
-        f for f in settings_fields(tts_provider["settings_config"][0]["fields"]) if f["key"] == "tts_model"
-    )
-    assert tts_model_field["default_value"] == "phonon-tts/phonon-tts"
-    assert [opt["value"] for opt in tts_model_field["select_options"]] == [
-        "phonon-tts/phonon-tts",
-        "pocket-tts/pocket-tts",
-    ]
 
     # Switching tts_model updates voice_settings_config immediately to Pocket's schema.
     config["plugin_settings"][COVAS_PLUGIN_HOST_PLUGIN_GUID]["tts_model"] = "pocket-tts/pocket-tts"
@@ -464,6 +577,131 @@ def test_tts_stt_embedding_models_use_custom_endpoints_and_filter_voice_settings
     assert model_name == "granite-embedding"
     assert vec == [0.25, -0.5]
     assert captured[-1]["payload"] == {"input": "Sol system"}
+
+
+def test_covaslabs_pow_registration_silent_refresh_and_401_retry(isolated_appdata, monkeypatch) -> None:
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(base_module.time, "time", lambda: now[0])
+
+    state_path = isolated_appdata / ".cache" / "covaslabs-auth.json"
+    calls: list[str] = []
+    valid_tokens = {"tok-v1"}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append(f"{request.method} {request.url.path}")
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "registration_method": "pow"})
+        if request.url.path == "/v1/register/challenge":
+            return httpx.Response(
+                200,
+                json={"challenge": "abc123", "difficulty_bits": 8, "expires_at": now[0] + 120, "sig": "sig-ok"},
+            )
+        if request.url.path == "/v1/register":
+            body = json.loads(request.content)
+            assert body["app"] == "covas-next"
+            digest = hashlib.sha256(
+                f"{body['challenge']}:{body['install_id']}:{body['nonce']}".encode("utf-8")
+            ).digest()
+            assert has_leading_zero_bits(digest, 8)
+            token = f"tok-v{len(valid_tokens)}"
+            return httpx.Response(
+                200,
+                json={"token": token, "token_type": "Bearer", "subject": f"covas-next:{body['install_id']}", "expires_at": now[0] + 30 * 86_400},
+            )
+        if request.url.path == "/v1/token/refresh":
+            assert request.headers.get("Authorization") == "Bearer tok-v1"
+            valid_tokens.add("tok-v2")
+            return httpx.Response(
+                200,
+                json={"token": "tok-v2", "token_type": "Bearer", "subject": "covas-next:x", "expires_at": now[0] + 30 * 86_400},
+            )
+        if request.url.path == "/api/v1/embeddings/granite-embedding/granite-embedding":
+            auth = request.headers.get("Authorization")
+            if auth == "Bearer tok-v2":
+                valid_tokens.add("tok-v3")
+                return httpx.Response(401, json={"error": {"message": "Token expired"}})
+            assert auth == "Bearer tok-v3"
+            return httpx.Response(200, json={"model": "granite-embedding", "embeddings": [[1.0, 2.0]]})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = httpx.Client(base_url=COVASLABS_API_URL, transport=httpx.MockTransport(handle))
+    auth = CovasEdgeAuthClient(COVASLABS_API_URL, state_path, client=client)
+
+    assert auth.get_token() == "tok-v1"
+    assert state_path.exists()
+    assert calls == ["GET /health", "GET /v1/register/challenge", "POST /v1/register"]
+
+    calls.clear()
+    assert auth.get_token() == "tok-v1"
+    assert calls == []
+
+    now[0] += 30 * 86_400 - (REFRESH_WINDOW_SEC - 3600)
+    assert auth.get_token() == "tok-v2"
+    assert calls == ["POST /v1/token/refresh"]
+
+    calls.clear()
+    emb = CovasPluginHostEmbeddingModel(
+        COVASLABS_API_URL,
+        "granite-embedding",
+        "granite-embedding",
+        auth,
+        provider_name="covaslabs",
+        client=client,
+    )
+    model_name, vec = emb.create_embedding("test")
+    assert model_name == "granite-embedding"
+    assert vec == [1.0, 2.0]
+    assert calls == [
+        "POST /api/v1/embeddings/granite-embedding/granite-embedding",
+        "GET /health",
+        "GET /v1/register/challenge",
+        "POST /v1/register",
+        "POST /api/v1/embeddings/granite-embedding/granite-embedding",
+    ]
+
+
+def test_covaslabs_turnstile_registration_flow(isolated_appdata, monkeypatch) -> None:
+    opened_urls: list[str] = []
+    monkeypatch.setattr(base_module.webbrowser, "open", lambda url: opened_urls.append(url) or True)
+    monkeypatch.setattr(base_module.time, "sleep", lambda _: None)
+
+    poll_count = [0]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok", "registration_method": "turnstile"})
+        if request.url.path == "/v1/register/start":
+            return httpx.Response(
+                200,
+                json={
+                    "session_id": "sess-42",
+                    "verify_url": f"{COVASLABS_API_URL}/v1/register/verify?session=sess-42",
+                    "poll_secret": "poll-secret-xyz",
+                    "poll_interval_ms": 500,
+                    "expires_at": base_module.time.time() + 120,
+                },
+            )
+        if request.url.path == "/v1/register/poll":
+            assert request.url.params.get("session") == "sess-42"
+            assert request.headers.get("X-Poll-Secret") == "poll-secret-xyz"
+            poll_count[0] += 1
+            if poll_count[0] == 1:
+                return httpx.Response(202, json={"status": "pending"})
+            return httpx.Response(
+                200,
+                json={"status": "ready", "token": "turnstile-jwt", "subject": "covas-next:x", "expires_at": base_module.time.time() + 86_400},
+            )
+        return httpx.Response(404)
+
+    client = httpx.Client(base_url=COVASLABS_API_URL, transport=httpx.MockTransport(handle))
+    auth = CovasEdgeAuthClient(
+        COVASLABS_API_URL,
+        isolated_appdata / ".cache" / "covaslabs-auth.json",
+        client=client,
+    )
+    assert auth.get_token() == "turnstile-jwt"
+    assert opened_urls == [f"{COVASLABS_API_URL}/v1/register/verify?session=sess-42"]
+    assert poll_count[0] == 2
 
 
 def test_http_errors_surface_as_llm_error_and_missing_catalog_errors_cleanly(isolated_appdata) -> None:

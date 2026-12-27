@@ -1,9 +1,10 @@
-"""Shared client, catalog, model, and plugin base for COVAS Plugin Host."""
+"""Shared client, auth, catalog, model, and plugin base for COVAS Plugin Host & COVASLabs."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from copy import deepcopy
+import hashlib
 import json
 import math
 import os
@@ -13,6 +14,8 @@ import threading
 import time
 from typing import Any, Callable, Iterable, Literal, override
 from urllib.parse import quote, urlparse
+import uuid
+import webbrowser
 
 import httpx
 import speech_recognition as sr
@@ -38,6 +41,8 @@ from plugins.ProviderPluginHelpers import (
 
 REFRESH_SECONDS = 6 * 60 * 60
 RETRY_SECONDS = 15 * 60
+REFRESH_WINDOW_SEC = 3 * 86_400  # silently refresh edge JWT when <3 days remain
+MAX_POW_BITS = 24
 DEFAULT_APP_NAME = "covas-next"
 DEFAULT_APP_VERSION = "1.0.0"
 SUPPORTED_KINDS: tuple[Literal["stt", "tts", "embedding"], ...] = ("stt", "tts", "embedding")
@@ -65,6 +70,43 @@ def normalize_base_url(url: str, fallback: str = "") -> str:
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError(f"Invalid endpoint URL: {url!r}")
     return candidate
+
+
+def has_leading_zero_bits(digest: bytes, bits: int) -> bool:
+    if bits <= 0:
+        return True
+    full_bytes, rem_bits = divmod(bits, 8)
+    for idx in range(full_bytes):
+        if digest[idx] != 0:
+            return False
+    if rem_bits > 0:
+        mask = (0xFF << (8 - rem_bits)) & 0xFF
+        if (digest[full_bytes] & mask) != 0:
+            return False
+    return True
+
+
+def solve_pow(
+    challenge: str,
+    install_id: str,
+    difficulty_bits: int,
+    expires_at: float | None = None,
+) -> tuple[int, float]:
+    """Find integer nonce such that SHA-256(f'{challenge}:{install_id}:{nonce}') has N leading zero bits."""
+    if difficulty_bits < 0 or difficulty_bits > MAX_POW_BITS:
+        raise RuntimeError(
+            f"Refusing unexpected PoW difficulty_bits={difficulty_bits} (max {MAX_POW_BITS})"
+        )
+    started_at = time.perf_counter()
+    prefix = f"{challenge}:{install_id}:".encode("utf-8")
+    nonce = 0
+    while True:
+        if expires_at is not None and (nonce & 0x3FFF) == 0 and time.time() >= expires_at:
+            raise RuntimeError("PoW challenge expired before a valid nonce was found")
+        digest = hashlib.sha256(prefix + str(nonce).encode("ascii")).digest()
+        if has_leading_zero_bits(digest, difficulty_bits):
+            return nonce, (time.perf_counter() - started_at) * 1000.0
+        nonce += 1
 
 
 def _extract_http_error_detail(response: httpx.Response) -> str:
@@ -247,7 +289,7 @@ def filter_voice_settings(
 
 
 class TokenProvider(ABC):
-    """Supplies authentication headers for a COVAS Plugin Host endpoint."""
+    """Supplies authentication headers for a COVAS Plugin Host or COVASLabs endpoint."""
 
     supports_refresh: bool = False
 
@@ -298,6 +340,234 @@ class StaticBearerTokenProvider(TokenProvider):
             return None
         cleaned = token.strip()
         return cleaned or None
+
+
+class CovasEdgeAuthClient(TokenProvider):
+    """Zero-login per-install auth client for COVASLabs edge router (PoW, Turnstile, silent refresh)."""
+
+    supports_refresh = True
+
+    def __init__(
+        self,
+        base_url: str,
+        state_path: Path,
+        *,
+        app_name: str = DEFAULT_APP_NAME,
+        app_version: str = DEFAULT_APP_VERSION,
+        auth_method: Literal["auto", "pow", "turnstile"] = "auto",
+        open_browser: bool = True,
+        client: httpx.Client | None = None,
+    ):
+        super().__init__(app_name=app_name, app_version=app_version)
+        self.base_url = normalize_base_url(base_url)
+        self.state_path = state_path
+        self.auth_method = auth_method
+        self.open_browser = open_browser
+        self._client = client
+        self._lock = threading.Lock()
+        self._state: dict[str, Any] | None = None
+
+    def _http_client(self) -> httpx.Client:
+        if self._client is not None:
+            return self._client
+        return httpx.Client(timeout=30.0)
+
+    def _cache_key(self) -> str:
+        return f"{self.base_url}|{self.app_name}"
+
+    def _load_state_unlocked(self, *, create_if_missing: bool) -> dict[str, Any] | None:
+        if self._state is not None:
+            return self._state
+        if self.state_path.exists():
+            try:
+                data = json.loads(self.state_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("install_id"), str) and data["install_id"]:
+                    data.setdefault("tokens", {})
+                    self._state = data
+                    return self._state
+            except (OSError, json.JSONDecodeError):
+                pass
+        if not create_if_missing:
+            return None
+        self._state = {"install_id": str(uuid.uuid4()), "tokens": {}}
+        self._save_state_unlocked()
+        return self._state
+
+    def _save_state_unlocked(self) -> None:
+        if self._state is None:
+            return
+        _atomic_write_json(self.state_path, self._state, chmod_0600=True)
+
+    def _request_json(
+        self,
+        client: httpx.Client,
+        method: str,
+        path: str,
+        *,
+        payload: dict[str, Any] | None = None,
+        token: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        headers = {"User-Agent": f"{self.app_name}/{self.app_version}"}
+        if extra_headers:
+            headers.update(extra_headers)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        response = client.request(
+            method,
+            f"{self.base_url}{path}",
+            json=payload,
+            headers=headers,
+        )
+        if response.status_code >= 400:
+            detail = _extract_http_error_detail(response)
+            raise RuntimeError(f"{method} {path} failed with HTTP {response.status_code}: {detail}")
+        parsed = response.json()
+        if not isinstance(parsed, dict):
+            raise RuntimeError(f"{method} {path} returned unexpected JSON payload")
+        return response.status_code, parsed
+
+    def _resolve_auth_method(self, client: httpx.Client) -> Literal["pow", "turnstile"]:
+        if self.auth_method in ("pow", "turnstile"):
+            return self.auth_method
+        _, health = self._request_json(client, "GET", "/health")
+        if str(health.get("registration_method", "pow")).lower() == "turnstile":
+            return "turnstile"
+        return "pow"
+
+    def _register_pow(self, client: httpx.Client, install_id: str) -> dict[str, Any]:
+        _, challenge_resp = self._request_json(client, "GET", "/v1/register/challenge")
+        bits = int(challenge_resp["difficulty_bits"])
+        expires_at = float(challenge_resp["expires_at"])
+        nonce, solve_ms = solve_pow(
+            str(challenge_resp["challenge"]),
+            install_id,
+            bits,
+            expires_at=expires_at,
+        )
+        log("debug", f"COVASLabs solved {bits}-bit PoW in {solve_ms:.1f} ms")
+        _, reg_resp = self._request_json(
+            client,
+            "POST",
+            "/v1/register",
+            payload={
+                "app": self.app_name,
+                "app_version": self.app_version,
+                "install_id": install_id,
+                "challenge": challenge_resp["challenge"],
+                "expires_at": challenge_resp["expires_at"],
+                "sig": challenge_resp["sig"],
+                "nonce": nonce,
+            },
+        )
+        return reg_resp
+
+    def _register_turnstile(self, client: httpx.Client, install_id: str) -> dict[str, Any]:
+        _, start = self._request_json(
+            client,
+            "POST",
+            "/v1/register/start",
+            payload={
+                "app": self.app_name,
+                "app_version": self.app_version,
+                "install_id": install_id,
+            },
+        )
+        verify_url = str(start["verify_url"])
+        session_id = str(start["session_id"])
+        poll_secret = str(start["poll_secret"])
+        poll_interval_s = max(0.5, float(start.get("poll_interval_ms", 1500)) / 1000.0)
+        expires_at = float(start["expires_at"])
+
+        log("info", f"COVASLabs requires browser verification: {verify_url}")
+        if self.open_browser:
+            webbrowser.open(verify_url)
+
+        poll_path = f"/v1/register/poll?session={quote(session_id, safe='')}"
+        while time.time() < expires_at:
+            status, resp = self._request_json(
+                client,
+                "GET",
+                poll_path,
+                extra_headers={"X-Poll-Secret": poll_secret},
+            )
+            if status == 200 and resp.get("status") == "ready" and isinstance(resp.get("token"), str):
+                return resp
+            time.sleep(poll_interval_s)
+
+        raise RuntimeError("Turnstile verification timed out before session expiry")
+
+    @override
+    def get_token(self, *, force_refresh: bool = False) -> str:
+        with self._lock:
+            state = self._load_state_unlocked(create_if_missing=True)
+            assert state is not None
+            tokens = state.setdefault("tokens", {})
+            cache_key = self._cache_key()
+            cached = tokens.get(cache_key)
+            now = time.time()
+
+            if isinstance(cached, dict) and not force_refresh:
+                token = cached.get("token")
+                exp = float(cached.get("expires_at", 0) or 0)
+                if isinstance(token, str) and token and exp - now > REFRESH_WINDOW_SEC:
+                    return token
+
+            own_client = self._client is None
+            client = self._http_client()
+            try:
+                if isinstance(cached, dict) and not force_refresh:
+                    token = cached.get("token")
+                    exp = float(cached.get("expires_at", 0) or 0)
+                    if isinstance(token, str) and token and exp > now + 60:
+                        try:
+                            _, refreshed = self._request_json(
+                                client, "POST", "/v1/token/refresh", token=token
+                            )
+                            tokens[cache_key] = refreshed
+                            self._save_state_unlocked()
+                            return str(refreshed["token"])
+                        except Exception as exc:
+                            log("warning", f"COVASLabs token refresh failed ({exc}); re-registering")
+
+                install_id = str(state["install_id"])
+                method = self._resolve_auth_method(client)
+                reg_resp = (
+                    self._register_turnstile(client, install_id)
+                    if method == "turnstile"
+                    else self._register_pow(client, install_id)
+                )
+                if not isinstance(reg_resp.get("token"), str) or not reg_resp["token"]:
+                    raise RuntimeError("COVASLabs registration response missing token")
+                tokens[cache_key] = reg_resp
+                self._save_state_unlocked()
+                return str(reg_resp["token"])
+            finally:
+                if own_client:
+                    client.close()
+
+    @override
+    def reset_auth(self) -> None:
+        with self._lock:
+            state = self._load_state_unlocked(create_if_missing=False)
+            if state is None:
+                return
+            tokens = state.get("tokens")
+            if isinstance(tokens, dict) and self._cache_key() in tokens:
+                del tokens[self._cache_key()]
+                self._save_state_unlocked()
+
+    @override
+    def has_valid_token(self) -> bool:
+        with self._lock:
+            state = self._load_state_unlocked(create_if_missing=False)
+            if not isinstance(state, dict):
+                return False
+            cached = (state.get("tokens") or {}).get(self._cache_key())
+            if not isinstance(cached, dict) or not cached.get("token"):
+                return False
+            exp = float(cached.get("expires_at", 0) or 0)
+            return exp > time.time() + 60
 
 
 def validate_catalog_payload(payload: Any) -> tuple[dict[str, str], list[dict[str, Any]]]:
