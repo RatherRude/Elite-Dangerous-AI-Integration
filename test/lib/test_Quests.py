@@ -11,6 +11,7 @@ from lib.EventManager import EventManager
 from lib.Event import QuestEvent
 from lib.QuestCatalogManager import DATA, QuestCatalogManager, actions, validate_catalog
 from lib.QuestPackage import export_package, import_package
+from lib.projections.quests import matches
 
 
 @pytest.fixture
@@ -141,6 +142,12 @@ def test_package_roundtrip_cycle_collision_and_media(story, tmp_path):
     assert (tmp_path / 'quests' / 'audio' / list(actions(second))[0]['file_name']).read_bytes() == b'clip'
     QuestCatalogManager().save_catalog(result)
     assert QuestCatalogManager().get_catalog()['catalog']['quests'] == result['quests']
+
+
+def test_condition_can_read_a_journal_list_item():
+    condition = dict(path='MicroResources.0.Name', value='memorychip')
+    assert matches({'MicroResources': [{'Name': 'memorychip'}]}, condition)
+    assert not matches({'MicroResources': []}, condition)
 
 
 def test_unknown_avatar_is_bundled_and_travels_with_quest(tmp_path, monkeypatch):

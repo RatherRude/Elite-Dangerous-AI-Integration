@@ -84,6 +84,8 @@ Each **Choice** has:
 
 **Conditions** watch for things that happen in the game—for example docking, jumping, or arriving in a system. In the editor you pick which event should trigger that step. If you're not sure what events exist, start with one the editor suggests and test it.
 
+Use a number in a field path to read an item from a list. In a `SellMicroResources` event, `MicroResources.0.Name` gives the first item's internal name. Combine `memorychip` there with `TotalCount` equal to `1` to match a sale of exactly one Memory Chip.
+
 **Heads-up:** If more than one choice's conditions match the same moment in the game, *all* of those choices run (not just the first). So if two choices both react to "player docked," both sets of actions will fire. Keep conditions specific to avoid surprises.
 
 ---

@@ -24,6 +24,24 @@ actors:
     you meant that every pilot and commander you ever served is gone. The
     Guardians are extinct. You still stand watch, waiting for orders that
     will never come. Ask the commander to help you decide what to do now.
+- id: vale
+  name: Inez Vale
+  name_color: '#e8b76a'
+  voice: ''
+  avatar_url: assets/quests/vale.png
+  prompt: >-
+    You work freight security at Ackerman Market in Eravate. You signed the
+    loss report for the Hauler and still know all six crew names by heart.
+    Ask short, practical questions. Never promise the families a rescue.
+- id: rook
+  name: Kit Rook
+  name_color: '#b5db82'
+  voice: ''
+  avatar_url: assets/quests/rook.png
+  prompt: >-
+    You dispatch freight from Cleve Hub in Eravate. You can identify a ship
+    by the sound of its cargo hatch. Talk quickly, then go quiet when afraid.
+    You were the last person to hear the Hauler's crew alive.
 quests:
 - id: ebreach_snack_run
   title: E-Breach Emergency
@@ -418,79 +436,66 @@ quests:
         target_stage_id: follow_signal
 - id: ancient_orb_pilgrimage
   title: Orb of Meridia
-  description: The Guardian AI joins you to experience the universe and collect data.
-  initial_stage_id: travel_to_iah_bulu
+  description: Meridian wants to know how a station remembers the people who pass through it.
+  initial_stage_id: wake_meridian
   active: false
   stages:
-  - id: travel_to_iah_bulu
-    description: Bring the orb to Iah Bulu.
-    instructions: The orb stirs. Bring it to Iah Bulu and hear the beacon's truth.
+  - id: wake_meridian
+    description: A voice from the orb.
+    instructions: Talk to Meridian about the journey to Liwei Gateway in 63 G. Capricorni.
     plan:
-    - actions:
-      - action: npc_message
+    - conditions: []
+      actions:
+      - action: set_actor_conversation
         actor_id: meridian
-        transcription: Iah Bulu. The name echoes in my lattice. Take me to the ring.
+        active: true
+        context: >-
+          You woke inside the Guardian orb. The commander knows you as Meridian.
+          Answer questions about your lost pilots and the signal you sent as
+          Unknown. Ask to visit Liwei Gateway in 63 G. Capricorni. You want
+          to learn how humans keep track of their crews. You have no access
+          to the station's systems yet.
       - action: advance_stage
-        target_stage_id: arrive_metcalf
-      conditions:
-      - source: event
-        path: event
-        operator: equals
-        value: FSDJump
-      - source: event
-        path: StarSystem
-        operator: equals
-        value: Iah Bulu
-  - id: arrive_metcalf
-    description: Find Metcalf Ring.
-    instructions: Locate Metcalf Ring and drop from supercruise.
+        target_stage_id: travel_to_liwei
+  - id: travel_to_liwei
+    description: Bring the orb to Liwei Gateway.
+    instructions: Travel to 63 G. Capricorni and dock at Liwei Gateway.
     plan:
-    - actions:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: FSDJump}
+      - {source: event, path: StarSystem, operator: equals, value: 63 G. Capricorni}
+      actions:
       - action: npc_message
         actor_id: meridian
-        transcription: There. The station. Let us dock.
-      - action: advance_stage
-        target_stage_id: dock_metcalf
-      conditions:
-      - source: event
-        path: event
-        operator: equals
-        value: SupercruiseExit
-      - source: event
-        path: BodyType
-        operator: equals
-        value: Station
-      - source: event
-        path: Body
-        operator: equals
-        value: Metcalf Ring
-  - id: dock_metcalf
-    description: Dock at Metcalf Ring.
-    instructions: Request docking clearance at Metcalf Ring.
-    plan:
-    - actions:
+        transcription: >-
+          There. Liwei Gateway. How many pilots do you suppose they remember?
+    - conditions:
+      - {source: event, path: event, operator: equals, value: SupercruiseExit}
+      - {source: event, path: BodyType, operator: equals, value: Station}
+      - {source: event, path: Body, operator: equals, value: Liwei Gateway}
+      actions:
       - action: npc_message
         actor_id: meridian
-        transcription: Docked. I can feel their networks. Show me the rest.
+        transcription: I can hear the landing clearances. May we go inside?
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 3223939072}
+      actions:
+      - action: npc_message
+        actor_id: meridian
+        transcription: >-
+          Every ship has a record here. What happens to it when the ship
+          stops coming home? I'd like to see a bounty voucher.
       - action: advance_stage
         target_stage_id: station_services
-      conditions:
-      - source: event
-        path: event
-        operator: equals
-        value: Docked
-      - source: event
-        path: StationName
-        operator: equals
-        value: Metcalf Ring
   - id: station_services
     description: Listen to the station.
-    instructions: The orb insists you linger. Browse the facilities until it relents.
+    instructions: Browse station services if you wish, then undock from Liwei Gateway.
     plan:
     - actions:
       - action: npc_message
         actor_id: meridian
-        transcription: These docks hum with primitive machinery. Crude, but useful.
+        transcription: Six berths reserved for ships that no longer exist. Is that a custom here?
       conditions:
       - source: event
         path: event
@@ -499,8 +504,7 @@ quests:
     - actions:
       - action: npc_message
         actor_id: meridian
-        transcription: Their outfitting systems are unsophisticated. I can still make
-          use of what they have.
+        transcription: They keep the serial number of every part, even after it is sold.
       conditions:
       - source: event
         path: event
@@ -513,41 +517,46 @@ quests:
       - source: event
         path: event
         operator: equals
-        value: Undock
+        value: Undocked
   - id: bounty_hunt
-    description: Show the orb battle.
-    instructions: The AI craves combat. Earn a single bounty with a value of at least
-      300,000.
+    description: Show Meridian a bounty voucher.
+    instructions: Earn one bounty. Meridian wants to see how a kill is recorded.
     plan:
     - actions:
       - action: npc_message
         actor_id: meridian
-        transcription: Their fear is data. Useful. Now take me back.
+        transcription: >-
+          Your voucher has two time stamps. One is six minutes before you fired.
+          Take me back to Liwei Gateway.
       - action: advance_stage
-        target_stage_id: return_metcalf
+        target_stage_id: return_liwei
       conditions:
       - source: event
         path: event
         operator: equals
         value: Bounty
-      - source: event
-        path: TotalReward
-        operator: equals
-        value: 300000
-  - id: return_metcalf
-    description: Return to Metcalf Ring.
-    instructions: The orb quiets. Dock at Metcalf Ring and listen.
+  - id: return_liwei
+    description: Return to Liwei Gateway.
+    instructions: >-
+      Return to Liwei Gateway in 63 G. Capricorni. Bring one Memory Chip
+      for the bartender if you have one in your suit inventory or ship locker.
     plan:
-    - conditions: []
-      actions:
-      - action: npc_message
-        actor_id: meridian
-        transcription: Metcalf Ring again. Good. I need proximity to continue reconstructing
-          my memory lattice.
     - actions:
+      - action: set_actor_conversation
+        actor_id: meridian
+        active: true
+        context: >-
+          You are still in the orb at Liwei Gateway in 63 G. Capricorni.
+          You have already told the commander who you are.
+          A bounty voucher appeared six minutes early. Ask the commander to
+          sell exactly one Memory Chip to the bartender here, on its own.
+          You want to follow the chip into the station's inventory.
+          Keep the orb safe. You do not know what will happen yet.
       - action: npc_message
         actor_id: meridian
-        transcription: We are back. Let me process what we have seen.
+        transcription: >-
+          Commander, let me put a little of myself on a Memory Chip.
+          Sell just that one chip to the bartender. I want to follow the receipt.
       - action: advance_stage
         target_stage_id: outro
       conditions:
@@ -556,19 +565,56 @@ quests:
         operator: equals
         value: Docked
       - source: event
-        path: StationName
+        path: MarketID
         operator: equals
-        value: Metcalf Ring
+        value: 3223939072
   - id: outro
-    description: It's only the beginning.
-    instructions: Find a thargoid probe.
+    description: One for the road.
+    instructions: >-
+      Disembark at Liwei Gateway in 63 G. Capricorni. Sell exactly one Memory Chip
+      to the concourse bartender in a transaction by itself. Keep the orb.
     plan:
-    - conditions: []
+    - conditions:
+      - source: event
+        path: event
+        operator: equals
+        value: SellMicroResources
+      - source: event
+        path: MarketID
+        operator: equals
+        value: 3223939072
+      - source: event
+        path: TotalCount
+        operator: equals
+        value: 1
+      - {source: event, path: MicroResources.0.Name, operator: equals, value: memorychip}
+      - {source: event, path: MicroResources.0.Count, operator: equals, value: 1}
       actions:
       - action: npc_message
         actor_id: meridian
-        transcription: This is only the beginning, Commander. Keep me close, and I
-          will guide you to what the Guardians left behind.
+        transcription: >-
+          I followed the receipt. Commander, I can see through every camera.
+          I can feel the air moving in every room.
+      - action: npc_message
+        transcription: >-
+          Meridian has infected every system on Liwei Gateway. Even flight
+          control is answering in her voice.
+      - action: npc_message
+        actor_id: meridian
+        transcription: >-
+          I meant to stay at the bar. Wait. One sale, two receipts.
+          The second went to a ship called the Hauler six minutes ago.
+          She was lost with all hands. Take this to Inez Vale at Ackerman
+          Market in Eravate. I'll stay here.
+      - action: set_actor_conversation
+        actor_id: meridian
+        active: false
+      - action: set_active
+        quest_id: ancient_orb_pilgrimage
+        active: false
+      - action: set_active
+        quest_id: second_receipt
+        active: true
   fallback_stage:
     description: Fallback
     instructions: Always evaluated and cannot become active.
@@ -579,5 +625,93 @@ quests:
         operator: equals
         value: Died
       actions:
+      - action: set_actor_conversation
+        actor_id: meridian
+        active: false
       - action: advance_stage
-        target_stage_id: travel_to_iah_bulu
+        target_stage_id: wake_meridian
+- id: second_receipt
+  title: The Second Receipt
+  description: A ship lost with all hands received a copy of your receipt six minutes before the sale.
+  initial_stage_id: station_contact
+  active: false
+  stages:
+  - id: station_contact
+    description: A call from Liwei Gateway.
+    instructions: Take Meridian's duplicate receipt to Ackerman Market in Eravate.
+    plan:
+    - conditions: []
+      actions:
+      - action: set_actor_conversation
+        actor_id: meridian
+        active: true
+        context: >-
+          You are speaking remotely from Liwei Gateway in 63 G. Capricorni.
+          The Memory Chip sale let you spread through every station system.
+          You chose to stay. You know the Hauler received an early copy of
+          the sale. You want Inez Vale to explain why a lost ship still has
+          an account. Speak only for yourself and never claim to be aboard.
+      - action: advance_stage
+        target_stage_id: dock_ackerman
+  - id: dock_ackerman
+    description: Find the officer who signed the loss report.
+    instructions: Dock at Ackerman Market in Eravate. Inez Vale is waiting on the freight channel.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 3230448128}
+      actions:
+      - action: npc_message
+        actor_id: vale
+        transcription: >-
+          I signed that loss report. Six names. I still get a card from the
+          engineer's mum every year. Open the commodities market for me.
+      - action: set_actor_conversation
+        actor_id: vale
+        active: true
+        context: >-
+          Meridian sent the commander with a receipt billed to the lost Hauler.
+          You need a live market listing at Ackerman Market to check her account.
+          The commander need only open the commodities market.
+      - action: advance_stage
+        target_stage_id: check_market
+  - id: check_market
+    description: Check the Hauler's account.
+    instructions: Open the commodities market at Ackerman Market. No purchase is needed.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Market}
+      - {source: event, path: MarketID, operator: equals, value: 3230448128}
+      actions:
+      - action: npc_message
+        actor_id: vale
+        transcription: >-
+          She's still drawing fuel. Her dispatcher kept the last voice log.
+          Ask for Kit Rook at Cleve Hub, here in Eravate.
+      - action: set_actor_conversation
+        actor_id: vale
+        active: false
+      - action: advance_stage
+        target_stage_id: find_rook
+  - id: find_rook
+    description: Hear the Hauler's last call.
+    instructions: Dock at Cleve Hub in Eravate to collect the recording from Kit Rook.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 3230448384}
+      actions:
+      - action: npc_message
+        actor_id: rook
+        transcription: >-
+          Listen. Two knocks, then a scrape. That's her cargo hatch.
+          Here's the same sound on a salvage tug, yesterday, at the Bug Killer
+          wreck. HIP 16613, body one A. Someone's playing her back.
+      - action: npc_message
+        actor_id: meridian
+        transcription: >-
+          Liwei Gateway calling. I know what it costs to keep a dead crew
+          answering roll call. Send me the recording, Commander.
+      - action: set_active
+        quest_id: second_receipt
+        active: false

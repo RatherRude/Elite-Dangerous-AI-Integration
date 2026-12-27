@@ -172,7 +172,7 @@
         },
         "path": {
           "type": "string",
-          "description": "Dot-delimited path to the value, e.g. Cargo.TotalItems or event.MarketId."
+          "description": "Dot-delimited event path. Lists use zero-based indexes, e.g. MicroResources.0.Name."
         },
         "operator": {
           "type": "string",

@@ -19,9 +19,15 @@ class QuestsState(BaseModel):
 
 def matches(data, condition) -> bool:
     for part in condition['path'].removeprefix('event.').split('.'):
-        if not isinstance(data, dict):
+        if isinstance(data, dict):
+            data = data.get(part)
+        elif isinstance(data, list) and part.isdecimal():
+            try:
+                data = data[int(part)]
+            except (IndexError, ValueError):
+                return False
+        else:
             return False
-        data = data.get(part)
     expected = condition['value']
     if data is None:
         return False
