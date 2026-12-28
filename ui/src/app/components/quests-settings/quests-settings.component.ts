@@ -87,6 +87,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     lastLoadedAt: string | null = null;
     selectedStageId: string | null = null;
     showDetails = false;
+    readonly expandedChoices = new WeakSet<QuestPlanStep>();
+    private hoveredChoice: QuestPlanStep | null = null;
     private displayedQuest: QuestDefinition | null = null;
     @ViewChild('inspector') inspector?: ElementRef<HTMLElement>;
     private network: Network | null = null;
@@ -241,12 +243,10 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     selectStage(id: string, focus = false): void {
         this.showDetails = false;
         this.selectedStageId = id;
+        this.setHoveredChoice(null);
         this.inspector?.nativeElement.scrollTo(0, 0);
-        if (this.nodes.get(id)) {
-            this.network?.selectNodes([id]);
-            if (focus) this.network?.focus(id, { scale: 1, animation: { duration: 200, easingFunction: 'easeInOutQuad' } });
-        } else {
-            this.network?.unselectAll();
+        if (focus && this.nodes.get(id)) {
+            this.network?.focus(id, { scale: 1, animation: { duration: 200, easingFunction: 'easeInOutQuad' } });
         }
     }
 
@@ -407,8 +407,31 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     }
 
     removePlanStep(stage: QuestStage | QuestFallbackStage, index: number): void {
+        if (stage.plan?.[index] === this.hoveredChoice) {
+            this.setHoveredChoice(null);
+        }
         stage.plan?.splice(index, 1);
         this.scheduleLayout();
+    }
+
+    toggleChoice(step: QuestPlanStep): void {
+        if (!this.expandedChoices.delete(step)) {
+            this.expandedChoices.add(step);
+        }
+    }
+
+    getChoiceEventName(step: QuestPlanStep): string {
+        for (const condition of step.conditions ?? []) {
+            if (condition.path === "event" && typeof condition.value === "string" && condition.value.trim()) {
+                return condition.value.trim();
+            }
+        }
+        return "";
+    }
+
+    setHoveredChoice(step: QuestPlanStep | null): void {
+        this.hoveredChoice = step;
+        this.updateNetworkSelection();
     }
 
     addCondition(step: QuestPlanStep): void {
@@ -649,28 +672,21 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     }
 
     getAdvanceStageTargets(stage: QuestStage | QuestFallbackStage): string[] {
-        const targets: string[] = [];
-        for (const step of stage.plan ?? []) {
-            for (const action of step.actions ?? []) {
-                if (action.action === "advance_stage" && action.target_stage_id) {
-                    targets.push(action.target_stage_id);
-                }
-            }
-        }
-        return [...new Set(targets)];
+        return [...new Set((stage.plan ?? []).flatMap(step => this.getChoiceTargets(step)))];
+    }
+
+    private getChoiceTargets(step: QuestPlanStep): string[] {
+        return (step.actions ?? []).flatMap(action =>
+            action.action === "advance_stage" && action.target_stage_id ? [action.target_stage_id] : [],
+        );
     }
 
     getAdvanceStageLinks(stage: QuestStage | QuestFallbackStage): { targetId: string; label: string }[] {
         const links: { targetId: string; label: string }[] = [];
         for (const step of stage.plan ?? []) {
             const label = this.getAdvanceStageLabel(step);
-            for (const action of step.actions ?? []) {
-                if (action.action === "advance_stage" && action.target_stage_id) {
-                    links.push({
-                        targetId: action.target_stage_id,
-                        label,
-                    });
-                }
+            for (const targetId of this.getChoiceTargets(step)) {
+                links.push({ targetId, label });
             }
         }
         return links;
@@ -825,10 +841,32 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             const [nodeId] = params.nodes;
             this.ngZone.run(() => {
                 if (nodeId) this.selectStage(String(nodeId));
-                else if (this.selectedStageId && this.nodes.get(this.selectedStageId)) this.network?.selectNodes([this.selectedStageId]);
+                else this.updateNetworkSelection();
             });
             },
         );
+    }
+
+    private stageEdgeId(sourceId: string, targetId: string): string {
+        return JSON.stringify([sourceId, targetId]);
+    }
+
+    private updateNetworkSelection(): void {
+        const stageId = this.selectedStageId;
+        const choice = this.hoveredChoice;
+        if (choice && (this.showDetails || !this.selectedStageEditor?.plan?.includes(choice))) {
+            this.hoveredChoice = null;
+        }
+        if (!this.network || !stageId || !this.nodes.get(stageId)) {
+            this.network?.unselectAll();
+            return;
+        }
+
+        const targets = this.hoveredChoice ? this.getChoiceTargets(this.hoveredChoice) : [];
+        const edges = [...new Set(targets)]
+            .map(targetId => this.stageEdgeId(stageId, targetId))
+            .filter(edgeId => this.edges.get(edgeId) !== null);
+        this.network.setSelection({ nodes: [stageId], edges }, { highlightEdges: false });
     }
 
     private refreshNetwork(): void {
@@ -857,15 +895,17 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         if (links.length) nodes.push({ id: FALLBACK_STAGE_NODE_ID, label: 'Fallback', level: 0 });
         const edges: Edge[] = [];
         for (const node of nodes) {
-            const stage = quest.stages.find(s => s.id === node.id) ?? fallbackStage;
+            const sourceId = String(node.id);
+            const stage = quest.stages.find(s => s.id === sourceId) ?? fallbackStage;
             for (const link of this.getAdvanceStageLinks(stage)) {
                 if (!levels.has(link.targetId)) continue;
                 const loop = levels.get(link.targetId)! <= (node.level ?? 0);
-                if (edges.some(edge => edge.from === node.id && edge.to === link.targetId)) continue;
-                edges.push({ from: node.id, to: link.targetId,
+                const id = this.stageEdgeId(sourceId, link.targetId);
+                if (edges.some(edge => edge.id === id)) continue;
+                edges.push({ id, from: sourceId, to: link.targetId,
                     label: loop ? undefined : link.label.slice(0, 32),
                     dashes: loop, smooth: loop ? { enabled: true, type: 'curvedCW', roundness: 0.8 } : false,
-                    color: loop ? { color: '#596c7a', highlight: '#7499aa' } : undefined,
+                    color: loop ? { color: '#596c7a', highlight: '#ff963f' } : undefined,
                 });
             }
         }
@@ -881,8 +921,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         this.network.setData({ nodes: this.nodes, edges: this.edges });
         this.displayedQuest = quest;
         if (sameMap) this.network.moveTo(view);
+        this.updateNetworkSelection();
         if (id && this.nodes.get(id)) {
-            this.network.selectNodes([id]);
             if (focus || !sameMap) {
                 const offset = !sameMap ? Math.min(0, 76 - this.networkContainer!.clientHeight / 2) : 0;
                 this.network.focus(id, { scale: 1, offset: { x: 0, y: offset } });

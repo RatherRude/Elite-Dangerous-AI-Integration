@@ -121,7 +121,7 @@
                     <header class="map-title">
                         <div><h2>{{ selectedQuest.title || selectedQuest.id }}</h2>
                             <p>{{ selectedQuest.description }}</p></div>
-                        <button class="tool" (click)="showDetails = true" matTooltip="Edit quest details" aria-label="Edit quest details"><mat-icon>edit</mat-icon></button>
+                        <button class="tool" (click)="showDetails = true; setHoveredChoice(null)" matTooltip="Edit quest details" aria-label="Edit quest details"><mat-icon>edit</mat-icon></button>
                     </header>
                     <div class="stage-toolbar">
                         <span class="eyebrow">Stage map · {{ selectedQuest.stages.length }}</span>
@@ -142,7 +142,7 @@
                 <section class="inspector">
                     <nav class="inspector-tabs">
                         <button class="tool" [class.selected]="!showDetails" (click)="showDetails = false">Stage</button>
-                        <button class="tool" [class.selected]="showDetails" (click)="showDetails = true">Quest details</button>
+                        <button class="tool" [class.selected]="showDetails" (click)="showDetails = true; setHoveredChoice(null)">Quest details</button>
                     </nav>
                     <div class="inspector-scroll" #inspector>
                 @if (showDetails) {
@@ -252,19 +252,23 @@
                                         </button>
                                     </h4>
                                 </div>
-                                @for (step of selectedStageEditor.plan ?? []; track stepIndex; let stepIndex = $index) {
-                                    <mat-card class="plan-step">
+                                @for (step of selectedStageEditor.plan ?? []; track step; let stepIndex = $index) {
+                                    <mat-card class="plan-step" (pointerenter)="setHoveredChoice(step)" (pointerleave)="setHoveredChoice(null)">
                                         <div class="plan-step-header">
-                                            <span>
-                                                Choice {{ stepIndex + 1 }}
-                                                <button mat-icon-button color="warn" matTooltip="Remove this choice"
-                                                        (click)="removePlanStep(selectedStageEditor, stepIndex)">
-                                                    <mat-icon>remove</mat-icon>
-                                                </button>
-                                            </span>
+                                            <button type="button" class="tool choice-toggle" [attr.aria-expanded]="expandedChoices.has(step)"
+                                                    (click)="toggleChoice(step)">
+                                                <mat-icon>{{ expandedChoices.has(step) ? 'expand_less' : 'expand_more' }}</mat-icon>
+                                                <span>Choice {{ stepIndex + 1 }}@if (getChoiceEventName(step); as eventName) {
+                                                    <span class="choice-event">: {{ eventName }}</span>
+                                                }</span>
+                                            </button>
+                                            <button mat-icon-button color="warn" matTooltip="Remove this choice"
+                                                    (click)="removePlanStep(selectedStageEditor, stepIndex)">
+                                                <mat-icon>remove</mat-icon>
+                                            </button>
                                         </div>
 
-                                        <div class="plan-section">
+                                        <div class="plan-section" [hidden]="!expandedChoices.has(step)">
                                             <div class="plan-section-header">
                                                 <h5>
                                                     When · Conditions
@@ -307,7 +311,7 @@
                                             }
                                         </div>
 
-                                        <div class="plan-section">
+                                        <div class="plan-section" [hidden]="!expandedChoices.has(step)">
                                             <div class="plan-section-header">
                                                 <h5>
                                                     Then · Actions

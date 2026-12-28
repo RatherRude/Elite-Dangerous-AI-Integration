@@ -21,7 +21,7 @@
 * { box-sizing: border-box; }
 h1, h2, h4, h5, p { margin: 0; }
 h1, h2 { font: 700 1.25rem/1.25 var(--hud-font); color: #f2f7fa; }
-h1, .toolbar-actions, .tool, .entry, .inspector-tabs, .plan-step-header span, h4, h5,
+h1, .toolbar-actions, .tool, .entry, .inspector-tabs, .plan-step-header, h4, h5,
 .quests-toolbar, .library header, .map-title, .stage-toolbar, .zoom-controls, .stage-card mat-card-title {
     display: flex;
     align-items: center;
@@ -172,8 +172,17 @@ h1, .toolbar-actions, .tool, .entry, .inspector-tabs, .plan-step-header span, h4
     border-radius: 6px !important;
     padding: 12px;
 }
-.plan-step-header span { justify-content: space-between; color: var(--hud-orange-soft); }
+.choice-toggle {
+    flex: 1;
+    padding: 4px;
+    font: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
+    color: var(--hud-orange-soft);
+}
+.choice-event { text-transform: none; overflow-wrap: anywhere; }
 .plan-section { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); gap: 8px; }
+.plan-section[hidden] { display: none; }
 .plan-section h5 { color: var(--signal); }
 .plan-section + .plan-section h5 { color: var(--hud-orange-soft); }
 .plan-header h4, .plan-section h5 { justify-content: space-between; }
