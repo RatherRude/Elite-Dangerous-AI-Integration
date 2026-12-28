@@ -1,0 +1,40 @@
+THE SECOND RECEIPT
+Optional Mission 12 detour • The Doorbell
+
+Mack Dyer calls after you scoop a Thargoid Sensor. He once told his old squadron he rang a Thargoid doorbell and waited for an answer. He actually honked from orbit and went home. Someone has put his version on a plaque in the mess. Mack has been quietly turning the plaque to face the wall for years.
+
+He wants a straight answer before the next reunion: does the door chime, or does it just open? If it opens without a sound, he can still tell the squadron he rang and nobody answered. He asks for a photograph of the chamber and a report that does not use the words “honking from orbit.”
+
+Mack's original lead, Aries Dark Region DB-X d1-63 A 7 A, is listed as inactive. The often-quoted coordinates 25.5553, 78.1765 are from the Legacy survey. For the interior visit, go to the documented active structure on HIP 14909 2 A: Live latitude -9.7278, longitude 39.0772.
+
+Preparation and field route
+
+1. Fit a Corrosion Resistant Cargo Rack before transporting the sensor. Class 4 racks can be unlocked through a Human Technology Broker; Professor Palin sells smaller racks at Abel Laboratory if you have access.
+2. Scoop a Thargoid Sensor. One possible source is the crashed ship on HIP 17403 A 4 A. Canonn lists Live coordinates -7.3362, -6.2770; -34.9831, -141.4127 is near the old Legacy wreck location.
+3. Land near the structure. Put the sensor in the SRV's cargo hold, not just the ship's rack. Drive to a circular iris door with the SRV carrying it.
+4. If the iris opens, follow the corridors to the central chamber. This errand is about visiting the device, not activating it. Activation is a separate procedure requiring a Sensor, Probe, and Link.
+
+Quest and journal notes
+
+- Implemented: Mission 12's optional Thargoid Sensor pickup starts Mack's briefing. A player-controlled `Touchdown` on HIP 14909 2 A opens the site-inspection placeholder. No door, chamber, device, or return trigger is wired yet. The main campaign can continue without this detour.
+- The archived `Journal.210523150547.01.log` records a different structure visit on Aries Dark Region MX-U c2-10 1 C: `Touchdown` at `Unknown structure scan` (line 2318), SRV deployment and pickup of a Thargoid Probe (2362–2364), and three `DataScanned` events for `$Datascan_Unknown_Uplink;` (2366, 2369, 2429). The uplink scans don't establish that the commander drove through an iris or reached the central chamber.
+- For a new Live journal, note the in-game time at the iris and in the central chamber, and keep the journal through the return to the ship. Compare the events around those times before choosing an objective trigger.
+
+Planned event → commentary sequence
+
+| Trigger | Who says what | Role in the quest |
+|---|---|---|
+| `CollectCargo` for `unknownartifact` or `UnknownArtifact` during Mission 12's sensor objective | **Mack:** “I told my squadron I rang a Thargoid doorbell. Truth is, I honked from orbit and went home.” He sends you to HIP 14909 2 A. | Already starts the detour. The archived `unknownartifact2` pickups were a Probe, not a Sensor. |
+| `SAASignalsFound` with `$SAA_SignalType_Thargoid;` on the target body | **Ship AI:** “Thargoid surface signal resolved. Check the navigation panel for the site.” | Optional mapping hint; skip it cleanly if the body is already mapped. The old journal logged this alongside `SAAScanComplete` (2290–2291); use one cue, not both. |
+| Player-controlled `Touchdown` on HIP 14909 2 A, then player-controlled `LaunchSRV` | **Mack, on deployment:** “Put the sensor in the buggy. It's a doorbell, Commander. The ship is a very expensive finger.” | Landing already advances the preview. Use deployment for the next instruction; it doesn't confirm the sensor is loaded or the door is nearby. |
+| Custom zone entry: `iris_approach` | **Mack:** “That's the iris. Ease up to it. And if it opens without a chime, I can still say nobody answered.” | Plays on approach, whether or not the iris opens. |
+| Custom zone entry: `interior` (just beyond the iris) | **Ship AI:** “We're through the outer iris.” | Passage confirmed. This is the first point where the quest can say you got inside. |
+| Custom zone entry: `central_chamber` | **Mack:** “You made it to the chamber. Bring me a photograph if you like. Preferably one that doesn't show how easy it was.” | Confirms the objective. Looking at the device is enough; a photo or device activation is optional. |
+| `DataScanned` with `Type: $Datascan_Unknown_Uplink;` after arriving at the site | **Ship AI:** “Uplink data received.” | Optional, once per visit. An uplink scan can happen outside; it never substitutes for the chamber event. |
+| `DockSRV`, or `Embark` into the ship on the target body (`SRV: false`, `Taxi: false`), after the chamber | **Mack:** “I'll leave the plaque where it is. If anyone asks, the official term is orbital pre-knock.” | Planned completion. Boarding before the chamber lets the commander resupply and try again. |
+
+Custom event handoff
+
+Suggested shape: `{event: ThargoidSiteZoneEntered, SystemAddress: 44820285763, BodyID: 17, Zone: iris_approach}`. The other proposed `Zone` values are `interior` and `central_chamber`. Names are provisional. Check latitude, longitude and height within the correct body; use the height difference to avoid counting the surface above a room as entry. Emit on crossing into a zone, rather than on every position update. The quest should play each story beat once and accept entry evidence in sequence. We can pin the zone bounds and height reference once there's a Live run to compare.
+
+References: [Canonn on Thargoid Structures](https://canonn.science/codex/the-unknown-structure/), [HIP 14909 in Live and Legacy](https://canonn.science/codex/hip-14909-distress-call/), [HIP 17403 wreck coordinates](https://canonn.science/codex/crashed-thargoid-ship-3/).
