@@ -8,7 +8,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
 from lib.DatabaseWorker import DatabaseWorker
 from lib.EventManager import EventManager
-from lib.Event import QuestEvent
+from lib.Event import GameEvent, QuestEvent
 from lib.QuestCatalogManager import DATA, QuestCatalogManager, actions, validate_catalog
 from lib.QuestPackage import export_package, import_package
 from lib.projections.quests import matches
@@ -38,6 +38,41 @@ def story(tmp_path, monkeypatch):
     return dict(version='1', actors=[actor], quests=[
         dict(id='first', title='First', description='', active=True, stages=[start, end]),
         dict(id='next', title='Next', description='', stages=[dict(end)], fallback_stage=fallback)])
+
+
+@pytest.mark.parametrize('site', [
+    {'Name': 'Ancient Ruins'},
+    {'Name_Localised': 'Guardian Structure'},
+])
+def test_break_of_dawn_guardian_sites(site, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    manager = QuestCatalogManager()
+    quests = manager.quests
+    intro = 'ancient_orb_pilgrimage_intro'
+    sequel = 'ancient_orb_pilgrimage'
+    for quest in manager.get_catalog()['catalog']['quests']:
+        key = quest['id']
+        quests.definitions[key] = quest
+        quests.process(QuestEvent(content=dict(action='initialize', quest_id=key,
+                                               stage_id=quest['initial_stage_id'], active=key == intro)))
+
+    def send(event, **fields):
+        quests.process(GameEvent(content=dict(event=event, **fields), historic=False))
+        return quests.state.progress[intro].stage_id
+
+    assert send('Music') == 'follow_signal'
+    assert send('FSDJump', SystemAllegiance='Guardian') == 'find_ruins'
+    assert send('ApproachSettlement', Name='Other') == 'find_ruins'
+    assert send('ApproachSettlement', **site) == 'near_ruins'
+    assert send('Touchdown') == 'landed'
+    assert send('LaunchSRV') == 'collect_orb'
+    assert send('CollectCargo', Type='AncientRelic') == 'collect_orb'
+    assert send('Liftoff') == 'near_ruins'
+    send('Touchdown')
+    send('LaunchSRV')
+    send('CollectCargo', Type='ancientorb')
+    assert not quests.state.progress[intro].active
+    assert quests.state.progress[sequel].active
 
 
 def test_chain_survives_restart_after_summarizing_without_replaying_dialogue(story, tmp_path):

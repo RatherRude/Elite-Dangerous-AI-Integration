@@ -229,8 +229,7 @@ quests:
         target_stage_id: follow_signal
   - id: follow_signal
     description: Find Guardian-controlled space.
-    instructions: Jump to a system aligned with the Guardians that has a Guardian
-      Structure.
+    instructions: Jump to a Guardian-aligned system with Ancient Ruins or a Guardian Structure.
     plan:
     - conditions:
       - source: event
@@ -252,8 +251,8 @@ quests:
       - action: advance_stage
         target_stage_id: find_ruins
   - id: find_ruins
-    description: Find the Guardian Structure.
-    instructions: Locate the Guardian Structure on a planet's surface.
+    description: Find a Guardian site.
+    instructions: Approach Ancient Ruins or a Guardian Structure on a planet's surface.
     plan:
     - actions:
       - action: npc_message
@@ -270,6 +269,21 @@ quests:
         path: Name_Localised
         operator: equals
         value: Guardian Structure
+    - conditions:
+      - source: event
+        path: event
+        operator: equals
+        value: ApproachSettlement
+      - source: event
+        path: Name
+        operator: equals
+        value: Ancient Ruins
+      actions:
+      - action: npc_message
+        actor_id: unknown
+        transcription: You are close. Land where the old light slept.
+      - action: advance_stage
+        target_stage_id: near_ruins
     - actions:
       - action: advance_stage
         target_stage_id: follow_signal
@@ -332,7 +346,7 @@ quests:
       - source: event
         path: event
         operator: equals
-        value: LiftOff
+        value: Liftoff
     - actions:
       - action: npc_message
         actor_id: unknown
@@ -421,7 +435,7 @@ quests:
       - source: event
         path: event
         operator: equals
-        value: LiftOff
+        value: Liftoff
   fallback_stage:
     description: Fallback
     instructions: Always evaluated and cannot become active.
