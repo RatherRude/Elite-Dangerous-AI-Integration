@@ -40,11 +40,7 @@ def story(tmp_path, monkeypatch):
         dict(id='next', title='Next', description='', stages=[dict(end)], fallback_stage=fallback)])
 
 
-@pytest.mark.parametrize('site', [
-    {'Name': 'Ancient Ruins'},
-    {'Name_Localised': 'Guardian Structure'},
-])
-def test_break_of_dawn_guardian_sites(site, tmp_path, monkeypatch):
+def test_break_of_dawn_requires_ancient_ruins(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     manager = QuestCatalogManager()
     quests = manager.quests
@@ -56,23 +52,283 @@ def test_break_of_dawn_guardian_sites(site, tmp_path, monkeypatch):
         quests.process(QuestEvent(content=dict(action='initialize', quest_id=key,
                                                stage_id=quest['initial_stage_id'], active=key == intro)))
 
-    def send(event, **fields):
-        quests.process(GameEvent(content=dict(event=event, **fields), historic=False))
+    def send(event, *, messages=0, **fields):
+        decisions = quests.process(GameEvent(content=dict(event=event, **fields), historic=False))
+        assert sum(d.content['action'] == 'npc_message' for d in decisions) == messages
         return quests.state.progress[intro].stage_id
 
     assert send('Music') == 'follow_signal'
-    assert send('FSDJump', SystemAllegiance='Guardian') == 'find_ruins'
+    assert send('FSDJump', SystemAllegiance='Guardian', messages=1) == 'find_ruins'
     assert send('ApproachSettlement', Name='Other') == 'find_ruins'
-    assert send('ApproachSettlement', **site) == 'near_ruins'
-    assert send('Touchdown') == 'landed'
-    assert send('LaunchSRV') == 'collect_orb'
+    assert send('ApproachSettlement', Name_Localised='Guardian Structure') == 'find_ruins'
+    assert send('ApproachSettlement', Name='Ancient Ruins', Name_Localised='Guardian Structure',
+                messages=1) == 'near_ruins'
+    assert send('Touchdown', messages=1) == 'landed'
+    assert send('LaunchSRV', messages=1) == 'collect_orb'
     assert send('CollectCargo', Type='AncientRelic') == 'collect_orb'
     assert send('Liftoff') == 'near_ruins'
-    send('Touchdown')
-    send('LaunchSRV')
-    send('CollectCargo', Type='ancientorb')
+    send('Touchdown', messages=1)
+    send('LaunchSRV', messages=1)
+    send('CollectCargo', Type='ancientorb', messages=1)
     assert not quests.state.progress[intro].active
     assert quests.state.progress[sequel].active
+
+
+@pytest.mark.parametrize('use_srv', [False, True])
+def test_salvage_claim_follows_second_receipt_and_requires_the_wreck(use_srv, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    manager = QuestCatalogManager()
+    quests = manager.quests
+    catalog = manager.get_catalog()['catalog']
+    receipt = 'second_receipt'
+    salvage = 'salvage_claim'
+    quests.actors = {actor['id']: actor for actor in catalog['actors']}
+    quests.definitions = {quest['id']: quest for quest in catalog['quests']}
+    for key, stage in [(receipt, 'find_rook'), (salvage, 'reach_wreck')]:
+        quests.process(QuestEvent(content=dict(action='initialize', quest_id=key, stage_id=stage, active=key == receipt)))
+
+    def send(event, **fields):
+        decisions = quests.process(GameEvent(content=dict(event=event, **fields), historic=False))
+        return [d.content for d in decisions if d.content['action'] == 'npc_message']
+
+    assert [message.get('actor_id') for message in send('Docked', MarketID=3230448384)] == [None, 'rook', 'meridian']
+    assert not quests.state.progress[receipt].active
+    progress = quests.state.progress[salvage]
+    assert progress.active
+
+    site = dict(StarSystem='HIP 16613', SystemAddress=83785257618, Body='HIP 16613 1 a', BodyID=10)
+    landing = dict(**site, PlayerControlled=True)
+    assert [message['actor_id'] for message in send('FSDJump', SystemAddress=site['SystemAddress'])] == ['rook']
+    assert not send('Touchdown', **landing)
+    assert not send('Touchdown', **(landing | {'BodyID': 11}), NearestDestination='The Bug Killer')
+    assert progress.stage_id == 'reach_wreck'
+    send('Touchdown', **landing, NearestDestination='The Bug Killer')
+    assert progress.stage_id == 'inspect_wreck'
+
+    send('Liftoff', **landing)
+    assert progress.stage_id == 'reach_wreck'
+    send('Touchdown', **landing, NearestDestination='The Bug Killer')
+    if use_srv:
+        send('LaunchSRV', PlayerControlled=True)
+        assert not send('DockSRV')
+        assert progress.stage_id == 'inspect_wreck'
+        send('LaunchSRV', PlayerControlled=True)
+        assert not send('DataScanned', Type='$Datascan_DataPoint;')
+        assert progress.stage_id == 'scan_wreck'
+        assert [message['actor_id'] for message in send('DatalinkScan', Message='$DATAPOINT_GAMEPLAY_complete;')] == ['rook']
+        assert not send('DatalinkScan', Message='$DATAPOINT_GAMEPLAY_complete;')
+        assert not send('Embark', **site, SRV=True, Taxi=False)
+        messages = send('DockSRV')
+    else:
+        assert not send('Disembark', **site, SRV=True, Taxi=False)
+        assert [message['actor_id'] for message in send('Disembark', **site, SRV=False, Taxi=False)] == ['rook']
+        messages = send('Embark', **site, SRV=False, Taxi=False)
+    assert [message['actor_id'] for message in messages] == ['sable']
+    assert (DATA / messages[0]['avatar_url']).is_file()
+    assert progress.stage_id == 'return_cleve'
+
+    assert not send('Docked', MarketID=3230448128)
+    assert [message['actor_id'] for message in send('Docked', MarketID=3230448384)] == ['rook', 'meridian', 'vale']
+    assert not progress.active
+    assert not send('Docked', MarketID=3230448384)
+
+
+@pytest.mark.parametrize('eject_sensor', [False, True])
+def test_second_opinion_requires_both_landings_without_requiring_cargo(eject_sensor, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    manager = QuestCatalogManager()
+    quests = manager.quests
+    catalog = manager.get_catalog()['catalog']
+    salvage = 'salvage_claim'
+    opinion = 'second_opinion'
+    price = 'price_of_a_name'
+    quests.actors = {actor['id']: actor for actor in catalog['actors']}
+    quests.definitions = {quest['id']: quest for quest in catalog['quests']}
+    for key, stage in [(salvage, 'return_cleve'), (opinion, 'pelt_briefing'), (price, 'dock_lave')]:
+        quests.process(QuestEvent(content=dict(action='initialize', quest_id=key, stage_id=stage, active=key == salvage)))
+
+    def send(event, **fields):
+        decisions = quests.process(GameEvent(content=dict(event=event, **fields), historic=False))
+        return [d.content['actor_id'] for d in decisions if d.content['action'] == 'npc_message']
+
+    assert send('Docked', MarketID=3230448384) == ['rook', 'meridian', 'vale']
+    assert not quests.state.progress[salvage].active
+    progress = quests.state.progress[opinion]
+    assert progress.active
+    assert send('Music') == ['pelt']
+    assert (DATA / quests.actors['pelt']['avatar_url']).is_file()
+    assert [actor['id'] for actor, _ in quests.conversation_actors()] == ['pelt']
+
+    scout = dict(SystemAddress=250978732363, BodyID=14, PlayerControlled=True)
+    interceptor = dict(SystemAddress=9465168078097, BodyID=12, PlayerControlled=True)
+    assert not send('Touchdown', **interceptor)
+    assert not send('FSDJump', SystemAddress=scout['SystemAddress'])
+    assert not send('Touchdown', **(scout | {'PlayerControlled': False}))
+    assert not send('Touchdown', **(scout | {'BodyID': 11}))
+    assert progress.stage_id == 'scout_wreck'
+    assert send('Touchdown', **scout) == ['pelt']
+    assert progress.stage_id == 'interceptor_wreck'
+    assert not send('Interdicted', Submitted=True, IsPlayer=False)
+    assert not send('Touchdown', **scout)
+    assert not send('EjectCargo', Type='water', Count=1)
+    if eject_sensor:
+        assert send('EjectCargo', Type='unknownartifact', Count=1) == ['pelt']
+    assert progress.active
+    assert send('Touchdown', **interceptor) == ['pelt', 'meridian']
+    assert not progress.active
+    assert not progress.conversations
+    assert not send('Touchdown', **interceptor)
+    assert quests.state.progress[price].active
+
+
+def test_price_of_a_name_follows_the_station_and_system_route(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    manager = QuestCatalogManager()
+    quests = manager.quests
+    catalog = manager.get_catalog()['catalog']
+    quest_id = 'price_of_a_name'
+    sequel = 'flying_by_hand'
+    quests.actors = {actor['id']: actor for actor in catalog['actors']}
+    quests.definitions = {quest['id']: quest for quest in catalog['quests']}
+    quests.process(QuestEvent(content=dict(action='initialize', quest_id=quest_id, stage_id='dock_lave', active=True)))
+    quests.process(QuestEvent(content=dict(action='initialize', quest_id=sequel, stage_id='meet_mack', active=False)))
+    progress = quests.state.progress[quest_id]
+
+    def send(event, **fields):
+        decisions = quests.process(GameEvent(content=dict(event=event, **fields), historic=False))
+        return [d.content['actor_id'] for d in decisions if d.content['action'] == 'npc_message']
+
+    assert not send('Docked', MarketID=3230448640)
+    assert send('Docked', MarketID=128106744) == ['rook']
+    assert not send('Docked', MarketID=3230448384)
+    assert progress.stage_id == 'dock_russell'
+    assert send('Docked', MarketID=3230448640) == ['ash']
+    assert (DATA / quests.actors['ash']['avatar_url']).is_file()
+    assert not send('FSDJump', SystemAddress=285338470723)
+    assert not send('FSDTarget', SystemAddress=263299523748)
+    assert send('FSDJump', SystemAddress=263299523748) == ['ash']
+    assert not send('FSDJump', SystemAddress=3932277478114)
+    assert send('FSDJump', SystemAddress=285338470723) == ['ash', 'meridian']
+    assert [actor['id'] for actor, _ in quests.conversation_actors()] == ['meridian']
+    assert send('EscapeInterdiction', IsPlayer=False) == ['ash']
+    assert progress.stage_id == 'reach_leesti'
+    assert progress.active
+    assert send('FSDJump', SystemAddress=3932277478114) == ['ash']
+    assert not progress.active
+    assert quests.state.progress[sequel].active
+    assert not list(quests.conversation_actors())
+    assert not send('FSDJump', SystemAddress=3932277478114)
+
+
+@pytest.mark.parametrize('public', [True, False])
+def test_remaining_campaign_reaches_both_endings(public, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    manager = QuestCatalogManager()
+    quests = manager.quests
+    catalog = manager.get_catalog()['catalog']
+    quests.actors = {actor['id']: actor for actor in catalog['actors']}
+    quests.definitions = {quest['id']: quest for quest in catalog['quests']}
+    for key, quest in quests.definitions.items():
+        quests.process(QuestEvent(content=dict(
+            action='initialize', quest_id=key, stage_id=quest['initial_stage_id'], active=key == 'flying_by_hand')))
+
+    def send(event, **fields):
+        decisions = quests.process(GameEvent(content=dict(event=event, **fields), historic=False))
+        messages = [d.content for d in decisions if d.content['action'] == 'npc_message']
+        assert all('actor_id' not in message for message in messages
+                   if message['transcription'].startswith('AUDIO RECEIVED:'))
+        return messages
+
+    def expect(quest, stage):
+        progress = quests.state.progress[quest]
+        assert progress.active and progress.stage_id == stage
+
+    send('Docked', MarketID=128126968)
+    send('Undocked', MarketID=128126968)
+    send('FSDJump', SystemAddress=6681123623626)
+    send('Docked', MarketID=128676487 if public else 3229756160)
+    send('Music')
+    expect('support_one', 'resupply_maia')
+
+    send('Docked', MarketID=128672445)
+    send('Undocked', MarketID=128672445)
+    send('SupercruiseExit', SystemAddress=224644818084, BodyID=0)
+    expect('support_one', 'listen_merope')
+    send('SupercruiseExit', SystemAddress=224644818084, BodyID=46)
+    send('Docked', MarketID=128672445)
+    send('Music')
+    expect('the_broker', 'witch_head')
+
+    send('FSDJump', SystemAddress=22793921684)
+    send('Docked', MarketID=128753743)
+    expect('empty_berth', 'reach_archive')
+    archive = dict(SystemAddress=1350473599315, BodyID=6)
+    send('Touchdown', **archive, PlayerControlled=True)
+    if public:
+        send('LaunchSRV', PlayerControlled=True)
+    else:
+        send('Disembark', **archive, SRV=False, Taxi=False)
+    assert any('Two knocks' in m['transcription'] for m in send('Music'))
+    assert not send('Embark', **archive, SRV=True, Taxi=False)
+    expect('empty_berth', 'secure_recording')
+    if public:
+        send('DockSRV')
+    else:
+        send('Embark', **archive, SRV=False, Taxi=False)
+    send('Music')
+    send('Music')
+    expect('the_man_who_signed', 'meet_kess')
+
+    send('Docked', MarketID=3228207616)
+    send('SupercruiseExit', SystemAddress=2007460844050, Body='Darwin Research Facility')
+    send('SupercruiseEntry', SystemAddress=2007460844050)
+    expect('dissenting_vote', 'choose_relay')
+    send('Docked', MarketID=128017664 if public else 3230448128)
+    send('Music')
+    assert send('FSDJump', SystemAddress=216054883492)[0]['actor_id'] == 'ward'
+    send('Docked', MarketID=128819092)
+    send('Undocked', MarketID=128819092)
+    send('Music')
+    expect('answering_signal', 'first_reading')
+
+    send('Touchdown', SystemAddress=3657399440018, BodyID=9, PlayerControlled=True)
+    assert not quests.state.progress['the_doorbell'].active
+    if public:
+        send('CollectCargo', Type='unknownartifact2')
+        assert not quests.state.progress['the_doorbell'].active
+        send('CollectCargo', Type='UnknownArtifact')
+        expect('the_doorbell', 'mack_calls')
+        assert [m.get('actor_id') for m in send('Music')] == ['dyer']
+        send('Touchdown', SystemAddress=2175124097363, BodyID=21, PlayerControlled=True)
+        expect('the_doorbell', 'reach_structure')
+        send('Touchdown', SystemAddress=44820285763, BodyID=17, PlayerControlled=True)
+        expect('the_doorbell', 'inspect_iris')
+        assert not send('LaunchSRV', PlayerControlled=True)
+        expect('the_doorbell', 'inspect_iris')
+    survey = dict(SystemAddress=2175107320139, BodyID=16, PlayerControlled=True)
+    messages = send('Touchdown', **survey)
+    assert any(m.get('actor_id') == 'quill' for m in messages) == public
+    send('Liftoff', **survey)
+    send('FSDJump', SystemAddress=2875614897689)
+    expect('last_delivery', 'choose_handoff')
+    port, other = (128966616, 128967128) if public else (128967128, 128966616)
+    messages = send('Docked', MarketID=port)
+    assert any(m.get('actor_id') == 'quill' for m in messages) == public
+    assert not send('Docked', MarketID=other)
+    assert not send('Undocked', MarketID=other)
+    send('Undocked', MarketID=port)
+    assert not send('Disembark', MarketID=3223939072)
+    send('Docked', MarketID=3223939072)
+    assert not send('Disembark', MarketID=other)
+    messages = send('Disembark', MarketID=3223939072)
+    assert len(messages) == 2 and 'shutter' in messages[0]['transcription']
+    assert ('sent me a card' in messages[1]['transcription']) == public
+    assert not send('Disembark', MarketID=3223939072)
+    expect('last_delivery', 'closing_time')
+    assert not quests.state.progress['sensor_reference'].active
+    [(actor, context)] = list(quests.conversation_actors())
+    assert actor['id'] == 'meridian'
+    assert ('public channel' in context) == public
 
 
 def test_chain_survives_restart_after_summarizing_without_replaying_dialogue(story, tmp_path):

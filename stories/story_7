@@ -1,15 +1,18 @@
 THE SECOND RECEIPT
 Mission 8 • The broker
 
-Lys Arendt, Ward’s Imperial liaison, has found Cass Vey. The broker bought the Hauler’s entire crew manifest in a single transaction. Brother Ash has a recording of Vey selling it again eleven times.
+At Obsidian Orbital, Lys Arendt, Ward’s Imperial liaison, shows you an invoice from Cass Vey. The broker bought the Hauler’s entire crew manifest in a single transaction. Brother Ash has a recording of Vey selling it again eleven times. Arendt asks you to meet her at the Witch Head Science Centre in HIP 23759, where she can compare the invoice against the arriving shipment.
 
 Follow the shipment towards the Witch Head Nebula. The Tactical AI notices that ships on different contracts are changing course together. A black disc slips across the comms display. “Ask him what the empty berth costs.” The Order denies transmitting. Ash says the Dark Wheel has been listening for years.
 
+- action: npc_message
+  transcription: "AUDIO RECEIVED: A tone cuts across the channel. The other transmissions go quiet while the unidentified caller speaks."
+
 Vey answers with a smile. “An empty berth costs more. You can put anyone in it.”
 
-The shipment is a decoy, but Vey’s invoice names an Azimuth research intelligence and a vault at Col 285 Sector EB-X d1-39 4 A. Arendt has recovered an AI Relic from the consignment. She arranges a handoff before the surface run.
+At the Science Centre the dates give the decoy away: the same shipment has already been cleared somewhere else. Vey’s invoice names an Azimuth research intelligence and a vault at Col 285 Sector EB-X d1-39 4 A. Arendt hands over the AI Relic she recovered from the consignment.
 
 Suggested journal cues
 
-- Use Docked for Arendt’s briefing, FSDJump for the route and ShipTargeted for optional commentary.
-- A rendezvous can deliver the story item by dialogue. Do not require a procedurally generated ship to be named Cass Vey.
+- The Maia debrief can open Arendt’s briefing in the same visit; don’t make the player undock and redock to meet her. FSDJump into HIP 23759 delivers the interception and the unidentified caller; Docked at the Witch Head Science Centre delivers the invoice and handoff.
+- The relic handoff is a story beat. Do not require an inventory item or a spawned ship named Cass Vey.

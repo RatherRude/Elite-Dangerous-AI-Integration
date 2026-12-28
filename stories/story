@@ -13,11 +13,13 @@ HOW TO PLAY THE STORY
 
 Meridian stays at Liwei Gateway in 63 G. Capricorni. The orb aboard ship is her link to the commander. She can check station records and call across the link. She cannot see a distant wreck unless the commander sends her a recording. She must learn to ask before she listens.
 
-The Hauler is a lost freighter. Its damaged cargo hatch makes two knocks and a long scrape. Use that sound three times, at Cleve Hub, in the Seraph archive and in the last conversation at the bar. Give the player time to recognize it before anyone explains it.
+The Hauler is a lost freighter. Its damaged cargo hatch makes two knocks, a pause and a long scrape. Use that rhythm three times: Rook’s copy at Cleve Hub, the longer Seraph recording in the archive and the bartender’s shutter at closing time. Give the player time to recognize it. All three are ship AI placeholders until the audio is ready.
+
+Until recordings are ready, mark each sound cue with an `npc_message` without an `actor_id` whose transcription starts `AUDIO RECEIVED:`. These are the ship AI’s descriptions of what just came through. Keep spoken dialogue separate. Muffle a damaged recording or a weak relay when the scene calls for it; the same person can sound clear on a direct channel.
 
 The commander flies solo. Allies can warn, testify or pass on recordings. Scripted battles, people and facilities in the later outlines are story material. Journal events provide cues for dialogue. Never make progression depend on the game spawning a named ship or a custom NPC.
 
-Orb of Meridia and the Eravate opening in story_1 are in the quest catalog. The remaining chapters are writing drafts.
+Orb of Meridia and Missions 1–14 are in the bundled quest catalog. The remaining production work is replacing the ship AI's sound descriptions with audio.
 
 PORTRAIT GUIDE • First appearance order
 

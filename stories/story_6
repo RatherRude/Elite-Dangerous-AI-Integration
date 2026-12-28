@@ -1,7 +1,12 @@
 THE SECOND RECEIPT
 Mission 7 • Support One
 
-Follow Sen’s route from Leesti into the Pleiades. Stop at Obsidian Orbital in Maia to resupply. As you pass into Merope, a white bar pulses on the comms display. A voice calling itself Support One gives you a choice of two escape routes. Both lead back to the same listening post.
+Follow Sen’s route from Deciat into the Pleiades. Dock at Obsidian Orbital in Maia. When you undock, Support One forwards a listening frequency and asks you to drop out of supercruise near Merope 5 c. You can receive the traffic from normal space; there’s no need to land or find a ship called Morton’s Folly.
+
+- action: npc_message
+  transcription: "AUDIO RECEIVED: A burst of static clears into overlapping clearance calls. The same dead pilot’s call sign is on two channels."
+
+Support One asks you to bring the intercepted traffic back to Maia. Leave the local area before anyone can trace the listener.
 
 On the return to Maia the voice finally gets a face. Idris Ward runs field operations for the Order. Morton’s Folly is the call sign of his mobile headquarters. He has been tracking ships that fly on the licences of dead crews. They haul Thargoid material through customs under ordinary human orders.
 
@@ -9,5 +14,5 @@ Ward asks Meridian for the names of everyone at Liwei who bought passage on thos
 
 Suggested journal cues
 
-- Use FSDJump and Docked in Maia, then a visit to Merope and a return to Maia.
-- Introduce Support One over comms. The player never has to locate a ship called Morton’s Folly.
+- Docked and then Undocked at Obsidian Orbital establish the outbound leg. After FSDJump into Merope, use SupercruiseExit at body 5 c to receive the intercepted traffic.
+- Docked back at Obsidian Orbital delivers Ward’s debrief once. Support One sounds distant on the listening frequency; Ward’s direct transmission back at Maia is clear.

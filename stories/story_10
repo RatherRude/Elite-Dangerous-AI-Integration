@@ -5,11 +5,14 @@ The California files lead to New Horizons, the Order’s name for a relay near M
 
 Mara Holt, president of the Federal freight board, tried to call a vote on the practice. The minutes show unanimous approval. Holt was in detention in Asterope when the meeting happened.
 
-Collect her testimony from the Asterope relay. Holt refuses an offer to have her voice reconstructed from a damaged recording. “You can play the gaps. I was there for those too.”
+Dock at Copernicus Observatory in Asterope, where the relay has Holt’s testimony waiting. Holt refuses an offer to have her voice reconstructed from a damaged recording. “You can play the gaps. I was there for those too.”
 
-Meridian sends the unedited testimony to the board. During one of the gaps you can hear a repeating signal from an active Thargoid structure. Sen recognizes the interval.
+On departure, Meridian sends the unedited testimony to the board. During one of the gaps you can hear a repeating signal from an active Thargoid structure. Sen recognizes the interval.
+
+- action: npc_message
+  transcription: "AUDIO RECEIVED: The testimony drops out. A low pulse repeats in the gap before Holt’s voice returns."
 
 Suggested journal cues
 
-- Docked at Mars High or Ackerman Market provides two routes to the same briefing.
-- FSDJump into Asterope opens the transfer. Let departure complete it even on a quiet run.
+- Docked at Mars High or Ackerman Market provides two routes to the same briefing. Present both routes up front so the Sol permit isn’t a surprise.
+- FSDJump into Asterope gives the relay destination. Docked at Copernicus Observatory receives Holt’s testimony; Undocked from that station sends it and reveals the signal.

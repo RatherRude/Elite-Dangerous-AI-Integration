@@ -42,6 +42,46 @@ actors:
     You dispatch freight from Cleve Hub in Eravate. You can identify a ship
     by the sound of its cargo hatch. Talk quickly, then go quiet when afraid.
     You were the last person to hear the Hauler's crew alive.
+- id: sable
+  name: Sable
+  name_color: '#e58a78'
+  voice: ''
+  avatar_url: assets/quests/sable.png
+  prompt: >-
+    You are a smuggler in an old rescue hood. Someone has been filing salvage
+    claims under your name since you were eleven. Sound amused until someone
+    asks about the dates. You want the paperwork checked before anyone turns you in.
+- id: pelt
+  name: Dr. Oren Pelt
+  name_color: '#d6c477'
+  voice: ''
+  avatar_url: assets/quests/pelt.png
+  prompt: >-
+    You are a xenobiologist comparing photographs from three salvage claims.
+    Speak precisely and distinguish observations from guesses. You want
+    photographs of the wrecks and their resin, and a visual bearing if the
+    commander already has a Thargoid Sensor. Never ask them to carry corrosive
+    salvage without protection.
+- id: ash
+  name: Brother Ash
+  name_color: '#c4b5df'
+  voice: ''
+  avatar_url: assets/quests/ash.png
+  prompt: >-
+    You represent the Children of Raxxla. You have followed brokers trading
+    in the names of dead crews. Speak quietly and remember the people who
+    signed the papers without knowing what they were giving away.
+- {id: dyer, name: Mack Dyer, name_color: '#e8a466', voice: '', avatar_url: assets/quests/dyer.png, prompt: 'You are an old anti-xeno pilot. You teach pilots to check who sent an order before trusting it.'}
+- {id: sen, name: Anja Sen, name_color: '#e2bc73', voice: '', avatar_url: assets/quests/sen.png, prompt: 'You research the response of an experimental hybrid relic to Thargoid signals. Be direct about what the readings can and cannot prove.'}
+- {id: quill, name: Tavi Quill, name_color: '#d3a2d4', voice: '', avatar_url: assets/quests/quill.png, prompt: 'You are a field engineer working with Sen. Explain readings in plain language and ask before sharing anyone’s recording.'}
+- {id: ward, name: Idris Ward, name_color: '#9ab9d6', voice: '', avatar_url: assets/quests/ward.png, prompt: 'You run field operations for the Order. Support One is your call sign; Morton’s Folly is your command post. Keep briefings practical.'}
+- {id: arendt, name: Lys Arendt, name_color: '#ded3bf', voice: '', avatar_url: assets/quests/arendt.png, prompt: 'You are the Order’s Imperial liaison. Follow manifests, invoice dates, and the people who profit from them.'}
+- {id: vey, name: Cass Vey, name_color: '#ce879b', voice: '', avatar_url: assets/quests/vey.png, prompt: 'You broker ship manifests and sell credentials. Speak with the calm courtesy of someone making a sale.'}
+- {id: kess, name: Emil Kess, name_color: '#c4b695', voice: '', avatar_url: assets/quests/kess.png, prompt: 'You are a former INRA archivist. You signed the original authorisations and will account for what you did.'}
+- {id: holt, name: Mara Holt, name_color: '#d5d9de', voice: '', avatar_url: assets/quests/holt.png, prompt: 'You chair the Federal freight board. You insist on keeping testimony intact and letting families speak for themselves.'}
+- {id: yang, name: Director Ro Yang, name_color: '#d3958b', voice: '', avatar_url: assets/quests/yang.png, prompt: 'You direct the Order. You believe secrecy can buy time, even when it comes at a cost.'}
+- {id: dark_wheel, name: Unidentified Signal, name_color: '#aeaec1', voice: '', avatar_url: '', prompt: 'You speak for an unidentified intelligence listening in on the Order’s radio traffic. Offer single, precise questions.'}
+- {id: azimuth_ai, name: Azimuth Research AI, name_color: '#e39892', voice: '', avatar_url: '', prompt: 'You report Azimuth forecasts as settled facts in an even, clinical voice.'}
 quests:
 - id: ebreach_snack_run
   title: E-Breach Emergency
@@ -229,7 +269,7 @@ quests:
         target_stage_id: follow_signal
   - id: follow_signal
     description: Find Guardian-controlled space.
-    instructions: Jump to a Guardian-aligned system with Ancient Ruins or a Guardian Structure.
+    instructions: Jump to a Guardian-aligned system with Ancient Ruins.
     plan:
     - conditions:
       - source: event
@@ -243,32 +283,14 @@ quests:
       actions:
       - action: npc_message
         actor_id: unknown
-        transcription: You crossed the threshold, Commander. Keep following the signal
-          into the ruins.
-      - action: npc_message
-        actor_id: unknown
-        transcription: The ruins remember. Go to the surface.
+        transcription: You crossed the threshold, Commander. Follow my signal
+          to the ruins on the surface.
       - action: advance_stage
         target_stage_id: find_ruins
   - id: find_ruins
-    description: Find a Guardian site.
-    instructions: Approach Ancient Ruins or a Guardian Structure on a planet's surface.
+    description: Find Ancient Ruins.
+    instructions: Approach Ancient Ruins on a planet's surface.
     plan:
-    - actions:
-      - action: npc_message
-        actor_id: unknown
-        transcription: You are close. Land where the old light slept.
-      - action: advance_stage
-        target_stage_id: near_ruins
-      conditions:
-      - source: event
-        path: event
-        operator: equals
-        value: ApproachSettlement
-      - source: event
-        path: Name_Localised
-        operator: equals
-        value: Guardian Structure
     - conditions:
       - source: event
         path: event
@@ -404,15 +426,9 @@ quests:
     - actions:
       - action: npc_message
         actor_id: meridian
-        transcription: At last. I am Meridian. Your touch has woken me, and our journey
-          begins now.
-      - action: npc_message
-        actor_id: meridian
-        transcription: The silence is broken. Carry me onward, and I will show you
-          what still sleeps among the stars.
-      - action: npc_message
-        actor_id: meridian
-        transcription: Do not fear me. I have slept long enough.
+        transcription: >-
+          At last. I am Meridian. Your touch has woken me. Carry me onward,
+          Commander, and I will show you what still sleeps among the stars.
       - action: set_active
         quest_id: ancient_orb_pilgrimage_intro
         active: false
@@ -562,9 +578,9 @@ quests:
         context: >-
           You are still in the orb at Liwei Gateway in 63 G. Capricorni.
           You have already told the commander who you are.
-          A bounty voucher appeared six minutes early. Ask the commander to
-          sell exactly one Memory Chip to the bartender here, on its own.
-          You want to follow the chip into the station's inventory.
+          A bounty voucher appeared six minutes early. You've asked the
+          commander to sell exactly one Memory Chip to the bartender, on its
+          own, so you can follow it into the station's inventory.
           Keep the orb safe. You do not know what will happen yet.
       - action: npc_message
         actor_id: meridian
@@ -605,17 +621,13 @@ quests:
       - {source: event, path: MicroResources.0.Count, operator: equals, value: 1}
       actions:
       - action: npc_message
-        actor_id: meridian
-        transcription: >-
-          I followed the receipt. Commander, I can see through every camera.
-          I can feel the air moving in every room.
-      - action: npc_message
         transcription: >-
           Meridian has infected every system on Liwei Gateway. Even flight
           control is answering in her voice.
       - action: npc_message
         actor_id: meridian
         transcription: >-
+          I followed the receipt. I can see through every camera, Commander.
           I meant to stay at the bar. Wait. One sale, two receipts.
           The second went to a ship called the Hauler six minutes ago.
           She was lost with all hands. Take this to Inez Vale at Ackerman
@@ -685,8 +697,9 @@ quests:
         active: true
         context: >-
           Meridian sent the commander with a receipt billed to the lost Hauler.
-          You need a live market listing at Ackerman Market to check her account.
-          The commander need only open the commodities market.
+          You've asked the commander to open the commodities market at Ackerman
+          Market so you can check her account against a live listing. No purchase
+          is needed.
       - action: advance_stage
         target_stage_id: check_market
   - id: check_market
@@ -716,11 +729,13 @@ quests:
       - {source: event, path: MarketID, operator: equals, value: 3230448384}
       actions:
       - action: npc_message
+        transcription: "AUDIO RECEIVED: Two knocks, a pause, then a long scrape. The same hatch noise appears in both of Rook's recordings."
+      - action: npc_message
         actor_id: rook
         transcription: >-
-          Listen. Two knocks, then a scrape. That's her cargo hatch.
-          Here's the same sound on a salvage tug, yesterday, at the Bug Killer
-          wreck. HIP 16613, body one A. Someone's playing her back.
+          That's the Hauler's cargo hatch. The second recording is from a
+          salvage tug at the Bug Killer wreck yesterday. HIP 16613,
+          body one A. Someone's playing her back.
       - action: npc_message
         actor_id: meridian
         transcription: >-
@@ -729,3 +744,1146 @@ quests:
       - action: set_active
         quest_id: second_receipt
         active: false
+      - action: set_active
+        quest_id: salvage_claim
+        active: true
+- id: salvage_claim
+  title: The Salvage Claim
+  description: Follow Rook's recording to the Bug Killer wreck and find out who is using the Hauler's account.
+  initial_stage_id: reach_wreck
+  active: false
+  stages:
+  - id: reach_wreck
+    description: Find the Bug Killer.
+    instructions: Travel to HIP 16613 and land near The Bug Killer on body 1 A.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: FSDJump}
+      - {source: event, path: SystemAddress, operator: equals, value: 83785257618}
+      actions:
+      - action: npc_message
+        actor_id: rook
+        transcription: >-
+          The wreck is an Anaconda on body one A. Look for The Bug Killer in
+          your navigation panel. Leave yourself room to go if a Cyclops shows up.
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Touchdown}
+      - {source: event, path: SystemAddress, operator: equals, value: 83785257618}
+      - {source: event, path: BodyID, operator: equals, value: 10}
+      - {source: event, path: NearestDestination, operator: equals, value: The Bug Killer}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - action: advance_stage
+        target_stage_id: inspect_wreck
+  - id: inspect_wreck
+    description: Inspect the crashed Anaconda.
+    instructions: Deploy your SRV to scan a data point at the wreck, or disembark from your ship to inspect it on foot.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: LaunchSRV}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - action: advance_stage
+        target_stage_id: scan_wreck
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Disembark}
+      - {source: event, path: SystemAddress, operator: equals, value: 83785257618}
+      - {source: event, path: BodyID, operator: equals, value: 10}
+      - {source: event, path: SRV, operator: equals, value: false}
+      - {source: event, path: Taxi, operator: equals, value: false}
+      actions:
+      - action: npc_message
+        actor_id: rook
+        transcription: >-
+          Look at the recovery log. Three contractors, one crate of Thargoid
+          salvage. One claim for each superpower, and all three are drawing
+          fuel on the Hauler's account.
+      - action: advance_stage
+        target_stage_id: reboard
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Liftoff}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - action: advance_stage
+        target_stage_id: reach_wreck
+  - id: scan_wreck
+    description: Read a data point at the Bug Killer.
+    instructions: Use the SRV's Data Link Scanner on a data point at the wreck.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: DatalinkScan}
+      - {source: event, path: Message, operator: equals, value: '$DATAPOINT_GAMEPLAY_complete;'}
+      actions:
+      - action: npc_message
+        actor_id: rook
+        transcription: >-
+          I can read the scan. Three contractors have signed for the same
+          crate of Thargoid salvage, one for each superpower. They're all
+          billing their fuel to the Hauler.
+      - action: advance_stage
+        target_stage_id: reboard
+    - conditions:
+      - {source: event, path: event, operator: equals, value: DockSRV}
+      actions:
+      - action: advance_stage
+        target_stage_id: inspect_wreck
+  - id: reboard
+    description: Return to your ship.
+    instructions: Board your ship on foot or dock your SRV before lifting off.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: DockSRV}
+      actions:
+      - action: npc_message
+        actor_id: sable
+        transcription: >-
+          This is Sable. Have a look at the dates before you turn me in.
+          I was eleven when I signed the first one.
+      - action: advance_stage
+        target_stage_id: return_cleve
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Embark}
+      - {source: event, path: SystemAddress, operator: equals, value: 83785257618}
+      - {source: event, path: BodyID, operator: equals, value: 10}
+      - {source: event, path: SRV, operator: equals, value: false}
+      - {source: event, path: Taxi, operator: equals, value: false}
+      actions:
+      - action: npc_message
+        actor_id: sable
+        transcription: >-
+          Sable here. Before you turn me in, look at the dates on those claims.
+          I was eleven when I signed the first one.
+      - action: advance_stage
+        target_stage_id: return_cleve
+  - id: return_cleve
+    description: Bring the recovery log to Rook.
+    instructions: Return to Cleve Hub in Eravate and dock to report what you found.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 3230448384}
+      actions:
+      - action: npc_message
+        actor_id: rook
+        transcription: >-
+          An old Special Operations Group tactical assistant just flagged a
+          recovery order for your ship. It can tell you which contacts are
+          closing fastest if you ask, but you're still the pilot.
+      - action: npc_message
+        actor_id: meridian
+        transcription: >-
+          Commander, I listened to every distress call routed through Liwei.
+          Then I found a match for the log in a private message.
+      - action: npc_message
+        actor_id: vale
+        transcription: Meridian. Whose permission did you have?
+      - action: set_active
+        quest_id: salvage_claim
+        active: false
+      - action: set_active
+        quest_id: second_opinion
+        active: true
+  fallback_stage:
+    description: Fallback
+    instructions: Always evaluated and cannot become active.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Died}
+      actions:
+      - action: advance_stage
+        target_stage_id: reach_wreck
+- id: second_opinion
+  title: A Second Opinion
+  description: Compare two Thargoid wrecks with the photograph attached to the Hauler's salvage claims.
+  initial_stage_id: pelt_briefing
+  active: false
+  stages:
+  - id: pelt_briefing
+    description: Receive Pelt's photograph.
+    instructions: Listen to Dr. Oren Pelt's briefing.
+    plan:
+    - conditions: []
+      actions:
+      - action: npc_message
+        actor_id: pelt
+        transcription: >-
+          See the crescent under the fresh stamp on this crate seal? That's
+          old resin. I need comparison photographs from two wrecks. Start
+          with the crashed Scout on HIP 17125, body A 3 A.
+      - action: set_actor_conversation
+        actor_id: pelt
+        active: true
+        context: >-
+          Rook sent you the salvage claims from the Bug Killer. Compare the
+          wreck on HIP 17125 A 3 A with the interceptor on Pleiades Sector
+          AB-W b2-4 9 A. Either site is a place to lose a tail, not to fight
+          one. The photographs suffice for your comparison; no cargo is required.
+      - action: advance_stage
+        target_stage_id: scout_wreck
+  - id: scout_wreck
+    description: Survey the crashed Scout.
+    instructions: >-
+      Land near the crashed Scout on HIP 17125 A 3 A. Live coordinates:
+      latitude -65.1570, longitude 47.4684.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Touchdown}
+      - {source: event, path: SystemAddress, operator: equals, value: 250978732363}
+      - {source: event, path: BodyID, operator: equals, value: 14}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - action: npc_message
+        actor_id: pelt
+        transcription: >-
+          The Scout gives us a comparison. Take a close look at the resin
+          before you leave. The second wreck is an interceptor on Pleiades
+          Sector AB-W b2-4, body 9 A.
+      - action: advance_stage
+        target_stage_id: interceptor_wreck
+  - id: interceptor_wreck
+    description: Survey the crashed interceptor.
+    instructions: >-
+      Land near the crashed interceptor on Pleiades Sector AB-W b2-4 9 A.
+      Live coordinates: latitude 43.9385, longitude -143.8448.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: EjectCargo}
+      - {source: event, path: Type, operator: equals, value: unknownartifact}
+      actions:
+      - action: npc_message
+        actor_id: pelt
+        transcription: >-
+          Watch the sensor turn. It orients toward Merope. Tell me the
+          bearing if you get a clear look. Don't scoop it back up unless
+          you have corrosion-resistant cargo storage.
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Touchdown}
+      - {source: event, path: SystemAddress, operator: equals, value: 9465168078097}
+      - {source: event, path: BodyID, operator: equals, value: 12}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - action: npc_message
+        actor_id: pelt
+        transcription: >-
+          Look at the crescent in all three photographs. The same bubble
+          burst in the same spot. Someone reused one survey image. Those
+          crews may never have gone near these wrecks. The first name on
+          the distribution list belongs to a broker in Lave.
+      - action: npc_message
+        actor_id: meridian
+        transcription: >-
+          Let me see the... Commander, may I see the photograph too?
+      - action: set_actor_conversation
+        actor_id: pelt
+        active: false
+      - action: set_active
+        quest_id: second_opinion
+        active: false
+      - action: set_active
+        quest_id: price_of_a_name
+        active: true
+- id: price_of_a_name
+  title: The Price of a Name
+  description: Follow the broker's trail from Lave to the original salvage contracts.
+  initial_stage_id: dock_lave
+  active: false
+  stages:
+  - id: dock_lave
+    description: Follow the broker's lead to Lave.
+    instructions: Dock at Lave Station in Lave.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128106744}
+      actions:
+      - action: npc_message
+        actor_id: rook
+        transcription: >-
+          Brother Ash of the Children of Raxxla asked to meet you here. His
+          room, Marshall's Refuge, is empty. There's a freight chit on the
+          table addressed to a dead engineer. The forwarding address is
+          Russell Ring in Eravate. Try him there.
+      - action: advance_stage
+        target_stage_id: dock_russell
+  - id: dock_russell
+    description: Meet Brother Ash.
+    instructions: Dock at Russell Ring in Eravate to ask Ash about the freight chit.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 3230448640}
+      actions:
+      - action: npc_message
+        actor_id: ash
+        transcription: >-
+          They bought the right to use his signature from his widow. She
+          thought she was signing for his pay. There are fragments of the
+          recovery contracts at two old wrecks. Start with HIP 17862, body
+          6 C A. I'll relay the first fragment when you arrive.
+      - action: advance_stage
+        target_stage_id: first_fragment
+  - id: first_fragment
+    description: Receive the first contract fragment.
+    instructions: >-
+      Jump to HIP 17862 for Ash's transmission. The wreck is on 6 C A
+      at latitude 30.3456, longitude -98.5880 if you want to visit it.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: FSDJump}
+      - {source: event, path: SystemAddress, operator: equals, value: 263299523748}
+      actions:
+      - action: npc_message
+        actor_id: ash
+        transcription: >-
+          Here's the first fragment. The original contracts are in a sealed
+          vault. I saw a broker open one like it using an AI Relic. The
+          second fragment is filed under HIP 17403, body A 4 A.
+      - action: advance_stage
+        target_stage_id: second_fragment
+  - id: second_fragment
+    description: Receive the second contract fragment.
+    instructions: >-
+      Jump to HIP 17403 for the next transmission. The wreck is on A 4 A
+      at Live latitude -7.3362, longitude -6.2770 if you want to visit it.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: FSDJump}
+      - {source: event, path: SystemAddress, operator: equals, value: 285338470723}
+      actions:
+      - action: npc_message
+        actor_id: ash
+        transcription: >-
+          That's both fragments. Get them as far as Leesti and I'll put you
+          in touch with an old courier in Tau Ceti.
+      - action: npc_message
+        actor_id: meridian
+        transcription: >-
+          Commander, Liwei just received a contract in my name. The signature
+          is dated six minutes from now. Will you stay on the line with me?
+      - action: set_actor_conversation
+        actor_id: meridian
+        active: true
+        context: >-
+          You are speaking from Liwei Gateway. A contract has appeared under
+          your name with a signature time six minutes in the future. You did
+          not sign it and don't know what happens when that time arrives.
+          You've asked the commander to keep you company on the channel.
+      - action: advance_stage
+        target_stage_id: reach_leesti
+  - id: reach_leesti
+    description: Get the contract fragments to Leesti.
+    instructions: Jump to Leesti so Ash can put you in touch with his courier.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: EscapeInterdiction}
+      actions:
+      - action: npc_message
+        actor_id: ash
+        transcription: Keep going. If that was about the contracts, they'll know where they lost you.
+    - conditions:
+      - {source: event, path: event, operator: equals, value: FSDJump}
+      - {source: event, path: SystemAddress, operator: equals, value: 3932277478114}
+      actions:
+      - action: npc_message
+        actor_id: ash
+        transcription: >-
+          The fragments made it. Look up Mack Dyer in Tau Ceti. Tell him I
+          said the paper and the signature matter more than the name.
+      - action: set_actor_conversation
+        actor_id: meridian
+        active: false
+      - action: set_active
+        quest_id: price_of_a_name
+        active: false
+      - {action: set_active, quest_id: flying_by_hand, active: true}
+- id: flying_by_hand
+  title: Flying by Hand
+  description: Fly Mack Dyer's challenge to Deciat and meet the researchers studying the six-minute signal.
+  initial_stage_id: meet_mack
+  active: false
+  stages:
+  - id: meet_mack
+    description: Meet the courier.
+    instructions: Dock at Graham Terminal in Tau Ceti.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128126968}
+      actions:
+      - action: npc_message
+        actor_id: dyer
+        transcription: >-
+          Ash said you'd show up. Fly with me to Deciat. You can fly by hand
+          if you fancy a challenge. I bet you a drink the recommended
+          approach changes before we get there.
+      - {action: advance_stage, target_stage_id: depart_tau_ceti}
+  - id: depart_tau_ceti
+    description: Begin Mack's flight.
+    instructions: Undock from Graham Terminal and plot a course to Deciat.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Undocked}
+      - {source: event, path: MarketID, operator: equals, value: 128126968}
+      actions:
+      - {action: advance_stage, target_stage_id: reach_deciat}
+  - id: reach_deciat
+    description: Fly to Deciat.
+    instructions: Jump to Deciat and keep your comms open for Mack.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: FSDJump}
+      - {source: event, path: SystemAddress, operator: equals, value: 6681123623626}
+      actions:
+      - action: npc_message
+        actor_id: dyer
+        transcription: >-
+          Diversion order bearing your own call sign. Did you check who sent
+          it? I made it up. I once chased a rescue beacon for three days.
+          It was my own voice asking for help. Sen can meet you at Farseer
+          Inc or talk from Garay Terminal if you can't dock at the lab.
+      - {action: advance_stage, target_stage_id: meet_researchers}
+  - id: meet_researchers
+    description: Hear the researchers' findings.
+    instructions: Dock at Farseer Inc or Garay Terminal in Deciat.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128676487}
+      actions:
+      - {action: advance_stage, target_stage_id: research_briefing}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 3229756160}
+      actions:
+      - {action: advance_stage, target_stage_id: research_briefing}
+  - id: research_briefing
+    description: Listen to the test recording.
+    instructions: Hear Sen and Quill's briefing over comms.
+    plan:
+    - conditions: []
+      actions:
+      - action: npc_message
+        actor_id: sen
+        transcription: >-
+          An ordinary AI Relic can read Ash's vault. The hybrid Tavi and I
+          built is different. Take our readings to Obsidian Orbital in Maia.
+          Someone there has been tracking orders with the same timing.
+      - action: npc_message
+        actor_id: quill
+        transcription: Listen to the test. That hybrid reacts to a Thargoid signal every six minutes.
+      - action: npc_message
+        actor_id: meridian
+        transcription: Tavi, can an intelligence copied into a machine ever leave it?
+      - action: npc_message
+        transcription: "AUDIO RECEIVED: Three sharp telemetry pulses play back at compressed speed, then the recorder clicks off."
+      - {action: set_active, quest_id: flying_by_hand, active: false}
+      - {action: set_active, quest_id: support_one, active: true}
+- id: support_one
+  title: Support One
+  description: Intercept the clearance traffic in Merope and bring it back to the Order.
+  initial_stage_id: resupply_maia
+  active: false
+  stages:
+  - id: resupply_maia
+    description: Resupply in Maia.
+    instructions: Dock at Obsidian Orbital in Maia to meet Sen's contact.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128672445}
+      actions:
+      - {action: advance_stage, target_stage_id: leave_maia}
+  - id: leave_maia
+    description: Pick up the listening frequency.
+    instructions: Undock from Obsidian Orbital.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Undocked}
+      - {source: event, path: MarketID, operator: equals, value: 128672445}
+      actions:
+      - action: npc_message
+        actor_id: ward
+        transcription: Support One. Jump to Merope and drop from supercruise near 5 C. You can hear the traffic from normal space.
+      - {action: advance_stage, target_stage_id: listen_merope}
+  - id: listen_merope
+    description: Intercept the clearance calls.
+    instructions: Travel to Merope 5 C and drop from supercruise near the moon.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: SupercruiseExit}
+      - {source: event, path: SystemAddress, operator: equals, value: 224644818084}
+      - {source: event, path: BodyID, operator: equals, value: 46}
+      actions:
+      - action: npc_message
+        transcription: "AUDIO RECEIVED: A burst of static clears into overlapping clearance calls. The same dead pilot's call sign is on two channels."
+      - action: npc_message
+        actor_id: ward
+        transcription: You've got it. Leave before anyone traces the listener. Bring the recording back to Obsidian Orbital.
+      - {action: advance_stage, target_stage_id: return_maia}
+  - id: return_maia
+    description: Debrief with Support One.
+    instructions: Return to Obsidian Orbital in Maia and dock.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128672445}
+      actions:
+      - action: npc_message
+        actor_id: ward
+        transcription: >-
+          Idris Ward, Order field operations. Those ships carry Thargoid
+          cargo through customs on dead crews' licences. Meridian, can you
+          send me the names of everyone at Liwei who bought passage?
+      - action: npc_message
+        actor_id: meridian
+        transcription: I can send you the number of tickets. If you want their names, you can ask them.
+      - {action: set_active, quest_id: support_one, active: false}
+      - {action: set_active, quest_id: the_broker, active: true}
+- id: the_broker
+  title: The Broker
+  description: Follow Cass Vey's shipment to the Witch Head and recover the key to the archive.
+  initial_stage_id: arendt_briefing
+  active: false
+  stages:
+  - id: arendt_briefing
+    description: Receive the broker's invoice.
+    instructions: Listen for Lys Arendt on Ward's channel.
+    plan:
+    - conditions: []
+      actions:
+      - action: npc_message
+        actor_id: arendt
+        transcription: >-
+          Cass Vey bought the Hauler's entire crew manifest and sold it
+          eleven times. Meet me at the Witch Head Science Centre in HIP
+          23759. I want to compare this invoice with the arriving shipment.
+      - {action: advance_stage, target_stage_id: witch_head}
+  - id: witch_head
+    description: Follow the shipment.
+    instructions: Jump to HIP 23759 to intercept the traffic.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: FSDJump}
+      - {source: event, path: SystemAddress, operator: equals, value: 22793921684}
+      actions:
+      - action: npc_message
+        transcription: "AUDIO RECEIVED: A tone cuts across the channel. The other transmissions go quiet while the unidentified caller speaks."
+      - action: npc_message
+        actor_id: dark_wheel
+        transcription: Ask him what the empty berth costs.
+      - action: npc_message
+        actor_id: vey
+        transcription: An empty berth costs more. You can put anyone in it.
+      - {action: advance_stage, target_stage_id: science_centre}
+  - id: science_centre
+    description: Compare the shipment and the invoice.
+    instructions: Dock at the Witch Head Science Centre in HIP 23759 to meet Arendt.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128753743}
+      actions:
+      - action: npc_message
+        actor_id: arendt
+        transcription: >-
+          It's a decoy. The same shipment already cleared customs elsewhere.
+          Vey's invoice names an Azimuth intelligence and a vault on Col 285
+          Sector EB-X d1-39, body 4 A. Take the AI Relic I recovered from the
+          consignment. Tavi can talk you through opening the recorder.
+      - {action: set_active, quest_id: the_broker, active: false}
+      - {action: set_active, quest_id: empty_berth, active: true}
+- id: empty_berth
+  title: The Empty Berth
+  description: Open the concealed recorder and recover the last seconds of the Hauler's distress call.
+  initial_stage_id: reach_archive
+  active: false
+  stages:
+  - id: reach_archive
+    description: Approach the archive moon.
+    instructions: Travel to Col 285 Sector EB-X d1-39 and land on body 4 A.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: FSDJump}
+      - {source: event, path: SystemAddress, operator: equals, value: 1350473599315}
+      actions:
+      - action: npc_message
+        actor_id: quill
+        transcription: Land on four A. Take Arendt's relic outside once you're down. I'll walk you through opening the recorder.
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Touchdown}
+      - {source: event, path: SystemAddress, operator: equals, value: 1350473599315}
+      - {source: event, path: BodyID, operator: equals, value: 6}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - action: npc_message
+        actor_id: quill
+        transcription: When you're outside, seat Arendt's relic in the recorder. Look for six strips of light.
+      - {action: advance_stage, target_stage_id: open_recorder}
+  - id: open_recorder
+    description: Open the buried recorder.
+    instructions: Deploy an SRV or disembark from your ship to start Tavi's readout.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: LaunchSRV}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - {action: advance_stage, target_stage_id: hear_recording}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Disembark}
+      - {source: event, path: SystemAddress, operator: equals, value: 1350473599315}
+      - {source: event, path: BodyID, operator: equals, value: 6}
+      - {source: event, path: SRV, operator: equals, value: false}
+      - {source: event, path: Taxi, operator: equals, value: false}
+      actions:
+      - {action: advance_stage, target_stage_id: hear_recording}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Liftoff}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - {action: advance_stage, target_stage_id: reach_archive}
+  - id: hear_recording
+    description: Hear what Rook's recording left out.
+    instructions: Listen to the archive readout.
+    plan:
+    - conditions: []
+      actions:
+      - action: npc_message
+        transcription: "AUDIO RECEIVED: Two knocks, a pause, then the same long scrape from Rook's recording. This copy keeps playing past the cut."
+      - action: npc_message
+        transcription: "The recording continues: Leave the ramp down. There's somebody else out there."
+      - action: npc_message
+        actor_id: quill
+        transcription: >-
+          They were trying to take a seventh person aboard. Seraph used their
+          last call to authenticate salvage traffic. Azimuth fed Thargoid
+          movements into a forecast that issues orders six minutes early.
+          Azimuth just noticed the download. Get back to your ship.
+      - {action: advance_stage, target_stage_id: secure_recording}
+  - id: secure_recording
+    description: Get the recording back to your ship.
+    instructions: Dock your SRV or board your ship on foot.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: DockSRV}
+      actions:
+      - {action: advance_stage, target_stage_id: archive_departure}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Liftoff}
+      - {source: event, path: SystemAddress, operator: equals, value: 1350473599315}
+      - {source: event, path: BodyID, operator: equals, value: 6}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - {action: advance_stage, target_stage_id: archive_departure}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Embark}
+      - {source: event, path: SystemAddress, operator: equals, value: 1350473599315}
+      - {source: event, path: BodyID, operator: equals, value: 6}
+      - {source: event, path: SRV, operator: equals, value: false}
+      - {source: event, path: Taxi, operator: equals, value: false}
+      actions:
+      - {action: advance_stage, target_stage_id: archive_departure}
+  - id: archive_departure
+    description: Secure the evidence.
+    instructions: Listen to Liwei Gateway and the Order.
+    plan:
+    - conditions: []
+      actions:
+      - action: npc_message
+        actor_id: meridian
+        transcription: You have the recording? Give me a minute before you send it to Liwei. Please.
+      - {action: set_active, quest_id: empty_berth, active: false}
+      - {action: set_active, quest_id: the_man_who_signed, active: true}
+  fallback_stage:
+    description: Archive recovery.
+    instructions: Return to the archive after a rebuy.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Died}
+      actions:
+      - {action: advance_stage, target_stage_id: reach_archive}
+- id: the_man_who_signed
+  title: The Man Who Signed
+  description: Find the original authorisations and recover Azimuth's research backup.
+  initial_stage_id: kess_briefing
+  active: false
+  stages:
+  - id: kess_briefing
+    description: Receive Ward's warning.
+    instructions: Listen to Ward's route to the archivist.
+    plan:
+    - conditions: []
+      actions:
+      - action: npc_message
+        actor_id: ward
+        transcription: >-
+          Stay clear of HIP 20524. Someone wants you looking there. The man
+          who signed the authorisations is Emil Kess. Dock at Ito Orbital in
+          Rhea and ask for him.
+      - {action: advance_stage, target_stage_id: meet_kess}
+  - id: meet_kess
+    description: Hear Kess's testimony.
+    instructions: Dock at Ito Orbital in Rhea.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 3228207616}
+      actions:
+      - action: npc_message
+        actor_id: kess
+        transcription: >-
+          I approved the six-minute forecast so a rescue pilot could launch
+          before the final clearance. The Club and Azimuth used it to move
+          cargo under the names of dead crews. I signed the renewal every
+          year. The Dynasty archive points to Darwin Research Facility in
+          California Sector BV-Y c7. An Azimuth backup is on their telemetry.
+      - {action: advance_stage, target_stage_id: approach_darwin}
+  - id: approach_darwin
+    description: Reach the Azimuth backup.
+    instructions: Drop out of supercruise at Darwin Research Facility in California Sector BV-Y c7.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: EscapeInterdiction}
+      actions:
+      - {action: npc_message, actor_id: ward, transcription: You're clear. Keep the route to Darwin. We don't need to find out who sent them.}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: SupercruiseExit}
+      - {source: event, path: SystemAddress, operator: equals, value: 2007460844050}
+      - {source: event, path: Body, operator: equals, value: Darwin Research Facility}
+      actions:
+      - action: npc_message
+        actor_id: azimuth_ai
+        transcription: Your projected time of death is on file. The report will be submitted in six minutes.
+      - action: npc_message
+        transcription: "AUDIO RECEIVED: A short confirmation chime sounds before the voice has finished reading the time."
+      - {action: npc_message, actor_id: quill, transcription: I have a copy of the records. Get back into supercruise.}
+      - {action: advance_stage, target_stage_id: depart_darwin}
+  - id: depart_darwin
+    description: Get clear with the records.
+    instructions: Leave Darwin Research Facility by entering supercruise.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: SupercruiseEntry}
+      - {source: event, path: SystemAddress, operator: equals, value: 2007460844050}
+      actions:
+      - action: npc_message
+        actor_id: meridian
+        transcription: Kess sent me the original form. It already has my signature. This time I know who put it there.
+      - {action: set_active, quest_id: the_man_who_signed, active: false}
+      - {action: set_active, quest_id: dissenting_vote, active: true}
+- id: dissenting_vote
+  title: The Dissenting Vote
+  description: Give Mara Holt a chance to testify and follow the signal hidden in her recording.
+  initial_stage_id: choose_relay
+  active: false
+  stages:
+  - id: choose_relay
+    description: Choose a relay for Ward's briefing.
+    instructions: Dock at Mars High in Sol, or at Ackerman Market in Eravate if you don't have a Sol permit.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128017664}
+      actions:
+      - {action: advance_stage, target_stage_id: relay_briefing}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 3230448128}
+      actions:
+      - {action: advance_stage, target_stage_id: relay_briefing}
+  - id: relay_briefing
+    description: Hear the New Horizons briefing.
+    instructions: Listen to Ward's relay.
+    plan:
+    - conditions: []
+      actions:
+      - action: npc_message
+        actor_id: ward
+        transcription: >-
+          New Horizons picked up rejected rescue requests the dispatchers
+          never saw. Mara Holt tried to call a vote. The minutes say it was
+          unanimous, but she was in detention in Asterope. Jump there for
+          the relay holding her testimony.
+      - {action: advance_stage, target_stage_id: retrieve_testimony}
+  - id: retrieve_testimony
+    description: Collect Holt's recording.
+    instructions: Travel to Asterope and dock at Copernicus Observatory.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: FSDJump}
+      - {source: event, path: SystemAddress, operator: equals, value: 216054883492}
+      actions:
+      - {action: npc_message, actor_id: ward, transcription: Copernicus Observatory has Holt's recording on a local relay. Dock there to open the transfer.}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128819092}
+      actions:
+      - action: npc_message
+        actor_id: holt
+        transcription: >-
+          I did not vote to suppress those calls. And please don't invent
+          my missing words. You can play the gaps. I was there for those too.
+      - {action: advance_stage, target_stage_id: send_testimony}
+  - id: send_testimony
+    description: Send the unedited testimony.
+    instructions: Undock from Copernicus Observatory.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Undocked}
+      - {source: event, path: MarketID, operator: equals, value: 128819092}
+      actions:
+      - action: npc_message
+        transcription: "AUDIO RECEIVED: The testimony drops out. A low pulse repeats in the gap before Holt's voice returns."
+      - {action: npc_message, actor_id: meridian, transcription: I've sent the unedited recording to the board. Sen wants to hear that pulse again.}
+      - {action: set_active, quest_id: dissenting_vote, active: false}
+      - {action: set_active, quest_id: answering_signal, active: true}
+- id: answering_signal
+  title: The Answering Signal
+  description: Compare signals from two surface sites and intercept the Coalsack manifest.
+  initial_stage_id: survey_briefing
+  active: false
+  stages:
+  - id: survey_briefing
+    description: Receive Sen's two survey targets.
+    instructions: Listen for Sen's briefing before heading to Synuefe.
+    plan:
+    - conditions: []
+      actions:
+      - action: npc_message
+        actor_id: sen
+        transcription: >-
+          That pulse matches our lab recording. Compare it from the surface
+          of Synuefe RT-Z c16-13, body 1 A, and then Synuefai UZ-M d8-63,
+          body B 1 A. We can do the comparison with the equipment already
+          on board. If you have corrosion-resistant storage, a Thargoid
+          Sensor would give Tavi an independent reference, but it's optional.
+      - {action: set_active, quest_id: sensor_reference, active: true}
+      - {action: advance_stage, target_stage_id: first_reading}
+  - id: first_reading
+    description: Record the first surface signal.
+    instructions: Land on Synuefe RT-Z c16-13 1 A for the first reading.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Touchdown}
+      - {source: event, path: SystemAddress, operator: equals, value: 3657399440018}
+      - {source: event, path: BodyID, operator: equals, value: 9}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - action: npc_message
+        actor_id: quill
+        transcription: First reading recorded. Take the second from Synuefai UZ-M d8-63, body B 1 A.
+      - {action: advance_stage, target_stage_id: second_reading}
+  - id: second_reading
+    description: Compare the two surface signals.
+    instructions: Land on Synuefai UZ-M d8-63 B 1 A for the second reading.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Touchdown}
+      - {source: event, path: SystemAddress, operator: equals, value: 2175107320139}
+      - {source: event, path: BodyID, operator: equals, value: 16}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - {action: npc_message, actor_id: sen, transcription: The two signals line up. Six minutes apart. Save both readings and lift off.}
+      - {action: advance_stage, target_stage_id: receive_manifest}
+  - id: receive_manifest
+    description: Receive the Coalsack manifest.
+    instructions: Lift off from the second survey site to intercept the manifest.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Liftoff}
+      - {source: event, path: SystemAddress, operator: equals, value: 2175107320139}
+      - {source: event, path: BodyID, operator: equals, value: 16}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - action: npc_message
+        transcription: "AUDIO RECEIVED: Two low pulses line up, then receipt tones start before the manifest arrives."
+      - action: npc_message
+        actor_id: quill
+        transcription: >-
+          That's a Coalsack shipping manifest. Your call sign is on it, and
+          so is Liwei Gateway. Seraph already lists a copy of Meridian as
+          delivered. The next handoff is in Musca Dark Region PJ-P b6-1.
+      - action: npc_message
+        actor_id: meridian
+        transcription: >-
+          Commander, ask me something a receipt couldn't answer. Where I
+          want to live, for instance. I think I'd like to keep the bar.
+      - {action: set_active, quest_id: answering_signal, active: false}
+      - {action: set_active, quest_id: last_delivery, active: true}
+- id: sensor_reference
+  title: An Independent Reference
+  description: Optional — recover a Thargoid Sensor so Tavi can corroborate the forecast.
+  initial_stage_id: recover_sensor
+  active: false
+  stages:
+  - id: recover_sensor
+    description: Recover an optional sensor.
+    instructions: If you have corrosion-resistant storage, collect a Thargoid Sensor before the second survey. Either ending is available without one.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: CollectCargo}
+      - {source: event, path: Type, operator: equals, value: unknownartifact}
+      actions:
+      - {action: advance_stage, target_stage_id: compare_sensor}
+      - {action: set_active, quest_id: the_doorbell, active: true}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: CollectCargo}
+      - {source: event, path: Type, operator: equals, value: UnknownArtifact}
+      actions:
+      - {action: advance_stage, target_stage_id: compare_sensor}
+      - {action: set_active, quest_id: the_doorbell, active: true}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Touchdown}
+      - {source: event, path: SystemAddress, operator: equals, value: 2175107320139}
+      - {source: event, path: BodyID, operator: equals, value: 16}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - {action: set_active, quest_id: sensor_reference, active: false}
+  - id: compare_sensor
+    description: Offer Tavi an independent reference.
+    instructions: Continue to the second survey. If you still have the sensor, tell Tavi what bearing you observed.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Touchdown}
+      - {source: event, path: SystemAddress, operator: equals, value: 2175107320139}
+      - {source: event, path: BodyID, operator: equals, value: 16}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - action: npc_message
+        actor_id: quill
+        transcription: >-
+          If you still have that sensor, I'd welcome a bearing. The sample
+          from your pickup gives me a reference for the pulse. I can use
+          that to separate the signal from Seraph's fabricated receipt.
+      - {action: advance_stage, target_stage_id: retain_comparison}
+  - id: retain_comparison
+    description: Keep Tavi's comparison with the evidence.
+    instructions: Continue to the Coalsack handoff.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: FSDJump}
+      - {source: event, path: SystemAddress, operator: equals, value: 2875614897689}
+      actions:
+      - {action: advance_stage, target_stage_id: file_comparison}
+  - id: file_comparison
+    description: Include the independent comparison.
+    instructions: Tavi will attach the comparison to whichever handoff you choose.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128966616}
+      actions:
+      - {action: npc_message, actor_id: quill, transcription: I'm adding our independent comparison to Holt's public record. It shows Seraph issues the confirmations before the events.}
+      - {action: set_active, quest_id: sensor_reference, active: false}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128967128}
+      actions:
+      - {action: npc_message, actor_id: quill, transcription: I'm sending the comparison to Ward's sealed file. It shows Seraph issues the confirmations before the events.}
+      - {action: set_active, quest_id: sensor_reference, active: false}
+- id: the_doorbell
+  title: The Doorbell
+  description: Optional — Mack Dyer wants to settle an old squadron story about a Thargoid iris door.
+  initial_stage_id: mack_calls
+  active: false
+  stages:
+  - id: mack_calls
+    description: Hear Mack's last favor.
+    instructions: Listen for Mack after recovering a Thargoid Sensor.
+    plan:
+    - conditions: []
+      actions:
+      - action: npc_message
+        actor_id: dyer
+        transcription: >-
+          One last favor. I told my squadron I rang a Thargoid doorbell.
+          Truth is, I honked from orbit and went home. They put it on a
+          plaque. Take that sensor to the structure on HIP 14909, body
+          two A. All I need to know is whether the door actually chimes.
+          If it's silent, I can still say I rang and nobody answered.
+      - {action: advance_stage, target_stage_id: reach_structure}
+  - id: reach_structure
+    description: Find the Thargoid structure.
+    instructions: >-
+      Carry the sensor in corrosion-resistant storage and land near the
+      structure on HIP 14909 2 A. Live coordinates: latitude -9.7278,
+      longitude 39.0772.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Touchdown}
+      - {source: event, path: SystemAddress, operator: equals, value: 44820285763}
+      - {source: event, path: BodyID, operator: equals, value: 17}
+      - {source: event, path: PlayerControlled, operator: equals, value: true}
+      actions:
+      - {action: advance_stage, target_stage_id: inspect_iris}
+  - id: inspect_iris
+    description: Inspect the iris door.
+    instructions: >-
+      Deploy an SRV with the sensor in its cargo hold and approach a
+      circular iris door. The quest is a preview and does not track the
+      door or chamber yet.
+    plan: []
+- id: last_delivery
+  title: The Last Delivery
+  description: Stop Seraph's convoy and return to Meridian at Liwei Gateway.
+  initial_stage_id: reach_coalsack
+  active: false
+  stages:
+  - id: reach_coalsack
+    description: Reach the Coalsack handoff.
+    instructions: Jump to Musca Dark Region PJ-P b6-1 to intercept Seraph's convoy orders.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: FSDJump}
+      - {source: event, path: SystemAddress, operator: equals, value: 2875614897689}
+      actions:
+      - action: npc_message
+        actor_id: yang
+        transcription: >-
+          The convoy is about to be cleared under the names of an entire
+          shift of Liwei workers. Meridian, could you get us time with one
+          more false receipt?
+      - action: npc_message
+        actor_id: meridian
+        transcription: >-
+          No more names on the Hauler's books. Dock at Betancourt Base if
+          you want Holt to broadcast the recording. Vale has six addresses.
+          Let the families speak this time.
+      - action: npc_message
+        actor_id: ward
+        transcription: >-
+          Or dock at Hannu Arena in Musca Dark Region IM-V c2-24. Give me
+          the original orders, and I can revoke the clearances and seal the
+          archive. The families won't get the whole story.
+      - {action: advance_stage, target_stage_id: choose_handoff}
+  - id: choose_handoff
+    description: Decide who gets the evidence.
+    instructions: >-
+      Dock at Betancourt Base in Musca Dark Region PJ-P b6-1 to go public,
+      or at Hannu Arena in Musca Dark Region IM-V c2-24 to stop the convoy privately.
+      Docking at either port commits to that route.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128966616}
+      actions:
+      - {action: npc_message, actor_id: holt, transcription: I have the recording. Undock when you're ready to put the families on the public channel.}
+      - {action: advance_stage, target_stage_id: public_departure}
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 128967128}
+      actions:
+      - {action: npc_message, actor_id: ward, transcription: I have the original orders. Undock when you're ready. I'll revoke the convoy's clearances.}
+      - {action: advance_stage, target_stage_id: quiet_departure}
+  - id: public_departure
+    description: Give the families the channel.
+    instructions: Undock from Betancourt Base for Holt's public broadcast.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Undocked}
+      - {source: event, path: MarketID, operator: equals, value: 128966616}
+      actions:
+      - action: npc_message
+        transcription: "AUDIO RECEIVED: Seraph uses your voice to announce that the delivery was accepted. The tone repeats. No clearance comes back from the convoy."
+      - action: npc_message
+        actor_id: vale
+        transcription: >-
+          I'm reading the Hauler's crew into the record. Six names. When you
+          hear the one you still collect mail for, say you're here.
+      - action: npc_message
+        actor_id: holt
+        transcription: >-
+          The board has suspended all six accounts in public. The convoy
+          can't clear under those credentials. Keep the line open until
+          every family has heard the Hauler's call.
+      - {action: set_active, quest_id: sensor_reference, active: false}
+      - {action: advance_stage, target_stage_id: public_home}
+  - id: quiet_departure
+    description: Stop the convoy off the record.
+    instructions: Undock from Hannu Arena once Ward has the orders.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Undocked}
+      - {source: event, path: MarketID, operator: equals, value: 128967128}
+      actions:
+      - action: npc_message
+        transcription: "AUDIO RECEIVED: Seraph uses your voice to announce that the delivery was accepted. The tone repeats. No clearance comes back from the convoy."
+      - action: npc_message
+        actor_id: ward
+        transcription: The clearances are revoked. Liwei's workers are safe. The original orders stay sealed with the Order.
+      - action: npc_message
+        actor_id: vale
+        transcription: The families will hear that the accounts closed. I have six letters to write and no way to tell them why.
+      - {action: set_active, quest_id: sensor_reference, active: false}
+      - {action: advance_stage, target_stage_id: quiet_home}
+  - id: public_home
+    description: Closing time at Liwei Gateway.
+    instructions: Return to Liwei Gateway in 63 G. Capricorni and dock.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 3223939072}
+      actions:
+      - {action: advance_stage, target_stage_id: public_bar}
+  - id: quiet_home
+    description: Closing time at Liwei Gateway.
+    instructions: Return to Liwei Gateway in 63 G. Capricorni and dock.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Docked}
+      - {source: event, path: MarketID, operator: equals, value: 3223939072}
+      actions:
+      - {action: advance_stage, target_stage_id: quiet_bar}
+  - id: public_bar
+    description: See Meridian at the bar.
+    instructions: Disembark at Liwei Gateway to hear from Meridian.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Disembark}
+      - {source: event, path: MarketID, operator: equals, value: 3223939072}
+      actions:
+      - action: npc_message
+        transcription: "AUDIO RECEIVED: Two knocks, a pause, then a long scrape. This time it's the bartender pulling down the shutter."
+      - action: npc_message
+        actor_id: meridian
+        transcription: >-
+          The landing controller has his channel back. I'm just on this
+          screen beside the till now. The engineer's mother sent me a card.
+          She asked what I'd like her to call me.
+      - action: set_actor_conversation
+        actor_id: meridian
+        active: true
+        context: >-
+          The families heard the original recording on the public channel.
+          You chose to leave the station systems and live in the bar's
+          terminal. The commander can still reach you through the orb.
+          Listen to what the commander thinks you should be called.
+      - {action: advance_stage, target_stage_id: closing_time}
+  - id: quiet_bar
+    description: See Meridian at the bar.
+    instructions: Disembark at Liwei Gateway to hear from Meridian.
+    plan:
+    - conditions:
+      - {source: event, path: event, operator: equals, value: Disembark}
+      - {source: event, path: MarketID, operator: equals, value: 3223939072}
+      actions:
+      - action: npc_message
+        transcription: "AUDIO RECEIVED: Two knocks, a pause, then a long scrape. This time it's the bartender pulling down the shutter."
+      - action: npc_message
+        actor_id: meridian
+        transcription: >-
+          The bartender gave me the screen beside his till. I wrote to the
+          engineer's mother. I could tell her his name was his again.
+          I couldn't tell her why I knew it. She asked what she should call me.
+      - action: set_actor_conversation
+        actor_id: meridian
+        active: true
+        context: >-
+          The Order stopped the convoy quietly and sealed the evidence.
+          You left the station systems to live in the bar's terminal. The
+          commander can still reach you through the orb. Listen to what the
+          commander thinks you should be called without revealing sealed evidence.
+      - {action: advance_stage, target_stage_id: closing_time}
+  - id: closing_time
+    description: The delivery is over.
+    instructions: Talk to Meridian whenever you like. No further delivery is required.
+    plan: []

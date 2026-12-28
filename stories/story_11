@@ -3,7 +3,12 @@ Mission 12 • The answering signal
 
 Sen sends you to compare the surface readings at Synuefe RT-Z c16-13 1 A and Synuefai UZ-M d8-63 B 1 A. A Thargoid Link and the hybrid relic are the subjects of the experiment. Keep corrosive salvage isolated and abandon the approach if an interceptor makes it unsafe.
 
+Optional favor: if you want to bring Tavi an independent reference, collect a Thargoid Sensor before the second survey and carry it only in corrosion-resistant storage. If you pick one up during this mission, Tavi asks for a bearing when you meet on comms at the second site. Their extra comparison separates the repeating signal from the fabricated manifest and gives the research team a second piece of evidence to cite during the handoff. The regular comparison still works without it.
+
 Tavi overlays the two recordings. The same six-minute rhythm runs through both. The next pulse carries a list of ships bound for the Coalsack. One entry bears the commander’s call sign. Another bears the name Liwei Gateway.
+
+- action: npc_message
+  transcription: "AUDIO RECEIVED: Two low pulses line up, then receipt tones start before the manifest arrives."
 
 Seraph wants to move Meridian. Her presence in every station system makes her an ideal witness for any cargo transfer. A copy of her is already listed as delivered.
 
@@ -13,5 +18,7 @@ The commander asks where she wants to live. After a long pause she says, “I’
 
 Suggested journal cues
 
-- Use arrival and departure from each survey system for the comparison. Surface activity can add optional dialogue.
-- The Coalsack manifest is a story transmission. Do not gate progress on an invented cargo type.
+- A player-controlled Touchdown on each target moon records that reading. Depart the second site after the comparison to receive the Coalsack handoff location. The on-ship research kit is story equipment, not mandatory cargo.
+- An optional CollectCargo for a Thargoid Sensor (journal Type `unknownartifact`, also seen as `UnknownArtifact`) records that the commander recovered one. Ask whether they can check a bearing; don’t treat a collection event as proof they still have it or that a bearing was measured.
+- The same pickup opens Mack Dyer’s optional detour, The Doorbell (story_13). Neither the surveys nor the Coalsack handoff depends on visiting the structure.
+- The Coalsack manifest is a story transmission. The extra comparison changes the evidence Tavi can offer, not access to either ending.

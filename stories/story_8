@@ -1,9 +1,12 @@
 THE SECOND RECEIPT
 Mission 9 • The empty berth
 
-Land near the inactive structure on Col 285 Sector EB-X d1-39 4 A. Drive the last stretch if the ground permits. Tavi talks you through seating the AI Relic in the buried recorder. Six strips of pale light unfold across the screen.
+Land on Col 285 Sector EB-X d1-39 4 A. Take the relic outside on foot or in an SRV. Tavi talks you through seating it in the buried recorder. Six strips of pale light unfold across the screen. The recorder is part of the story transmission; don’t ask the player to find or target a custom object.
 
-Two knocks. A long scrape. Then the second of audio Rook’s copy was missing.
+Leave a beat for the commander to recognize the sound from Rook’s recording before the last line plays:
+
+- action: npc_message
+  transcription: "AUDIO RECEIVED: Two knocks, a pause, then the same long scrape from Rook’s recording. This copy keeps playing past the cut."
 
 “Leave the ramp down. There’s somebody else out there.”
 
@@ -13,5 +16,5 @@ A white aperture opens over the archive. Azimuth’s research AI has spotted the
 
 Suggested journal cues
 
-- Use FSDJump, Touchdown and LaunchSRV or Disembark to pace the archive sequence.
-- Embark closes the recording. The vault and its machinery are heard through Tavi’s channel.
+- FSDJump gives Tavi time to brief the commander; Touchdown on the correct moon opens the survey. LaunchSRV or Disembark from the ship plays the archive sequence once.
+- DockSRV or Embark into the ship secures the recording. Embarking into the SRV does not count. The vault and its machinery are heard through Tavi’s channel.
