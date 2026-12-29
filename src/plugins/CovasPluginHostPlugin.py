@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-from typing import Any, override
+from covaslabs_client import MemoryTokenStore
+from typing import override
 
-from plugins.CovasPluginHostBase import (
-    CovasPluginHostBasePlugin,
-    StaticBearerTokenProvider,
-    TokenProvider,
-)
+from plugins.CovasPluginHostBase import CovasClientRunner, CovasPluginHostBasePlugin
 
 
 COVAS_PLUGIN_HOST_PLUGIN_GUID = "8b4c9a12-6d3e-4f8a-9c51-2e7b104d6f8a"
@@ -25,19 +21,10 @@ class CovasPluginHostPlugin(CovasPluginHostBasePlugin):
     catalog_cache_filename = "covas-plugin-host-catalog.json"
 
     @override
-    def _create_token_provider(self) -> TokenProvider:
-        return StaticBearerTokenProvider(
-            lambda: str(self.settings.get("api_key") or "").strip() if isinstance(self.settings, dict) else None
+    def _create_client_runner(self) -> CovasClientRunner:
+        return CovasClientRunner(
+            self.default_endpoint,
+            api_key=self._resolve_api_key(self.settings),
+            auth_methods=("none",),
+            token_store=MemoryTokenStore(),
         )
-
-    @override
-    def _token_provider_for_model(self, settings: dict[str, Any]) -> TokenProvider:
-        raw_key = str(settings.get("api_key") or "").strip()
-        return StaticBearerTokenProvider(lambda key=raw_key: key or None)
-
-    @override
-    def _auth_fingerprint(self) -> str:
-        raw_key = str(self.settings.get("api_key") or "").strip() if isinstance(self.settings, dict) else ""
-        if not raw_key:
-            return ""
-        return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]

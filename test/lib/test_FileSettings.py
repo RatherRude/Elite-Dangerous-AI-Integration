@@ -24,7 +24,7 @@ from lib.PluginSettingDefinitions import (
     load_plugin_file,
     validate_file_constraints,
 )
-from plugins.CovasPluginHostBase import CovasPluginHostTTSModel, StaticBearerTokenProvider
+from plugins.CovasPluginHostBase import CovasClientRunner, CovasPluginHostTTSModel
 from plugins.ProviderPluginHelpers import file_field
 
 
@@ -245,16 +245,23 @@ def test_remote_plugin_host_tts_serializes_file_in_advertised_api_format(api_for
         seen.append(request)
         return httpx.Response(200, content=b"\x01\x02")
 
-    tts = CovasPluginHostTTSModel(
+    runner = CovasClientRunner(
         "https://host.example",
+        api_key="tok",
+        auth_methods=("none",),
+        http_client=httpx.AsyncClient(base_url="https://host.example", transport=httpx.MockTransport(handler)),
+    )
+    tts = CovasPluginHostTTSModel(
+        runner,
         "phonon-tts",
         "phonon-tts",
-        StaticBearerTokenProvider(lambda: "tok"),
         provider_name="covas-plugin-host",
         voice_settings_config=file_grid,  # type: ignore[arg-type]
-        client=httpx.Client(base_url="https://host.example", transport=httpx.MockTransport(handler)),
     )
-    assert b"".join(tts.synthesize_with_settings("Hello.", {"voice_file": handle})) == b"\x01\x02"
+    try:
+        assert b"".join(tts.synthesize_with_settings("Hello.", {"voice_file": handle})) == b"\x01\x02"
+    finally:
+        runner.close()
     req = seen[-1]
     expected_b64 = base64.b64encode(b"REMOTE_VOICE").decode("ascii")
 

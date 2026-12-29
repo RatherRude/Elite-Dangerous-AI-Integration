@@ -1,22 +1,32 @@
-"""Shared client, auth, catalog, model, and plugin base for COVAS Plugin Host & COVASLabs."""
+"""Shared `covaslabs-client` bridge, catalog, models, and plugin base for COVAS Plugin Host & COVASLabs."""
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+import asyncio
 from copy import deepcopy
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import queue
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Iterable, Literal, override
-from urllib.parse import quote, urlparse
-import uuid
-import webbrowser
+from typing import Any, Awaitable, Callable, Iterable, Iterator, Literal, Mapping, Sequence, override
+from urllib.parse import urlparse
 
+from covaslabs_client import (
+    AuthPrompt,
+    CovasClient,
+    CovasError,
+    DEFAULT_AUTH_METHODS,
+    FileTokenStore,
+    MemoryTokenStore,
+    Priority,
+    TokenRecord,
+    TokenStore,
+)
 import httpx
 import speech_recognition as sr
 
@@ -41,8 +51,6 @@ from plugins.ProviderPluginHelpers import (
 
 REFRESH_SECONDS = 6 * 60 * 60
 RETRY_SECONDS = 15 * 60
-REFRESH_WINDOW_SEC = 3 * 86_400  # silently refresh edge JWT when <3 days remain
-MAX_POW_BITS = 24
 DEFAULT_APP_NAME = "covas-next"
 DEFAULT_APP_VERSION = "1.0.0"
 SUPPORTED_KINDS: tuple[Literal["stt", "tts", "embedding"], ...] = ("stt", "tts", "embedding")
@@ -70,59 +78,6 @@ def normalize_base_url(url: str, fallback: str = "") -> str:
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError(f"Invalid endpoint URL: {url!r}")
     return candidate
-
-
-def has_leading_zero_bits(digest: bytes, bits: int) -> bool:
-    if bits <= 0:
-        return True
-    full_bytes, rem_bits = divmod(bits, 8)
-    for idx in range(full_bytes):
-        if digest[idx] != 0:
-            return False
-    if rem_bits > 0:
-        mask = (0xFF << (8 - rem_bits)) & 0xFF
-        if (digest[full_bytes] & mask) != 0:
-            return False
-    return True
-
-
-def solve_pow(
-    challenge: str,
-    install_id: str,
-    difficulty_bits: int,
-    expires_at: float | None = None,
-) -> tuple[int, float]:
-    """Find integer nonce such that SHA-256(f'{challenge}:{install_id}:{nonce}') has N leading zero bits."""
-    if difficulty_bits < 0 or difficulty_bits > MAX_POW_BITS:
-        raise RuntimeError(
-            f"Refusing unexpected PoW difficulty_bits={difficulty_bits} (max {MAX_POW_BITS})"
-        )
-    started_at = time.perf_counter()
-    prefix = f"{challenge}:{install_id}:".encode("utf-8")
-    nonce = 0
-    while True:
-        if expires_at is not None and (nonce & 0x3FFF) == 0 and time.time() >= expires_at:
-            raise RuntimeError("PoW challenge expired before a valid nonce was found")
-        digest = hashlib.sha256(prefix + str(nonce).encode("ascii")).digest()
-        if has_leading_zero_bits(digest, difficulty_bits):
-            return nonce, (time.perf_counter() - started_at) * 1000.0
-        nonce += 1
-
-
-def _extract_http_error_detail(response: httpx.Response) -> str:
-    try:
-        payload = response.json()
-        if isinstance(payload, dict):
-            if isinstance(payload.get("detail"), str):
-                return payload["detail"]
-            error = payload.get("error")
-            if isinstance(error, dict) and isinstance(error.get("message"), str):
-                return error["message"]
-            if isinstance(error, str):
-                return error
-        return json.dumps(payload)
-    except Exception:
-        return response.text or response.reason_phrase or f"HTTP {response.status_code}"
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any], *, chmod_0600: bool = False) -> None:
@@ -288,286 +243,311 @@ def filter_voice_settings(
     return filtered
 
 
-class TokenProvider(ABC):
-    """Supplies authentication headers for a COVAS Plugin Host or COVASLabs endpoint."""
+class CovasClientRunner:
+    """Lazy synchronous bridge over async `covaslabs_client.CovasClient`.
 
-    supports_refresh: bool = False
-
-    def __init__(self, *, app_name: str = DEFAULT_APP_NAME, app_version: str = DEFAULT_APP_VERSION):
-        self.app_name = app_name
-        self.app_version = app_version
-
-    @abstractmethod
-    def get_token(self, *, force_refresh: bool = False) -> str | None:
-        pass
-
-    def get_headers(self, *, priority: str = "realtime", force_refresh: bool = False) -> dict[str, str]:
-        headers = {
-            "User-Agent": f"{self.app_name}/{self.app_version}",
-            "X-Priority": priority,
-        }
-        token = self.get_token(force_refresh=force_refresh)
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        return headers
-
-    def has_valid_token(self) -> bool:
-        return True
-
-    def reset_auth(self) -> None:
-        pass
-
-
-class StaticBearerTokenProvider(TokenProvider):
-    """Static user-configured Bearer token for self-hosted covas-plugin-host instances."""
-
-    supports_refresh = False
-
-    def __init__(
-        self,
-        token_getter: Callable[[], str | None],
-        *,
-        app_name: str = DEFAULT_APP_NAME,
-        app_version: str = DEFAULT_APP_VERSION,
-    ):
-        super().__init__(app_name=app_name, app_version=app_version)
-        self._token_getter = token_getter
-
-    @override
-    def get_token(self, *, force_refresh: bool = False) -> str | None:
-        token = self._token_getter()
-        if not isinstance(token, str):
-            return None
-        cleaned = token.strip()
-        return cleaned or None
-
-
-class CovasEdgeAuthClient(TokenProvider):
-    """Zero-login per-install auth client for COVASLabs edge router (PoW, Turnstile, silent refresh)."""
-
-    supports_refresh = True
+    Covers both self-hosted `covas-plugin-host` (`none` and static Bearer `api_key`
+    modes) and hosted COVASLabs (`pow`, `turnstile`, `oauth`, `email` modes) while
+    creating zero threads and touching zero state files until first use.
+    """
 
     def __init__(
         self,
         base_url: str,
-        state_path: Path,
         *,
+        api_key: str | None = None,
+        auth_methods: Sequence[str] = DEFAULT_AUTH_METHODS,
         app_name: str = DEFAULT_APP_NAME,
         app_version: str = DEFAULT_APP_VERSION,
-        auth_method: Literal["auto", "pow", "turnstile"] = "auto",
+        state_file: Path | None = None,
+        token_store: TokenStore | None = None,
         open_browser: bool = True,
-        client: httpx.Client | None = None,
-    ):
-        super().__init__(app_name=app_name, app_version=app_version)
+        browser_opener: Callable[[str], Any] | None = None,
+        on_auth_prompt: Callable[[AuthPrompt], Any] | None = None,
+        timeout: float = 60.0,
+        http_client: httpx.AsyncClient | None = None,
+        _clock: Callable[[], float] | None = None,
+        _sleep: Callable[[float], Awaitable[None]] | None = None,
+    ) -> None:
         self.base_url = normalize_base_url(base_url)
-        self.state_path = state_path
-        self.auth_method = auth_method
-        self.open_browser = open_browser
-        self._client = client
+        self.api_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
+        self.auth_methods = tuple(auth_methods)
+        self.app_name = app_name
+        self.app_version = app_version
+        self.state_file = state_file
+        self._token_store = token_store
+        self._open_browser = open_browser
+        self._browser_opener = browser_opener
+        self._on_auth_prompt = on_auth_prompt or self._default_auth_prompt
+        self._timeout = timeout
+        self._http_client = http_client
+        self._clock = _clock
+        self._sleep = _sleep
+
         self._lock = threading.Lock()
-        self._state: dict[str, Any] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread: threading.Thread | None = None
+        self._client: CovasClient | None = None
 
-    def _http_client(self) -> httpx.Client:
-        if self._client is not None:
-            return self._client
-        return httpx.Client(timeout=30.0)
+    @staticmethod
+    def _default_auth_prompt(prompt: AuthPrompt) -> None:
+        if prompt.user_code:
+            log("info", f"COVASLabs {prompt.method} verification (code {prompt.user_code}): {prompt.verify_url}")
+        else:
+            log("info", f"COVASLabs {prompt.method} verification: {prompt.verify_url}")
 
-    def _cache_key(self) -> str:
-        return f"{self.base_url}|{self.app_name}"
+    def _now(self) -> float:
+        return self._clock() if self._clock is not None else time.time()
 
-    def _load_state_unlocked(self, *, create_if_missing: bool) -> dict[str, Any] | None:
-        if self._state is not None:
-            return self._state
-        if self.state_path.exists():
-            try:
-                data = json.loads(self.state_path.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and isinstance(data.get("install_id"), str) and data["install_id"]:
-                    data.setdefault("tokens", {})
-                    self._state = data
-                    return self._state
-            except (OSError, json.JSONDecodeError):
-                pass
-        if not create_if_missing:
-            return None
-        self._state = {"install_id": str(uuid.uuid4()), "tokens": {}}
-        self._save_state_unlocked()
-        return self._state
+    @property
+    def _token_key(self) -> str:
+        return f"{self.base_url}|{self.app_name.strip().lower()}"
 
-    def _save_state_unlocked(self) -> None:
-        if self._state is None:
-            return
-        _atomic_write_json(self.state_path, self._state, chmod_0600=True)
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        with self._lock:
+            if self._loop is not None and self._loop.is_running():
+                return self._loop
+            loop = asyncio.new_event_loop()
+            started = threading.Event()
 
-    def _request_json(
-        self,
-        client: httpx.Client,
-        method: str,
-        path: str,
-        *,
-        payload: dict[str, Any] | None = None,
-        token: str | None = None,
-        extra_headers: dict[str, str] | None = None,
-    ) -> tuple[int, dict[str, Any]]:
-        headers = {"User-Agent": f"{self.app_name}/{self.app_version}"}
-        if extra_headers:
-            headers.update(extra_headers)
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        response = client.request(
-            method,
-            f"{self.base_url}{path}",
-            json=payload,
-            headers=headers,
-        )
-        if response.status_code >= 400:
-            detail = _extract_http_error_detail(response)
-            raise RuntimeError(f"{method} {path} failed with HTTP {response.status_code}: {detail}")
-        parsed = response.json()
-        if not isinstance(parsed, dict):
-            raise RuntimeError(f"{method} {path} returned unexpected JSON payload")
-        return response.status_code, parsed
+            def _run_loop() -> None:
+                asyncio.set_event_loop(loop)
+                loop.call_soon(started.set)
+                loop.run_forever()
 
-    def _resolve_auth_method(self, client: httpx.Client) -> Literal["pow", "turnstile"]:
-        if self.auth_method in ("pow", "turnstile"):
-            return self.auth_method
-        _, health = self._request_json(client, "GET", "/health")
-        if str(health.get("registration_method", "pow")).lower() == "turnstile":
-            return "turnstile"
-        return "pow"
+            thread = threading.Thread(target=_run_loop, name="COVASLabs client loop", daemon=True)
+            thread.start()
+            started.wait()
+            self._loop = loop
+            self._loop_thread = thread
+            return loop
 
-    def _register_pow(self, client: httpx.Client, install_id: str) -> dict[str, Any]:
-        _, challenge_resp = self._request_json(client, "GET", "/v1/register/challenge")
-        bits = int(challenge_resp["difficulty_bits"])
-        expires_at = float(challenge_resp["expires_at"])
-        nonce, solve_ms = solve_pow(
-            str(challenge_resp["challenge"]),
-            install_id,
-            bits,
-            expires_at=expires_at,
-        )
-        log("debug", f"COVASLabs solved {bits}-bit PoW in {solve_ms:.1f} ms")
-        _, reg_resp = self._request_json(
-            client,
-            "POST",
-            "/v1/register",
-            payload={
-                "app": self.app_name,
-                "app_version": self.app_version,
-                "install_id": install_id,
-                "challenge": challenge_resp["challenge"],
-                "expires_at": challenge_resp["expires_at"],
-                "sig": challenge_resp["sig"],
-                "nonce": nonce,
-            },
-        )
-        return reg_resp
-
-    def _register_turnstile(self, client: httpx.Client, install_id: str) -> dict[str, Any]:
-        _, start = self._request_json(
-            client,
-            "POST",
-            "/v1/register/start",
-            payload={
-                "app": self.app_name,
-                "app_version": self.app_version,
-                "install_id": install_id,
-            },
-        )
-        verify_url = str(start["verify_url"])
-        session_id = str(start["session_id"])
-        poll_secret = str(start["poll_secret"])
-        poll_interval_s = max(0.5, float(start.get("poll_interval_ms", 1500)) / 1000.0)
-        expires_at = float(start["expires_at"])
-
-        log("info", f"COVASLabs requires browser verification: {verify_url}")
-        if self.open_browser:
-            webbrowser.open(verify_url)
-
-        poll_path = f"/v1/register/poll?session={quote(session_id, safe='')}"
-        while time.time() < expires_at:
-            status, resp = self._request_json(
-                client,
-                "GET",
-                poll_path,
-                extra_headers={"X-Poll-Secret": poll_secret},
+    def _get_or_create_client(self) -> CovasClient:
+        # Always invoked on the dedicated asyncio loop thread.
+        if self._client is None:
+            self._client = CovasClient(
+                self.base_url,
+                app=self.app_name,
+                app_version=self.app_version,
+                api_key=self.api_key,
+                auth_methods=self.auth_methods,
+                token_store=self._token_store,
+                state_file=self.state_file if self._token_store is None else None,
+                open_browser=self._open_browser,
+                browser_opener=self._browser_opener,
+                on_auth_prompt=self._on_auth_prompt,
+                timeout=self._timeout,
+                http_client=self._http_client,
+                _clock=self._clock,
+                _sleep=self._sleep,
             )
-            if status == 200 and resp.get("status") == "ready" and isinstance(resp.get("token"), str):
-                return resp
-            time.sleep(poll_interval_s)
+        return self._client
 
-        raise RuntimeError("Turnstile verification timed out before session expiry")
+    def _run_async(self, coro: Awaitable[Any]) -> Any:
+        loop = self._ensure_loop()
+        future = asyncio.run_coroutine_threadsafe(coro, loop)
+        return future.result()
 
-    @override
-    def get_token(self, *, force_refresh: bool = False) -> str:
+    def reconfigure(self, base_url: str, *, api_key: str | None = None) -> None:
+        normalized = normalize_base_url(base_url)
+        cleaned_key = api_key.strip() if isinstance(api_key, str) and api_key.strip() else None
+        if normalized == self.base_url and cleaned_key == self.api_key:
+            return
+        self.base_url = normalized
+        self.api_key = cleaned_key
         with self._lock:
-            state = self._load_state_unlocked(create_if_missing=True)
-            assert state is not None
-            tokens = state.setdefault("tokens", {})
-            cache_key = self._cache_key()
-            cached = tokens.get(cache_key)
-            now = time.time()
+            loop = self._loop
+        if loop is not None and loop.is_running() and self._client is not None:
+            async def _close_old() -> None:
+                if self._client is not None:
+                    await self._client.aclose()
+                    self._client = None
 
-            if isinstance(cached, dict) and not force_refresh:
-                token = cached.get("token")
-                exp = float(cached.get("expires_at", 0) or 0)
-                if isinstance(token, str) and token and exp - now > REFRESH_WINDOW_SEC:
-                    return token
-
-            own_client = self._client is None
-            client = self._http_client()
             try:
-                if isinstance(cached, dict) and not force_refresh:
-                    token = cached.get("token")
-                    exp = float(cached.get("expires_at", 0) or 0)
-                    if isinstance(token, str) and token and exp > now + 60:
-                        try:
-                            _, refreshed = self._request_json(
-                                client, "POST", "/v1/token/refresh", token=token
-                            )
-                            tokens[cache_key] = refreshed
-                            self._save_state_unlocked()
-                            return str(refreshed["token"])
-                        except Exception as exc:
-                            log("warning", f"COVASLabs token refresh failed ({exc}); re-registering")
+                asyncio.run_coroutine_threadsafe(_close_old(), loop).result(timeout=5.0)
+            except Exception:
+                self._client = None
 
-                install_id = str(state["install_id"])
-                method = self._resolve_auth_method(client)
-                reg_resp = (
-                    self._register_turnstile(client, install_id)
-                    if method == "turnstile"
-                    else self._register_pow(client, install_id)
-                )
-                if not isinstance(reg_resp.get("token"), str) or not reg_resp["token"]:
-                    raise RuntimeError("COVASLabs registration response missing token")
-                tokens[cache_key] = reg_resp
-                self._save_state_unlocked()
-                return str(reg_resp["token"])
-            finally:
-                if own_client:
-                    client.close()
-
-    @override
-    def reset_auth(self) -> None:
-        with self._lock:
-            state = self._load_state_unlocked(create_if_missing=False)
-            if state is None:
-                return
-            tokens = state.get("tokens")
-            if isinstance(tokens, dict) and self._cache_key() in tokens:
-                del tokens[self._cache_key()]
-                self._save_state_unlocked()
-
-    @override
     def has_valid_token(self) -> bool:
+        if self.api_key is not None:
+            return True
+        normalized_methods = [m.strip().lower() for m in self.auth_methods if isinstance(m, str) and m.strip()]
+        if normalized_methods == ["none"]:
+            return True
+        if self._client is not None:
+            return self._client.is_authenticated
+        if self._token_store is not None:
+            rec = self._token_store.get_token(self._token_key)
+            return rec is not None and not rec.is_expired(self._now())
+        if self.state_file is None or not self.state_file.exists():
+            return False
+        try:
+            raw = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        if not isinstance(raw, dict):
+            return False
+        tokens = raw.get("tokens")
+        if not isinstance(tokens, dict):
+            return False
+        entry = tokens.get(self._token_key)
+        if not isinstance(entry, dict):
+            return False
+        record = TokenRecord.from_dict(entry)
+        return record is not None and not record.is_expired(self._now())
+
+    def ensure_token(self) -> str | None:
+        async def _op() -> str | None:
+            return await self._get_or_create_client().ensure_token()
+
+        return self._run_async(_op())
+
+    def reset_auth(self) -> None:
+        if self._client is not None:
+            async def _clear() -> None:
+                if self._client is not None:
+                    self._client.clear_token()
+
+            self._run_async(_clear())
+            return
+        if self._token_store is not None:
+            self._token_store.delete_token(self._token_key)
+            return
+        if self.state_file is not None and self.state_file.exists():
+            FileTokenStore(self.state_file).delete_token(self._token_key)
+
+    def catalog(self) -> dict[str, Any]:
+        async def _op() -> dict[str, Any]:
+            return await self._get_or_create_client().catalog()
+
+        return self._run_async(_op())
+
+    def stt(
+        self,
+        audio_bytes: bytes,
+        *,
+        plugin: str,
+        model: str,
+        filename: str = "audio.wav",
+        content_type: str = "audio/wav",
+        language: str | None = None,
+        extra_fields: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        async def _op() -> dict[str, Any]:
+            return await self._get_or_create_client().stt(
+                audio_bytes,
+                plugin=plugin,
+                model=model,
+                filename=filename,
+                content_type=content_type,
+                language=language,
+                extra_fields=extra_fields,
+            )
+
+        return self._run_async(_op())
+
+    def embeddings(self, input_text: str, *, plugin: str, model: str) -> dict[str, Any]:
+        async def _op() -> dict[str, Any]:
+            return await self._get_or_create_client().embeddings(
+                input_text,
+                plugin=plugin,
+                model=model,
+            )
+
+        return self._run_async(_op())
+
+    def iter_tts_stream(
+        self,
+        text: str,
+        *,
+        plugin: str,
+        model: str,
+        voice_settings: dict[str, Any] | None = None,
+        response_format: str = "pcm",
+        speed: float | None = None,
+        priority: Priority = "realtime",
+        files: Mapping[str, tuple[str, bytes, str]] | None = None,
+        chunk_size: int = 1024,
+    ) -> Iterator[bytes]:
+        loop = self._ensure_loop()
+        chunk_queue: queue.Queue[tuple[Literal["chunk", "done", "error"], Any]] = queue.Queue(maxsize=8)
+        cancel_event = threading.Event()
+
+        def _put_item(item: tuple[Literal["chunk", "done", "error"], Any]) -> bool:
+            while not cancel_event.is_set():
+                try:
+                    chunk_queue.put(item, timeout=0.05)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
+        async def _produce() -> None:
+            try:
+                client = self._get_or_create_client()
+                async with client.tts_stream(
+                    text,
+                    plugin=plugin,
+                    model=model,
+                    voice=None,
+                    voice_settings=voice_settings,
+                    response_format=response_format,
+                    speed=speed,
+                    priority=priority,
+                    files=files,
+                ) as stream:
+                    async for chunk in stream.iter_bytes(chunk_size=chunk_size):
+                        if cancel_event.is_set():
+                            break
+                        if chunk and not _put_item(("chunk", chunk)):
+                            break
+                if not cancel_event.is_set():
+                    _put_item(("done", None))
+            except asyncio.CancelledError:
+                pass
+            except BaseException as exc:
+                if not cancel_event.is_set():
+                    _put_item(("error", exc))
+
+        future = asyncio.run_coroutine_threadsafe(_produce(), loop)
+        try:
+            while True:
+                kind, payload = chunk_queue.get()
+                if kind == "chunk":
+                    yield payload
+                elif kind == "done":
+                    return
+                else:
+                    raise payload
+        finally:
+            cancel_event.set()
+            if not future.done():
+                future.cancel()
+            try:
+                future.result(timeout=2.0)
+            except Exception:
+                pass
+
+    def close(self) -> None:
         with self._lock:
-            state = self._load_state_unlocked(create_if_missing=False)
-            if not isinstance(state, dict):
-                return False
-            cached = (state.get("tokens") or {}).get(self._cache_key())
-            if not isinstance(cached, dict) or not cached.get("token"):
-                return False
-            exp = float(cached.get("expires_at", 0) or 0)
-            return exp > time.time() + 60
+            loop = self._loop
+            thread = self._loop_thread
+            self._loop = None
+            self._loop_thread = None
+        if loop is not None and loop.is_running():
+            async def _shutdown() -> None:
+                if self._client is not None:
+                    await self._client.aclose()
+                    self._client = None
+
+            try:
+                asyncio.run_coroutine_threadsafe(_shutdown(), loop).result(timeout=5.0)
+            except Exception:
+                pass
+            loop.call_soon_threadsafe(loop.stop)
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=2.0)
+            loop.close()
 
 
 def validate_catalog_payload(payload: Any) -> tuple[dict[str, str], list[dict[str, Any]]]:
@@ -612,23 +592,21 @@ def validate_catalog_payload(payload: Any) -> tuple[dict[str, str], list[dict[st
 
 
 class CovasPluginHostCatalog:
-    """Persistent remote /api/v1/catalog cache with lazy background refreshes."""
+    """Persistent remote /api/v1/catalog cache with lazy background refreshes via CovasClient."""
 
     def __init__(
         self,
         path: Path,
         endpoint: str,
-        token_provider: TokenProvider,
+        client_runner: CovasClientRunner,
         changed: Callable[[], None],
         *,
         name: str = "COVAS Plugin Host",
-        client: httpx.Client | None = None,
     ):
         self.path = path
         self.changed = changed
         self.name = name
-        self.token_provider = token_provider
-        self._client = client
+        self.client_runner = client_runner
         self.lock = threading.RLock()
         self.ready = threading.Event()
         self.endpoint = normalize_base_url(endpoint)
@@ -682,11 +660,18 @@ class CovasPluginHostCatalog:
     def _due(self) -> float:
         return max(self.updated_at + REFRESH_SECONDS, self.retry_at)
 
-    def configure(self, endpoint: str, *, auth_fingerprint: str = "") -> bool:
-        """Update endpoint/auth fingerprint. Returns True if cached catalog changed."""
+    def configure(
+        self,
+        endpoint: str,
+        *,
+        api_key: str | None = None,
+        auth_fingerprint: str = "",
+    ) -> bool:
+        """Update endpoint/auth credentials. Returns True if cached catalog changed."""
         normalized = normalize_base_url(endpoint)
         trigger_refresh = False
         changed = False
+        self.client_runner.reconfigure(normalized, api_key=api_key)
         with self.lock:
             endpoint_changed = normalized != self.endpoint
             auth_changed = auth_fingerprint != self.auth_fingerprint
@@ -728,7 +713,7 @@ class CovasPluginHostCatalog:
                 return
             self.active = active
             if active:
-                if not self.token_provider.has_valid_token() or not self._is_up_to_date_unlocked():
+                if not self.client_runner.has_valid_token() or not self._is_up_to_date_unlocked():
                     self.retry_at = 0.0
                     trigger_refresh = True
             if not trigger_refresh:
@@ -748,23 +733,8 @@ class CovasPluginHostCatalog:
     def _automatic_refresh(self) -> None:
         self.refresh(automatic=True)
 
-    def _fetch_catalog(self, endpoint: str) -> tuple[dict[str, str], list[dict[str, Any]]]:
-        own_client = self._client is None
-        client = self._client if self._client is not None else httpx.Client(timeout=15.0)
-        try:
-            url = f"{endpoint}/api/v1/catalog"
-            headers = self.token_provider.get_headers(priority="background")
-            response = client.get(url, headers=headers)
-            if response.status_code == 401 and self.token_provider.supports_refresh:
-                headers = self.token_provider.get_headers(priority="background", force_refresh=True)
-                response = client.get(url, headers=headers)
-            if response.status_code >= 400:
-                detail = _extract_http_error_detail(response)
-                raise RuntimeError(f"HTTP {response.status_code}: {detail}")
-            return validate_catalog_payload(response.json())
-        finally:
-            if own_client:
-                client.close()
+    def _fetch_catalog(self) -> tuple[dict[str, str], list[dict[str, Any]]]:
+        return validate_catalog_payload(self.client_runner.catalog())
 
     def refresh(self, *, automatic: bool = False) -> None:
         with self.lock:
@@ -789,9 +759,8 @@ class CovasPluginHostCatalog:
         with self.lock:
             target_endpoint = self.endpoint
         try:
-            defaults, providers = self._fetch_catalog(target_endpoint)
-            timestamp = time.time()
-            self._persist_and_apply(target_endpoint, defaults, providers, timestamp)
+            defaults, providers = self._fetch_catalog()
+            self._persist_and_apply(target_endpoint, defaults, providers, time.time())
             self.changed()
             return True
         except Exception:
@@ -826,15 +795,15 @@ class CovasPluginHostCatalog:
     def _refresh(self, target_endpoint: str, force_fetch: bool = False) -> None:
         changed = False
         try:
-            if not self.token_provider.has_valid_token():
-                self.token_provider.get_token()
+            if not self.client_runner.has_valid_token():
+                self.client_runner.ensure_token()
             if not force_fetch and self._is_up_to_date_unlocked() and self.endpoint == target_endpoint:
                 with self.lock:
                     if self.error:
                         self.error = ""
                         changed = True
             else:
-                defaults, providers = self._fetch_catalog(target_endpoint)
+                defaults, providers = self._fetch_catalog()
                 self._persist_and_apply(target_endpoint, defaults, providers, time.time())
                 changed = True
         except Exception as exc:
@@ -896,47 +865,27 @@ def _parse_canonical_model_ref(
     return cleaned, cleaned
 
 
-class _CovasPluginHostModelMixin:
-    base_url: str
-    plugin_slug: str
-    remote_model_id: str
-    token_provider: TokenProvider
-    priority: str
-    client: httpx.Client
-
-    def _endpoint_path(self, kind: str) -> str:
-        plugin_part = quote(self.plugin_slug, safe="")
-        model_part = quote(self.remote_model_id, safe="")
-        return f"/api/v1/{kind}/{plugin_part}/{model_part}"
-
-    def _request_headers(self, *, force_refresh: bool = False) -> dict[str, str]:
-        return self.token_provider.get_headers(priority=self.priority, force_refresh=force_refresh)
-
-
-class CovasPluginHostTTSModel(_CovasPluginHostModelMixin, TTSModel):
+class CovasPluginHostTTSModel(TTSModel):
     def __init__(
         self,
-        base_url: str,
+        client_runner: CovasClientRunner,
         plugin_slug: str,
         remote_model_id: str,
-        token_provider: TokenProvider,
         *,
         provider_name: str,
         speed: float = 1.0,
         voice_settings_config: list[SettingsGrid] | None = None,
-        priority: str = "realtime",
-        client: httpx.Client | None = None,
+        priority: Priority = "realtime",
     ):
         canonical_id = f"{plugin_slug}/{remote_model_id}"
         super().__init__(canonical_id, provider_name=provider_name)
-        self.base_url = normalize_base_url(base_url)
+        self.client_runner = client_runner
+        self.base_url = client_runner.base_url
         self.plugin_slug = plugin_slug
         self.remote_model_id = remote_model_id
-        self.token_provider = token_provider
         self.speed = float(speed)
-        self.priority = priority
+        self.priority: Priority = priority
         self.voice_field_rules = extract_voice_field_rules(voice_settings_config)
-        self.client = client or httpx.Client(base_url=self.base_url, timeout=60.0)
 
     def _clamped_speed(self) -> float:
         try:
@@ -953,171 +902,121 @@ class CovasPluginHostTTSModel(_CovasPluginHostModelMixin, TTSModel):
 
     @override
     def synthesize_with_settings(self, text: str, settings: dict[str, Any]) -> Iterable[bytes]:
-        payload: dict[str, Any] = {
-            "text": text,
-            "response_format": "pcm",
-            "speed": self._clamped_speed(),
-        }
         try:
             filtered_voice, multipart_files = serialize_voice_settings(settings, self.voice_field_rules)
         except Exception as exc:
             raise LLMError(f"TTS {self.provider_name} invalid voice settings: {exc}", exc) from exc
-        if filtered_voice:
-            payload["voice_settings"] = filtered_voice
 
-        path = self._endpoint_path("tts")
-        for attempt in range(2):
-            force_refresh = attempt > 0
-            try:
-                headers = self._request_headers(force_refresh=force_refresh)
-                if multipart_files:
-                    stream_ctx = self.client.stream(
-                        "POST",
-                        path,
-                        data={"payload": json.dumps(payload)},
-                        files={
-                            key: (
-                                handle.name,
-                                handle.read_bytes(),
-                                handle.mime_type or "application/octet-stream",
-                            )
-                            for key, handle in multipart_files.items()
-                        },
-                        headers=headers,
-                    )
-                else:
-                    stream_ctx = self.client.stream("POST", path, json=payload, headers=headers)
-                with stream_ctx as response:
-                    if response.status_code == 401 and not force_refresh and self.token_provider.supports_refresh:
-                        response.read()
-                        continue
-                    if response.status_code >= 400:
-                        response.read()
-                        detail = _extract_http_error_detail(response)
-                        raise LLMError(
-                            f"TTS {self.provider_name} HTTP {response.status_code}: {detail}"
-                        )
-                    for chunk in response.iter_bytes(1024):
-                        if chunk:
-                            yield chunk
-                    return
-            except LLMError:
-                raise
-            except Exception as exc:
-                raise LLMError(f"TTS {self.provider_name} error: {exc}", exc) from exc
+        upload_files = (
+            {
+                key: (
+                    handle.name,
+                    handle.read_bytes(),
+                    handle.mime_type or "application/octet-stream",
+                )
+                for key, handle in multipart_files.items()
+            }
+            if multipart_files
+            else None
+        )
+        try:
+            yield from self.client_runner.iter_tts_stream(
+                text,
+                plugin=self.plugin_slug,
+                model=self.remote_model_id,
+                voice_settings=filtered_voice or None,
+                response_format="pcm",
+                speed=self._clamped_speed(),
+                priority=self.priority,
+                files=upload_files,
+            )
+        except LLMError:
+            raise
+        except CovasError as exc:
+            raise LLMError(f"TTS {self.provider_name} error: {exc}", exc) from exc
+        except Exception as exc:
+            raise LLMError(f"TTS {self.provider_name} error: {exc}", exc) from exc
 
 
-class CovasPluginHostSTTModel(_CovasPluginHostModelMixin, STTModel):
+class CovasPluginHostSTTModel(STTModel):
     def __init__(
         self,
-        base_url: str,
+        client_runner: CovasClientRunner,
         plugin_slug: str,
         remote_model_id: str,
-        token_provider: TokenProvider,
         *,
         provider_name: str,
         language: str | None = None,
         prompt: str | None = None,
-        priority: str = "realtime",
-        client: httpx.Client | None = None,
     ):
         canonical_id = f"{plugin_slug}/{remote_model_id}"
         super().__init__(canonical_id, provider_name=provider_name)
-        self.base_url = normalize_base_url(base_url)
+        self.client_runner = client_runner
+        self.base_url = client_runner.base_url
         self.plugin_slug = plugin_slug
         self.remote_model_id = remote_model_id
-        self.token_provider = token_provider
         self.language = (language or "").strip() or None
         self.prompt = (prompt or "").strip() or None
-        self.priority = priority
-        self.client = client or httpx.Client(base_url=self.base_url, timeout=60.0)
 
     @override
     def transcribe(self, audio: sr.AudioData) -> str:
         wav_bytes = audio.get_wav_data(convert_rate=16000, convert_width=2)
-        data: dict[str, str] = {}
-        if self.language:
-            data["language"] = self.language
-        if self.prompt:
-            data["prompt"] = self.prompt
-        path = self._endpoint_path("stt")
-
-        for attempt in range(2):
-            force_refresh = attempt > 0
-            try:
-                headers = self._request_headers(force_refresh=force_refresh)
-                response = self.client.post(
-                    path,
-                    files={"file": ("audio.wav", wav_bytes, "audio/wav")},
-                    data=data or None,
-                    headers=headers,
-                )
-                if response.status_code == 401 and not force_refresh and self.token_provider.supports_refresh:
-                    continue
-                if response.status_code >= 400:
-                    detail = _extract_http_error_detail(response)
-                    raise LLMError(
-                        f"STT {self.provider_name} HTTP {response.status_code}: {detail}"
-                    )
-                payload = response.json()
-                text = payload.get("text") if isinstance(payload, dict) else None
-                return str(text) if isinstance(text, str) else ""
-            except LLMError:
-                raise
-            except Exception as exc:
-                raise LLMError(f"STT {self.provider_name} error: {exc}", exc) from exc
-
-        raise LLMError(f"STT {self.provider_name} authentication failed")
+        extra_fields = {"prompt": self.prompt} if self.prompt else None
+        try:
+            payload = self.client_runner.stt(
+                wav_bytes,
+                plugin=self.plugin_slug,
+                model=self.remote_model_id,
+                filename="audio.wav",
+                content_type="audio/wav",
+                language=self.language,
+                extra_fields=extra_fields,
+            )
+            text = payload.get("text") if isinstance(payload, dict) else None
+            return str(text) if isinstance(text, str) else ""
+        except LLMError:
+            raise
+        except CovasError as exc:
+            raise LLMError(f"STT {self.provider_name} error: {exc}", exc) from exc
+        except Exception as exc:
+            raise LLMError(f"STT {self.provider_name} error: {exc}", exc) from exc
 
 
-class CovasPluginHostEmbeddingModel(_CovasPluginHostModelMixin, EmbeddingModel):
+class CovasPluginHostEmbeddingModel(EmbeddingModel):
     def __init__(
         self,
-        base_url: str,
+        client_runner: CovasClientRunner,
         plugin_slug: str,
         remote_model_id: str,
-        token_provider: TokenProvider,
         *,
         provider_name: str,
-        priority: str = "realtime",
-        client: httpx.Client | None = None,
     ):
         canonical_id = f"{plugin_slug}/{remote_model_id}"
         super().__init__(canonical_id, provider_name=provider_name)
-        self.base_url = normalize_base_url(base_url)
+        self.client_runner = client_runner
+        self.base_url = client_runner.base_url
         self.plugin_slug = plugin_slug
         self.remote_model_id = remote_model_id
-        self.token_provider = token_provider
-        self.priority = priority
-        self.client = client or httpx.Client(base_url=self.base_url, timeout=60.0)
 
     @override
     def create_embedding(self, input_text: str) -> tuple[str, list[float]]:
-        path = self._endpoint_path("embeddings")
-        for attempt in range(2):
-            force_refresh = attempt > 0
-            try:
-                headers = self._request_headers(force_refresh=force_refresh)
-                response = self.client.post(path, json={"input": input_text}, headers=headers)
-                if response.status_code == 401 and not force_refresh and self.token_provider.supports_refresh:
-                    continue
-                if response.status_code >= 400:
-                    detail = _extract_http_error_detail(response)
-                    raise LLMError(
-                        f"Embedding {self.provider_name} HTTP {response.status_code}: {detail}"
-                    )
-                payload = response.json()
-                embeddings = payload.get("embeddings") if isinstance(payload, dict) else None
-                if not isinstance(embeddings, list) or not embeddings or not isinstance(embeddings[0], list):
-                    raise LLMError(f"Embedding {self.provider_name} returned malformed embeddings payload")
-                resolved_model = str(payload.get("model") or payload.get("provider") or self.model_name)
-                return resolved_model, [float(v) for v in embeddings[0]]
-            except LLMError:
-                raise
-            except Exception as exc:
-                raise LLMError(f"Embedding {self.provider_name} error: {exc}", exc) from exc
-
-        raise LLMError(f"Embedding {self.provider_name} authentication failed")
+        try:
+            payload = self.client_runner.embeddings(
+                input_text,
+                plugin=self.plugin_slug,
+                model=self.remote_model_id,
+            )
+            embeddings = payload.get("embeddings") if isinstance(payload, dict) else None
+            if not isinstance(embeddings, list) or not embeddings or not isinstance(embeddings[0], list):
+                raise LLMError(f"Embedding {self.provider_name} returned malformed embeddings payload")
+            resolved_model = str(payload.get("model") or payload.get("provider") or self.model_name)
+            return resolved_model, [float(v) for v in embeddings[0]]
+        except LLMError:
+            raise
+        except CovasError as exc:
+            raise LLMError(f"Embedding {self.provider_name} error: {exc}", exc) from exc
+        except Exception as exc:
+            raise LLMError(f"Embedding {self.provider_name} error: {exc}", exc) from exc
 
 
 class CovasPluginHostBasePlugin(PluginBase):
@@ -1133,25 +1032,48 @@ class CovasPluginHostBasePlugin(PluginBase):
     @override
     def __init__(self, plugin_manifest: PluginManifest):
         super().__init__(plugin_manifest)
-        self._token_provider = self._create_token_provider()
+        self._client_runner = self._create_client_runner()
         self._catalog = CovasPluginHostCatalog(
             Path(get_cn_appdata_path()) / ".cache" / self.catalog_cache_filename,
             self.default_endpoint,
-            self._token_provider,
+            self._client_runner,
             self._sync_ui_from_catalog,
             name=self.provider_label,
         )
         self._rebuild_metadata()
 
-    @abstractmethod
-    def _create_token_provider(self) -> TokenProvider:
-        pass
+    def _create_client_runner(self) -> CovasClientRunner:
+        return CovasClientRunner(
+            self.default_endpoint,
+            auth_methods=("none",),
+            token_store=MemoryTokenStore(),
+        )
 
-    def _token_provider_for_model(self, settings: dict[str, Any]) -> TokenProvider:
-        return self._token_provider
+    def _client_runner_for_model(self, endpoint: str, settings: dict[str, Any]) -> CovasClientRunner:
+        if not self.configurable_endpoint and not self.configurable_api_key:
+            return self._client_runner
+        api_key = self._resolve_api_key(settings)
+        if endpoint == self._client_runner.base_url and api_key == self._client_runner.api_key:
+            return self._client_runner
+        return CovasClientRunner(
+            endpoint,
+            api_key=api_key,
+            auth_methods=("none",),
+            token_store=MemoryTokenStore(),
+        )
+
+    def _resolve_api_key(self, settings: dict[str, Any] | None = None) -> str | None:
+        if not self.configurable_api_key:
+            return None
+        source = settings if settings is not None else self.settings
+        raw = str(source.get("api_key") or "").strip() if isinstance(source, dict) else ""
+        return raw or None
 
     def _auth_fingerprint(self) -> str:
-        return ""
+        raw_key = self._resolve_api_key(self.settings)
+        if not raw_key:
+            return ""
+        return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:16]
 
     def _resolve_endpoint(self, settings: dict[str, Any] | None = None) -> str:
         if not self.configurable_endpoint:
@@ -1307,7 +1229,11 @@ class CovasPluginHostBasePlugin(PluginBase):
         except ValueError:
             endpoint = normalize_base_url(self.default_endpoint)
         is_active = bool(self.active_model_providers)
-        self._catalog.configure(endpoint, auth_fingerprint=self._auth_fingerprint())
+        self._catalog.configure(
+            endpoint,
+            api_key=self._resolve_api_key(self.settings),
+            auth_fingerprint=self._auth_fingerprint(),
+        )
         self._catalog.set_active(is_active)
         self._rebuild_metadata()
 
@@ -1316,7 +1242,11 @@ class CovasPluginHostBasePlugin(PluginBase):
         if key == "refresh_catalog":
             try:
                 endpoint = self._resolve_endpoint(self.settings)
-                self._catalog.configure(endpoint, auth_fingerprint=self._auth_fingerprint())
+                self._catalog.configure(
+                    endpoint,
+                    api_key=self._resolve_api_key(self.settings),
+                    auth_fingerprint=self._auth_fingerprint(),
+                )
             except ValueError as exc:
                 log("warning", f"{self.provider_label}: {exc}")
                 return
@@ -1355,7 +1285,7 @@ class CovasPluginHostBasePlugin(PluginBase):
         if provider_id not in SUPPORTED_KINDS:
             raise ValueError(f"Unknown {self.provider_label} model provider: {provider_id}")
         endpoint = self._resolve_endpoint(settings)
-        token_provider = self._token_provider_for_model(settings)
+        runner = self._client_runner_for_model(endpoint, settings)
         plugin_slug, remote_model_id, catalog_entry = self._resolve_model_target(
             provider_id, settings, endpoint
         )
@@ -1367,27 +1297,24 @@ class CovasPluginHostBasePlugin(PluginBase):
                 else None
             )
             return CovasPluginHostTTSModel(
-                endpoint,
+                runner,
                 plugin_slug,
                 remote_model_id,
-                token_provider,
                 provider_name=self.provider_name,
                 voice_settings_config=voice_grids,
             )
         if provider_id == "stt":
             return CovasPluginHostSTTModel(
-                endpoint,
+                runner,
                 plugin_slug,
                 remote_model_id,
-                token_provider,
                 provider_name=self.provider_name,
                 language=str(settings.get("stt_language") or "") or None,
                 prompt=str(settings.get("stt_prompt") or "") or None,
             )
         return CovasPluginHostEmbeddingModel(
-            endpoint,
+            runner,
             plugin_slug,
             remote_model_id,
-            token_provider,
             provider_name=self.provider_name,
         )
