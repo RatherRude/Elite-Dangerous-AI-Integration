@@ -1,3 +1,4 @@
+from math import asin, cos, hypot, inf, radians, remainder, sin, sqrt
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -17,7 +18,35 @@ class QuestsState(BaseModel):
     progress: dict[str, QuestProgress] = Field(default_factory=dict)
 
 
-def matches(data, condition) -> bool:
+def within_surface_range(status, target) -> bool:
+    latitude = status.get('Latitude')
+    longitude = status.get('Longitude')
+    planet_radius = status.get('PlanetRadius')
+    if not (
+        type(latitude) in (int, float) and -90 <= latitude <= 90
+        and type(longitude) in (int, float) and -180 <= longitude <= 180
+        and type(planet_radius) in (int, float) and 0 < planet_radius < inf
+    ):
+        return False
+
+    radius = target['radius_m']
+    if not 0 < radius < inf:
+        return False
+    dlat = radians(target['latitude'] - latitude)
+    dlon = radians(remainder(target['longitude'] - longitude, 360))
+    haversine = sin(dlat / 2) ** 2 + cos(radians(latitude)) * cos(radians(target['latitude'])) * sin(dlon / 2) ** 2
+    distance = 2 * asin(sqrt(min(haversine, 1))) * planet_radius
+    if 'altitude_m' in target:
+        altitude = status.get('Altitude')
+        if type(altitude) not in (int, float) or not abs(altitude) < inf:
+            return False
+        distance = hypot(distance, altitude - target['altitude_m'])
+    return distance <= radius
+
+
+def matches(data, condition, *, is_status=False) -> bool:
+    if condition.get('operator') == 'within_surface_range':
+        return is_status and data.get('event') == 'Status' and within_surface_range(data, condition['value'])
     for part in condition['path'].removeprefix('event.').split('.'):
         if isinstance(data, dict):
             data = data.get(part)
@@ -93,6 +122,7 @@ class Quests(Projection[QuestsState]):
             data = event.status
         else:
             return
+        is_status = isinstance(event, StatusEvent)
         emitted = []
         # Snapshot active stages before evaluating this input so a chain starts on the next input.
         for key, state in list(self.state.progress.items()):
@@ -104,7 +134,7 @@ class Quests(Projection[QuestsState]):
                 continue
             for source in (stage, quest.get('fallback_stage', {})):
                 for step in source.get('plan', []):
-                    if not all(matches(data, c) for c in step['conditions']):
+                    if not all(matches(data, c, is_status=is_status) for c in step['conditions']):
                         continue
                     for action in step['actions']:
                         kind = action['action']

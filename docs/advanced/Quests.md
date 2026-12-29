@@ -86,6 +86,25 @@ Each **Choice** has:
 
 Use a number in a field path to read an item from a list. In a `SellMicroResources` event, `MicroResources.0.Name` gives the first item's internal name. Combine `memorychip` there with `TotalCount` equal to `1` to match a sale of exactly one Memory Chip.
 
+To trigger a choice at a planetary waypoint, select **Near coordinates** under **When · Conditions**. Enter latitude and longitude in degrees and a range in meters, such as 5 or 10 m. Leave altitude blank to measure distance along the surface. If you enter an altitude, the check combines the surface distance and the difference from the altitude reported by the game. Add a **Property equals** condition for `BodyName` to limit the waypoint to a specific body.
+
+```yaml
+conditions:
+  - source: event
+    operator: within_surface_range
+    value:
+      latitude: -12.3456
+      longitude: 45.6789
+      radius_m: 10
+      # altitude_m: 0  # Optional
+  - source: event
+    path: BodyName
+    operator: equals
+    value: Example System 1 a
+```
+
+The condition is checked on live status updates and matches while the commander is in range. Use **Advance Stage** if the choice should run only once.
+
 **Heads-up:** If more than one choice's conditions match the same moment in the game, *all* of those choices run (not just the first). So if two choices both react to "player docked," both sets of actions will fire. Keep conditions specific to avoid surprises.
 
 ---

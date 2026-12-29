@@ -32,7 +32,7 @@ import {
     QuestAction,
     QuestCatalog,
     QuestAudioImportResult,
-    QuestCondition,
+    QuestEqualityCondition,
     QuestDefinition,
     QuestFallbackStage,
     QuestPlanStep,
@@ -420,9 +420,14 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         }
     }
 
-    getChoiceEventName(step: QuestPlanStep): string {
-        for (const condition of step.conditions ?? []) {
-            if (condition.path === "event" && typeof condition.value === "string" && condition.value.trim()) {
+    getChoiceTriggerLabel(step: QuestPlanStep): string {
+        const conditions = step.conditions ?? [];
+        if (conditions.some(condition => condition.operator === "within_surface_range")) {
+            return "Near coordinates";
+        }
+        for (const condition of conditions) {
+            if (condition.operator !== "within_surface_range" &&
+                condition.path === "event" && typeof condition.value === "string" && condition.value.trim()) {
                 return condition.value.trim();
             }
         }
@@ -438,8 +443,16 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         step.conditions.push(this.createCondition());
     }
 
+    setConditionType(step: QuestPlanStep, index: number, type: "equals" | "within_surface_range"): void {
+        step.conditions[index] = type === "within_surface_range"
+            ? { source: "event", operator: type, value: { latitude: 0, longitude: 0, radius_m: 10 } }
+            : this.createCondition();
+        this.requestNetworkRefresh();
+    }
+
     removeCondition(step: QuestPlanStep, index: number): void {
         step.conditions.splice(index, 1);
+        this.requestNetworkRefresh();
     }
 
     addAction(step: QuestPlanStep): void {
@@ -583,7 +596,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         };
     }
 
-    createCondition(): QuestCondition {
+    createCondition(): QuestEqualityCondition {
         return {
             source: "event",
             path: "event",
@@ -599,7 +612,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         };
     }
 
-    getConditionValueKind(condition: QuestCondition): ConditionValueKind {
+    getConditionValueKind(condition: QuestEqualityCondition): ConditionValueKind {
         if (condition.value === null) {
             return "null";
         }
@@ -613,7 +626,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     }
 
     setConditionValueKind(
-        condition: QuestCondition,
+        condition: QuestEqualityCondition,
         kind: ConditionValueKind,
     ): void {
         switch (kind) {
@@ -632,7 +645,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     }
 
     updateConditionValue(
-        condition: QuestCondition,
+        condition: QuestEqualityCondition,
         rawValue: string,
     ): void {
         const kind = this.getConditionValueKind(condition);
@@ -945,11 +958,10 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
 
     private getAdvanceStageLabel(step: QuestPlanStep): string {
         const conditions = step.conditions ?? [];
-        if (!conditions.length) {
-            return "";
-        }
-        const trigger = conditions.find(condition => condition.path === 'event') ?? conditions[0];
-        return String(trigger.value ?? '');
+        const trigger = conditions.find(condition => condition.operator === "within_surface_range")
+            ?? conditions.find(condition => condition.operator !== "within_surface_range" && condition.path === "event")
+            ?? conditions[0];
+        return trigger?.operator === "within_surface_range" ? "Near coordinates" : String(trigger?.value ?? "");
     }
 
     private ensureFallbackStage(quest: QuestDefinition): QuestFallbackStage {

@@ -161,6 +161,14 @@
       }
     },
     "condition": {
+      "if": {
+        "required": ["operator"],
+        "properties": { "operator": { "const": "within_surface_range" } }
+      },
+      "then": { "$ref": "#/$defs/surfaceRangeCondition" },
+      "else": { "$ref": "#/$defs/equalityCondition" }
+    },
+    "equalityCondition": {
       "type": "object",
       "additionalProperties": false,
       "required": ["source", "path", "operator", "value"],
@@ -176,12 +184,35 @@
         },
         "operator": {
           "type": "string",
-          "description": "Comparison operator (currently only equality is supported).",
+          "description": "Equality comparison operator.",
           "enum": ["equals", "=="]
         },
         "value": {
           "description": "Expected value for the comparison.",
           "type": ["string", "number", "boolean", "null"]
+        }
+      }
+    },
+    "surfaceRangeCondition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "operator", "value"],
+      "properties": {
+        "source": { "const": "event" },
+        "operator": { "const": "within_surface_range" },
+        "value": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["latitude", "longitude", "radius_m"],
+          "properties": {
+            "latitude": { "type": "number", "minimum": -90, "maximum": 90 },
+            "longitude": { "type": "number", "minimum": -180, "maximum": 180 },
+            "radius_m": { "type": "number", "exclusiveMinimum": 0 },
+            "altitude_m": {
+              "type": "number",
+              "description": "Optional target altitude in meters, compared with the game's reported altitude."
+            }
+          }
         }
       }
     },

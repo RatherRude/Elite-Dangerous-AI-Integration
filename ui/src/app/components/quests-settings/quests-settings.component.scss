@@ -192,6 +192,8 @@ h1, .toolbar-actions, .tool, .entry, .inspector-tabs, .plan-step-header, h4, h5,
     > button { grid-column: 3; grid-row: 1; }
     > :nth-child(n+3):not(button) { grid-column: 1 / 3; }
 }
+.condition-type { grid-column: 1 / 3; }
+.condition-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .action-row + .action-row { padding-top: 10px; border-top: 1px dashed #33414c; }
 .link-preview:empty { display: none; }
 .link-missing { color: #ffb4a2; }
