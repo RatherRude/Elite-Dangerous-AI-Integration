@@ -13,7 +13,7 @@ export interface SettingsGrid {
     fields: SettingsElement[];
 }
 
-export type SettingsElement = TextSetting | TextAreaSetting | NumericalSetting | ToggleSetting | SelectSetting | SearchSelectSetting | JsonSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting | ConditionSetting;
+export type SettingsElement = TextSetting | TextAreaSetting | NumericalSetting | ToggleSetting | SelectSetting | SearchSelectSetting | JsonSetting | FileSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting | ConditionSetting;
 
 export interface SettingCondition {
     key: string;
@@ -79,7 +79,7 @@ export function voiceSettingsContext(
 export interface SettingBase {
     key: string;
     label: string;
-    type: "paragraph" | "notification" | "number" | "toggle" | "text" | "textarea" | "json" | "select" | "search_select" | "button" | "error";
+    type: "paragraph" | "notification" | "number" | "toggle" | "text" | "textarea" | "json" | "select" | "search_select" | "file" | "button" | "error";
     readonly: boolean | null;
     placeholder: string | null;
     default_value?: any;
@@ -111,6 +111,27 @@ export interface SettingBase {
     custom_search_callback?: string;
     result_limit?: number;
     allow_custom?: boolean;
+
+    // File
+    max_size_bytes?: number | null;
+    min_size_bytes?: number | null;
+    allowed_extensions?: string[] | null;
+    allowed_mime_types?: string[] | null;
+    allowed_filenames?: string[] | null;
+    filename_patterns?: string[] | null;
+    api_format?: "base64" | "data_url" | "object" | "multipart";
+}
+
+export interface FileSettingValue {
+    name: string;
+    path?: string;
+    mime_type?: string | null;
+    size?: number;
+    data_base64?: string;
+}
+
+export interface FileSetting extends SettingBase {
+    default_value: string | FileSettingValue | null;
 }
 
 export interface TextSetting extends SettingBase {

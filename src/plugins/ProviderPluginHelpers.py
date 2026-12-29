@@ -69,6 +69,42 @@ def toggle_field(key: str, label: str, default_value: bool) -> dict[str, Any]:
     }
 
 
+def file_field(
+    key: str,
+    label: str,
+    *,
+    default_value: str | dict[str, Any] | None = None,
+    placeholder: str | None = None,
+    max_size_bytes: int | None = None,
+    min_size_bytes: int | None = None,
+    allowed_extensions: list[str] | None = None,
+    allowed_mime_types: list[str] | None = None,
+    allowed_filenames: list[str] | None = None,
+    filename_patterns: list[str] | None = None,
+) -> dict[str, Any]:
+    field: dict[str, Any] = {
+        "key": key,
+        "label": label,
+        "type": "file",
+        "readonly": False,
+        "placeholder": placeholder,
+        "default_value": default_value,
+    }
+    if max_size_bytes is not None:
+        field["max_size_bytes"] = max_size_bytes
+    if min_size_bytes is not None:
+        field["min_size_bytes"] = min_size_bytes
+    if allowed_extensions is not None:
+        field["allowed_extensions"] = list(allowed_extensions)
+    if allowed_mime_types is not None:
+        field["allowed_mime_types"] = list(allowed_mime_types)
+    if allowed_filenames is not None:
+        field["allowed_filenames"] = list(allowed_filenames)
+    if filename_patterns is not None:
+        field["filename_patterns"] = list(filename_patterns)
+    return field
+
+
 def select_field(
     key: str,
     label: str,

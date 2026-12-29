@@ -459,6 +459,26 @@ function getMimeTypeForRemoteUi(filePath) {
   return remoteUiMimeTypes[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
 }
 
+function getPluginFilesDirectory() {
+  return path.join(app.getPath('userData'), 'pluginFiles');
+}
+
+async function ensurePluginFilesDirectory() {
+  const dir = getPluginFilesDirectory();
+  await fsPromises.mkdir(dir, { recursive: true });
+  return dir;
+}
+
+async function buildPluginFileDestinationPath(fileName) {
+  const dir = await ensurePluginFilesDirectory();
+  const rawName = typeof fileName === 'string' && fileName.trim() ? fileName.trim() : 'file';
+  const base = path.basename(rawName).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_') || 'file';
+  const extension = path.extname(base);
+  const stem = path.basename(base, extension) || 'file';
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return path.join(dir, `${stem}-${suffix}${extension}`);
+}
+
 function getUserAssetsDirectory() {
   return path.join(app.getPath('userData'), 'userAssets');
 }
@@ -1568,6 +1588,24 @@ app.whenReady().then(async ()=>{
       copied: !destinationExists,
       reused: destinationExists,
       destinationPath,
+    };
+  });
+  ipcMain.handle('write_plugin_setting_file', async (event, opts) => {
+    const fileName = typeof opts?.fileName === 'string' ? opts.fileName.trim() : '';
+    const dataBase64 = opts?.dataBase64;
+    const mimeType = typeof opts?.mimeType === 'string' ? opts.mimeType : null;
+    if (!fileName || typeof dataBase64 !== 'string') {
+      throw new Error('Missing plugin file data');
+    }
+    const destinationPath = await buildPluginFileDestinationPath(fileName);
+    const buffer = Buffer.from(dataBase64, 'base64');
+    await fsPromises.writeFile(destinationPath, buffer);
+    const stats = await fsPromises.stat(destinationPath);
+    return {
+      path: destinationPath,
+      fileName: path.basename(fileName),
+      mimeType: mimeType || getMimeTypeForUserAsset(destinationPath),
+      size: stats.size,
     };
   });
   ipcMain.handle('write_user_asset_file', async (event, opts) => {

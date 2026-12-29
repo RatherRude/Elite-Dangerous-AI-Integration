@@ -8,7 +8,7 @@ from .Config import (
     map_character_tts_postprocessing, TTS_ENVIRONMENT_EFFECTS_IN_SRV,
     TTS_ENVIRONMENT_EFFECTS_ON_FOOT, TTS_ENVIRONMENT_EFFECTS_OVERHEATING,
 )
-from .PluginSettingDefinitions import resolve_voice_settings
+from .PluginSettingDefinitions import hydrate_file_settings, resolve_voice_settings
 from .Event import Event, GameEvent, ProjectedEvent, QuestEvent, StatusEvent
 from .projections.loadout import VOICE_DAMAGE_THRESHOLD
 from .Projections import get_state_dict, ProjectedStates
@@ -230,10 +230,12 @@ class CharacterManager:
         parts = provider_ref.split(':', 2)
         if len(parts) == 3 and parts[0] == 'plugin':
             provider = self.plugin_manager.get_plugin_provider(parts[1], parts[2]) if self.plugin_manager else None
+            grids = (provider or {}).get('voice_settings_config') or []
             overrides = resolve_voice_settings(
-                (provider or {}).get('voice_settings_config') or [],
+                grids,
                 self.config.get('plugin_settings', {}).get(parts[1], {}), overrides,
             )
+            overrides = hydrate_file_settings(grids, overrides, strict=False)
         return deepcopy({'voice': '', **overrides})
 
     def _environment_layers(self, character: ResolvedCharacter, states: ProjectedStates) -> list[CharacterTTSPostprocessingConfig]:
