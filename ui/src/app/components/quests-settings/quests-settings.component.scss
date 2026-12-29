@@ -112,7 +112,7 @@ h1, .toolbar-actions, .tool, .entry, .inspector-tabs, .plan-step-header, h4, h5,
     color: color-mix(in srgb, var(--actor, var(--signal)) 50%, white);
     background: color-mix(in srgb, var(--actor, var(--signal)) 18%, #12171d);
     font-weight: 700;
-    img { position: absolute; top: 0; left: 0; width: 200%; height: 200%; max-width: none; }
+    img { position: absolute; top: 0; right: 0; width: 200%; height: 200%; max-width: none; }
     img.avatar-preview-image--single { width: 100%; height: 100%; object-fit: contain; }
 }
 

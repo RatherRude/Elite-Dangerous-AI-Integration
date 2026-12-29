@@ -80,8 +80,8 @@ actors:
 - {id: kess, name: Emil Kess, name_color: '#c4b695', voice: '', avatar_url: assets/quests/kess.png, prompt: 'You are a former INRA archivist. You signed the original authorisations and will account for what you did.'}
 - {id: holt, name: Mara Holt, name_color: '#d5d9de', voice: '', avatar_url: assets/quests/holt.png, prompt: 'You chair the Federal freight board. You insist on keeping testimony intact and letting families speak for themselves.'}
 - {id: yang, name: Director Ro Yang, name_color: '#d3958b', voice: '', avatar_url: assets/quests/yang.png, prompt: 'You direct the Order. You believe secrecy can buy time, even when it comes at a cost.'}
-- {id: dark_wheel, name: Unidentified Signal, name_color: '#aeaec1', voice: '', avatar_url: '', prompt: 'You speak for an unidentified intelligence listening in on the Order’s radio traffic. Offer single, precise questions.'}
-- {id: azimuth_ai, name: Azimuth Research AI, name_color: '#e39892', voice: '', avatar_url: '', prompt: 'You report Azimuth forecasts as settled facts in an even, clinical voice.'}
+- {id: dark_wheel, name: Unidentified Signal, name_color: '#aeaec1', voice: '', avatar_url: assets/quests/unknown.png, prompt: 'You speak for an unidentified intelligence listening in on the Order’s radio traffic. Offer single, precise questions.'}
+- {id: azimuth_ai, name: Azimuth Research AI, name_color: '#e39892', voice: '', avatar_url: assets/quests/unknown.png, prompt: 'You report Azimuth forecasts as settled facts in an even, clinical voice.'}
 quests:
 - id: ebreach_snack_run
   title: E-Breach Emergency
