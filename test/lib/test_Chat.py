@@ -12,30 +12,75 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 import Chat as ChatModule
-from lib.Event import ConversationEvent, PluginEvent
+from lib.Event import ConversationEvent, GameEvent, PluginEvent, QuestEvent
 from lib.Runtime import NotifyingQueue, SessionSignal
 from lib.projections.current_status import CurrentStatusState
 
 
+def test_quest_speech_uses_actor_settings_and_environment():
+    chat = ChatModule.Chat.__new__(ChatModule.Chat)
+    chat.config = {'tts_provider': 'plugin:demo:tts'}
+    chat.characters = ChatModule.CharacterManager(chat.config)
+    chat.tts = MagicMock()
+    line = dict(transcription='Welcome', actor_id='pilot', actor_name='Pilot', voice='old', tts_provider='other',
+                tts_voice_settings={'plugin:demo:tts': {'voice': 'pilot', 'style': 'calm'}},
+                tts_speed=1.2, tts_postprocessing={'volume': 0.75}, tts_environment_srv_effects_var=True)
+    chat._schedule_quest_audio_event('npc_message', line, {'CurrentStatus': {'flags': {'InSRV': True}}})
+    playback = chat.tts.say.call_args.kwargs
+    assert playback['voice_settings'] == {'voice': 'pilot', 'style': 'calm'}
+    assert playback['speed'] == 1.2 and playback['voice'] == 'pilot'
+    assert playback['postprocessing_layers'][0]['volume'] == 0.75
+    assert len(playback['postprocessing_layers']) == 2
+
+
+def test_bundled_quest_speaks_as_current_main_character(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    show = MagicMock()
+    monkeypatch.setattr(ChatModule, 'show_chat_message', show)
+    chat = ChatModule.Chat.__new__(ChatModule.Chat)
+    chat.event_manager = MagicMock()
+    chat.tts = MagicMock()
+    chat.characters = ChatModule.CharacterManager(dict(
+        active_character_index=1, multicrew_enabled=True, active_characters=[0, 1],
+        characters=[dict(name='Pilot', tts_voice='pilot'), dict(
+            name='Nova', color='#abcd12', avatar='nova.png', character='Private prompt',
+            tts_speed='1.3', tts_voice_settings={'demo': {'voice': 'nova'}},
+            tts_postprocessing={'volume': 0.6})], tts_provider='demo'))
+    manager = ChatModule.QuestCatalogManager(chat.event_manager)
+    assert 'covas' not in {a['id'] for a in manager.get_catalog()['catalog']['actors']}
+    quests = manager.quests
+    quests.apply(dict(action='initialize', quest_id='ebreach_snack_run', stage_id='outro'))
+    line = quests.process(GameEvent(content={'event': 'Docked'}, historic=False))[0]
+    assert 'actor_id' not in line.content and not line.content.get('actor_name')
+    assert not line.content.get('prompt') and 'tts_voice_settings' not in line.content
+    prompt = ChatModule.PromptGenerator('CMDR', chat.characters, [])
+    assert 'Main character said:' in prompt.quest_conversation_message(line)['content']
+    chat._schedule_quest_audio_event('npc_message', line.content, {})
+    playback = chat.tts.say.call_args.kwargs
+    assert playback['voice'] == 'nova' and playback['speed'] == 1.3
+    assert playback['postprocessing_layers'][0]['volume'] == 0.6
+    playback['on_start']()
+    assert show.call_args.args[0] == 'covas'
+    assert show.call_args.kwargs['display_name'] == 'Nova'
+    assert show.call_args.kwargs['display_color'] == '#abcd12'
+    assert show.call_args.kwargs['avatar_url'] == 'nova.png'
+
+    chat.characters.config['active_character_index'] = 0
+    chat._schedule_quest_audio_event('npc_message', line.content, {})
+    assert chat.tts.say.call_args.kwargs['voice'] == 'pilot'
+    chat.tts.say.call_args.kwargs['on_start']()
+    assert show.call_args.kwargs['display_name'] == 'Pilot'
+
+    clip = tmp_path / 'quests' / 'audio' / 'intro.wav'
+    clip.parent.mkdir(parents=True)
+    clip.touch()
+    chat._schedule_quest_audio_event('play_sound', dict(file_name=clip.name, transcription='Intro'), {})
+    chat.tts.play_audio_file.call_args.kwargs['on_start']()
+    assert show.call_args.kwargs['display_name'] == 'Pilot'
+    assert chat.tts.say.call_count == 2
+
+
 def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp_path):
-    class QuestStore:
-        def __init__(self):
-            self.set("test_quest", "start", True, "1")
-
-        def get(self, quest_id):
-            return self.state if self.state["quest_id"] == quest_id else None
-
-        def get_all(self):
-            return [self.state]
-
-        def set(self, quest_id, stage_id, active, version):
-            self.state = {
-                "quest_id": quest_id,
-                "stage_id": stage_id,
-                "active": active,
-                "version": version,
-            }
-
     for name in (
         "ControllerManager",
         "ActionManager",
@@ -51,9 +96,6 @@ def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp
         "PluginHelper",
     ):
         monkeypatch.setattr(ChatModule, name, MagicMock())
-    quest_factory = MagicMock(side_effect=QuestStore)
-    monkeypatch.setattr(ChatModule, "QuestDatabase", quest_factory)
-
     quest = {
         "id": "test_quest",
         "title": "Test Quest",
@@ -62,7 +104,7 @@ def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp
             {"id": "finish", "description": "Final stage"},
         ],
     }
-    monkeypatch.setattr(ChatModule.QuestCatalogManager, "get_catalog", lambda self: {"catalog": {"quests": [quest]}})
+    monkeypatch.setattr(ChatModule.QuestCatalogManager, "get_catalog", lambda self: {"catalog": {"quests": [quest]}, "local": {}})
 
     def create_chat(commander_name):
         return ChatModule.Chat(
@@ -97,13 +139,12 @@ def test_quest_stage_change_is_visible_only_in_the_current_chat(monkeypatch, tmp
         )
         return any(f"Stage: {stage}" in message["content"] for message in messages)
 
-    assert quest_factory.call_count == 2
     for chat in (chat_a, chat_b):
-        assert chat.assistant.quest_db is chat.quest_database
+        chat.quest_catalog_manager.quests.process(QuestEvent(content=dict(action='initialize', quest_id='test_quest', stage_id='start')))
         assert chat.get_quest_overview()["quests"][0]["stage_id"] == "start"
         assert prompt_contains_stage(chat, "First stage")
 
-    chat_a.assistant._advance_quest_stage(quest, "finish", quest["id"])
+    chat_a.quest_catalog_manager.quests.process(QuestEvent(content=dict(action='advance_stage', quest_id='test_quest', stage_id='finish')))
 
     assert chat_a.get_quest_overview()["quests"][0]["stage_id"] == "finish"
     assert prompt_contains_stage(chat_a, "Final stage")
@@ -335,7 +376,8 @@ def test_status_reads_cached_systems_once_and_leaves_location_intact(chat):
 def test_missing_quest_definition_falls_back_to_id_only_in_ui(monkeypatch):
     catalog = ChatModule.QuestCatalogManager()
     monkeypatch.setattr(catalog, "get_catalog", lambda: {"catalog": {"quests": []}})
-    states = [{"active": True, "quest_id": "missing", "stage_id": "start"}]
+    catalog.quests.process(QuestEvent(content=dict(action='initialize', quest_id='missing', stage_id='start')))
+    states = catalog.quests.state
     assert catalog.active_quests(states) == []
     assert catalog.active_quests(states, include_unknown=True)[0]["title"] == "missing"
 

@@ -1,0 +1,37 @@
+THE SECOND RECEIPT
+Missions 1 and 2 • Liwei Gateway to Eravate
+
+From Orb of Meridia
+
+A bounty voucher bears two time stamps. One is six minutes earlier than the kill. Back at Liwei Gateway in 63 G. Capricorni, Meridian asks for a very small favour. Put a piece of her on one Memory Chip and sell it to the concourse bartender, by itself. Keep the orb.
+
+The bartender counts out the credits. Before his hand leaves the counter, three lifts announce their floors in Meridian’s voice. Flight control clears a ship to land. The commander’s own ship confirms the infection has spread station-wide.
+
+Meridian finds a second receipt. It was issued six minutes earlier against the account of the Hauler, a freighter lost with all hands. She chooses to stay at Liwei and asks the commander to take the duplicate to the officer who signed the loss report.
+
+Mission 1 • Six names
+
+Dock at Ackerman Market in Eravate. Inez Vale keeps the commander on a freight channel. Behind her, a printer runs out of paper and keeps trying to feed.
+
+“I signed that loss report. Six names. I still get a card from the engineer’s mum every year. Open the commodities market for me.”
+
+Opening the market gives Vale a live reading. The Hauler has an active fuel allowance. Somebody has been drawing against it in modest amounts for years. Vale knows who kept the last voice log. She gives the commander a name and a berth at Cleve Hub.
+
+Mission 2 • Two knocks
+
+Kit Rook plays the last call from the Hauler. A voice asks for a minute to secure the load. Two knocks and a long scrape cut the voice off.
+
+Kit plays the sound again. This time a salvage pilot is requesting clearance over the Bug Killer wreck in HIP 16613. Different pilot, different ship, same hatch, right down to the little cough between the knocks.
+
+“Someone’s playing her back.”
+
+Meridian calls from Liwei. “I know what it costs to keep a dead crew answering roll call. Send me the recording, Commander.”
+
+The next lead is the Bug Killer wreck on HIP 16613 1 A. Leave the last second of the recording intact. Much later, the commander will hear what comes after the scrape.
+
+Journal cues
+
+- SellMicroResources at Liwei Gateway, MarketID 3223939072. TotalCount must be 1 and the sole item must be one memorychip. Price and translated display name do not matter.
+- Docked at Ackerman Market, MarketID 3230448128, opens Vale’s channel.
+- Market at Ackerman Market reveals the fuel draw. No purchase is needed.
+- Docked at Cleve Hub, MarketID 3230448384, delivers Rook’s recording and the lead for mission 3.

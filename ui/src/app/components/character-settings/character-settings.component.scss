@@ -582,54 +582,6 @@ ul {
   }
 }
 
-.character-voice-panel {
-  margin-bottom: 20px;
-}
-
-.voice-panel-description {
-  justify-content: flex-end;
-  font-size: 0.82rem;
-}
-
-.provider-voice-settings {
-  width: 100%;
-
-  > h4 {
-    margin: 16px 0 8px;
-    font-size: 1rem;
-    font-weight: 500;
-  }
-}
-
-.voice-more-settings {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  margin-top: 8px;
-  padding-top: 16px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-
-  > .trait-container .trait-select {
-    flex: 0 1 280px;
-  }
-}
-
-.voice-effects-section {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-
-  .trait-container {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.voice-effects-title {
-    display: block;
-    font-weight: 500;
-}
-
 .voice-settings-hint {
   margin-bottom: 8px;
   color: rgba(255, 255, 255, 0.75);
@@ -651,18 +603,7 @@ ul {
     }
   }
 
-  .voice-panel-description {
-    display: none;
-  }
 
-  .voice-effects-section .trait-container {
-    grid-template-columns: 1fr;
-    gap: 0;
-  }
-
-  .voice-more-settings > .trait-container .trait-select {
-    flex-basis: 100%;
-  }
 }
 
 // Mute category button styling

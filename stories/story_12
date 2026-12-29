@@ -1,0 +1,44 @@
+THE SECOND RECEIPT
+Missions 13 and 14 • The last delivery
+
+Mission 13 • Six minutes to spare
+
+Director Ro Yang calls from Morton’s Folly as you arrive in Musca Dark Region PJ-P b6-1. A convoy of empty ships is about to be cleared to carry an entire shift of Liwei workers on paper. Once the manifest closes, Seraph can reuse their names.
+
+Yang first asks Meridian to sign one more false receipt. Meridian refuses to put six more names on the Hauler’s books. Ward offers a quieter alternative: hand him the original orders, and the Order can revoke the convoy’s clearances and seal the archive before anyone else can copy it.
+
+Meridian proposes sending the original recording to the people still collecting the crew’s mail. Vale has six addresses. Kess has six signed contracts. Holt can put the families on the public channel.
+
+Give the commander both destinations before they commit. Dock at Betancourt Base in Musca Dark Region PJ-P b6-1 to give Holt the recording for a public broadcast, or dock at Hannu Arena in Musca Dark Region IM-V c2-24 to hand it to Ward privately. There’s no clock running against the player.
+
+On departure from the chosen port, Seraph speaks in the commander’s voice, six minutes early. It confidently announces that the delivery has been accepted.
+
+- action: npc_message
+  transcription: "AUDIO RECEIVED: Seraph’s acceptance tone repeats. No clearance comes back from the convoy."
+
+If the commander helped with Tavi’s sensor comparison, Tavi can corroborate that Seraph’s acceptance was a forecast, not an actual response. That goes on Holt’s public record or into Ward’s sealed file, depending on the route.
+
+Public ending: Vale reads the six names. For each one a different person says, “I’m here.” The freight board suspends the accounts in public, and the families finally hear what the Hauler’s crew did. A frightened dispatcher at Liwei tells a pilot to go around instead of following the forecast.
+
+Quiet ending: Ward revokes the convoy’s clearances and keeps the original evidence under seal. The workers at Liwei are safe, but the families are told only that the accounts have been closed. Vale still has to write six letters she can’t explain.
+
+Mission 14 • Closing time
+
+Return to Liwei Gateway in 63 G. Capricorni. The landing controller is human again. The lifts have their old voices back. At the bar a single terminal wakes up when the commander approaches.
+
+Meridian has withdrawn from the rest of the station. She has asked the bartender for a place to stay and he has given her the little screen beside the till. The commander can still reach her through the orb.
+
+- action: npc_message
+  transcription: "AUDIO RECEIVED: Two knocks, a pause, then a long scrape. This time it’s the bartender pulling down the shutter."
+
+After the public ending: “The engineer’s mother sent me a card,” Meridian says. “She asked what I’d like her to call me.”
+
+After the quiet ending: “I wrote to the engineer’s mother,” Meridian says. “I could tell her his name was his again. I couldn’t tell her why I knew it. She asked what she should call me.”
+
+Let the commander answer. Leave Meridian available for conversation. No second sale is required.
+
+Suggested journal cues
+
+- FSDJump into Musca Dark Region PJ-P b6-1 opens the choice. Docked at Betancourt Base (MarketID 128966616) or Hannu Arena (128967128) commits to that ending. Undocked from the chosen port delivers its outcome; other jumps and dockings don’t decide it.
+- Keep the chosen outcome through the return trip. Docked at Liwei Gateway (MarketID 3223939072), then Disembark there, opens the matching conversation once. Leave Meridian available via a final stage with no automatic lines to replay.
+- The bartender remains the ordinary in-game vendor. Meridian supplies the dialogue over comms. The shutter cue echoes the Hauler recording but is clearly in the room this time.

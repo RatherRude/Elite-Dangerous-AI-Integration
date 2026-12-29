@@ -13,6 +13,7 @@ import { TestBed } from "@angular/core/testing";
 import { SettingsGridComponent } from "../components/settings-grid/settings-grid.component";
 import { SettingsGrid } from "./plugin-settings";
 import { CharacterSettingsComponent } from "../components/character-settings/character-settings.component";
+import { VoiceSettingsComponent } from "../components/character-settings/voice-settings.component";
 import { GeneralSettingsComponent } from "../components/general-settings/general-settings.component";
 import { AdvancedSettingsComponent } from "../components/advanced-settings/advanced-settings.component";
 
@@ -46,12 +47,12 @@ describe("provider UI compatibility", () => {
             tts_model: "global-model", instructions: "", enabled: false,
         });
         const tts = { ...provider("tts"), kind: "tts" } as ModelProviderDefinition;
-        const instance = Object.create(CharacterSettingsComponent.prototype) as CharacterSettingsComponent;
+        const instance = new VoiceSettingsComponent();
         instance.pluginTTSProviders = [tts];
         instance.config = {
             tts_provider: "plugin:plugin:tts", plugin_settings: { plugin: globals },
         } as any;
-        instance.activeCharacter = {
+        instance.editedCharacter = {
             tts_voice_settings: { "plugin:plugin:tts": character },
         } as any;
         expect(instance.getVoiceSettingValue("tts_model", undefined)).toBe("global-model");
@@ -128,13 +129,17 @@ describe("provider UI compatibility", () => {
             tts_voice_settings: { [providerRef]: { voice: "character-voice" } },
         } as any;
         instance.config = { tts_provider: "plugin:other:other", plugin_settings: {} } as any;
-        expect(instance.getVoiceSettingValue("voice", "default-voice")).toBe("default-voice");
+        const voice = new VoiceSettingsComponent();
+        voice.pluginTTSProviders = instance.pluginTTSProviders;
+        voice.config = instance.config;
+        voice.editedCharacter = instance.activeCharacter;
+        expect(voice.getVoiceSettingValue("voice", "default-voice")).toBe("default-voice");
         expect(instance.getCharacterVoiceDisplay(instance.activeCharacter!)).toBe("Default Voice");
         instance.config!.plugin_settings = { other: { voice: "character-voice" } };
-        expect(instance.getVoiceSettingValue("voice", "default-voice")).toBe("character-voice");
+        expect(voice.getVoiceSettingValue("voice", "default-voice")).toBe("character-voice");
         expect(instance.getCharacterVoiceDisplay(instance.activeCharacter!)).toBe("Character Voice");
         instance.config!.tts_provider = providerRef;
-        expect(instance.getVoiceSettingValue("voice", "default-voice")).toBe("character-voice");
+        expect(voice.getVoiceSettingValue("voice", "default-voice")).toBe("character-voice");
     });
 
     it("distinguishes legacy providers from providers without a voice concept", () => {

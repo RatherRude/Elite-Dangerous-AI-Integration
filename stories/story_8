@@ -1,0 +1,20 @@
+THE SECOND RECEIPT
+Mission 9 • The empty berth
+
+Land on Col 285 Sector EB-X d1-39 4 A. Take the relic outside on foot or in an SRV. Tavi talks you through seating it in the buried recorder. Six strips of pale light unfold across the screen. The recorder is part of the story transmission; don’t ask the player to find or target a custom object.
+
+Leave a beat for the commander to recognize the sound from Rook’s recording before the last line plays:
+
+- action: npc_message
+  transcription: "AUDIO RECEIVED: Two knocks, a pause, then the same long scrape from Rook’s recording. This copy keeps playing past the cut."
+
+“Leave the ramp down. There’s somebody else out there.”
+
+The Hauler’s crew died trying to take a seventh person aboard. Project Seraph has replayed the last seconds of their lives thousands of times to authenticate salvage traffic. The recovered records show how Azimuth fed Thargoid movement data into a human forecasting system. Every six minutes it issues the next batch of orders and fills in the receipts afterwards.
+
+A white aperture opens over the archive. Azimuth’s research AI has spotted the download. Get back to the ship with the recording. When you offer to send it to Liwei, Meridian asks for a minute first.
+
+Suggested journal cues
+
+- FSDJump gives Tavi time to brief the commander; Touchdown on the correct moon opens the survey. LaunchSRV or Disembark from the ship plays the archive sequence once.
+- DockSRV or Embark into the ship secures the recording. Embarking into the SRV does not count. The vault and its machinery are heard through Tavi’s channel.

@@ -9,7 +9,7 @@
   "properties": {
     "version": {
       "type": "string",
-      "description": "Catalog version used to refresh stored quest state when newer."
+      "description": "Content version. Changing it does not reset progress."
     },
     "actors": {
       "type": "array",
@@ -20,7 +20,6 @@
     "quests": {
       "type": "array",
       "description": "List of quest definitions.",
-      "minItems": 1,
       "items": { "$ref": "#/$defs/quest" }
     }
   },
@@ -48,9 +47,26 @@
           "type": "string",
           "description": "Voice identifier used by TTS."
         },
+        "tts_provider": { "type": "string" },
+        "tts_speed": { "type": ["number", "null"], "minimum": 0.5, "maximum": 2 },
+        "tts_voice_settings": {
+          "type": "object",
+          "additionalProperties": { "type": "object" }
+        },
+        "tts_postprocessing": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "volume": { "type": "number", "minimum": 0, "maximum": 2 },
+            "effects": { "type": "object", "additionalProperties": { "type": "object" } }
+          }
+        },
+        "tts_environment_helmet_effects_var": { "type": "boolean" },
+        "tts_environment_srv_effects_var": { "type": "boolean" },
+        "tts_environment_damage_effects_var": { "type": "boolean" },
         "avatar_url": {
           "type": "string",
-          "description": "Avatar URL (external URL or avatar://<avatarId>)."
+          "description": "Local avatar path, or a relative avatar asset in a quest archive."
         },
         "prompt": {
           "type": "string",
@@ -156,7 +172,7 @@
         },
         "path": {
           "type": "string",
-          "description": "Dot-delimited path to the value, e.g. Cargo.TotalItems or event.MarketId."
+          "description": "Dot-delimited event path. Lists use zero-based indexes, e.g. MicroResources.0.Name."
         },
         "operator": {
           "type": "string",
@@ -176,7 +192,7 @@
         "action": {
           "type": "string",
           "description": "Action to execute when step conditions are met.",
-          "enum": ["log", "advance_stage", "set_active", "play_sound", "npc_message"]
+          "enum": ["log", "advance_stage", "set_active", "play_sound", "npc_message", "set_actor_conversation"]
         }
       },
       "oneOf": [
@@ -218,11 +234,21 @@
         {
           "additionalProperties": false,
           "properties": {
+            "action": { "const": "set_actor_conversation" },
+            "actor_id": { "type": "string", "pattern": "^[A-Za-z0-9_\\-]+$" },
+            "active": { "type": "boolean" },
+            "context": { "type": "string" }
+          },
+          "required": ["action", "actor_id", "active"]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "action": { "const": "npc_message" },
             "actor_id": { "type": "string", "pattern": "^[A-Za-z0-9_\\-]+$" },
             "transcription": { "type": "string" }
           },
-          "required": ["action", "actor_id", "transcription"]
+          "required": ["action", "transcription"]
         }
       ]
     },

@@ -1,0 +1,18 @@
+THE SECOND RECEIPT
+Mission 6 • Flying by hand
+
+Mack Dyer is waiting at Graham Terminal in Tau Ceti. The old anti-xeno pilot wants a clean flight to Deciat. Turn off the docking computer if you fancy his challenge. He bets you a drink that the recommended approach changes before you get there.
+
+After you arrive in Deciat, Mack reads you a diversion order bearing your own call sign. He made it up. He wants to know whether you checked the sender. “They had me chase a rescue beacon for three days once. It was my voice asking for help.”
+
+At Farseer Inc, Anja Sen explains the difference between the AI Relic that will let them read the vault and the unstable hybrid her team calls a Guardian AI Relic. If you don’t have access to Farseer Inc, Sen and her research partner Tavi Quill can call you at Garay Terminal instead.
+
+Tavi plays a sample of the hybrid’s response to a Thargoid signal. The spikes come six minutes apart. The recording ends there: Tavi turns the recorder off when Meridian asks whether an intelligence copied into a machine can ever leave it. Sen gives you a route to Maia to find out who is using that interval.
+
+- action: npc_message
+  transcription: "AUDIO RECEIVED: Three sharp telemetry pulses play back at compressed speed, then the recorder clicks off."
+
+Suggested journal cues
+
+- Docked at Graham Terminal starts the challenge; Undocked there begins the flight; FSDJump into Deciat delivers the diversion order.
+- Docked at either Farseer Inc or Garay Terminal opens the lab conversation once. Manual flight is a role-playing choice.

@@ -23,7 +23,8 @@
             ],
             "tsConfig": "tsconfig.app.json",
             "assets": [
-              "src/assets"
+              "src/assets",
+              { "glob": "*.png", "input": "../src/data/assets/quests", "output": "assets/quests" }
             ],
             "styles": [
               "src/styles.scss"
@@ -88,7 +89,8 @@
             ],
             "tsConfig": "tsconfig.spec.json",
             "assets": [
-              "src/assets"
+              "src/assets",
+              { "glob": "*.png", "input": "../src/data/assets/quests", "output": "assets/quests" }
             ],
             "styles": [
               "src/styles.scss"

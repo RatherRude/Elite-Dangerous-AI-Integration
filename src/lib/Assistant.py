@@ -5,7 +5,6 @@ from collections.abc import Awaitable, Coroutine, Generator, Iterator
 from functools import cached_property, partial
 from copy import deepcopy
 from dataclasses import replace
-from pathlib import Path
 from datetime import datetime
 from openai.types.chat import ChatCompletionMessageFunctionToolCall, ChatCompletionMessageToolCall
 from time import time
@@ -23,8 +22,7 @@ from .Logger import (
 )
 from .Config import Config
 from .CharacterManager import CharacterManager, ResolvedCharacter
-from .Database import QuestDatabase, QuestState
-from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, PluginEvent, ProjectedEvent, MemoryEvent, QuestEvent
+from .Event import ConversationEvent, Event, GameEvent, StatusEvent, ToolEvent, PluginEvent, ProjectedEvent, MemoryEvent
 from .EventManager import EventManager
 from .ActionManager import ActionManager
 from .PluginHooks import PluginHooks
@@ -33,15 +31,12 @@ from .OpenAICompatibleLLMAdapter import reply_provider
 from .PromptGenerator import PromptGenerator
 from .TTS import TTS, TTSLine
 from typing import Any, Callable, TYPE_CHECKING, final
-import yaml
 from .actions.Actions import engine_boost, set_speed, fire_weapons, get_visuals
 from .Projections import get_state_dict, ProjectedStates
-from .QuestCatalogManager import remove_orphaned_quest_states
 
 if TYPE_CHECKING:
     from .PluginBase import PluginBase
 
-FALLBACK_STAGE_ID = "__fallback__"
 
 @final
 class Assistant:
@@ -72,7 +67,6 @@ class Assistant:
         *,
         plugin_hooks: PluginHooks,
         get_status_context: Callable[[ProjectedStates], Awaitable[StatusContext]],
-        quest_db: QuestDatabase | None = None,
     ):
         self.characters = characters if characters is not None else CharacterManager(config)
         self.config = config
@@ -94,11 +88,6 @@ class Assistant:
         self.is_summarizing = False
         self.background: list[Callable[[], Coroutine]] = []
         self.short_term_memories = []
-        self.quest_db = quest_db if quest_db is not None else QuestDatabase()
-        self.quest_catalog: dict[str, dict[str, Any]] = {}
-        self.quest_actors: dict[str, dict[str, Any]] = {}
-        self.quests_loaded = False
-        self.quest_version = "0"
 
     def on_event(self, event: Event, projected_states: ProjectedStates):
         # Skip disabled game events from entering the pending state
@@ -166,14 +155,6 @@ class Assistant:
                 self.is_summarizing = True
                 self.background.append(partial(self.summarize_memory, short_term[30:], self._memory_generation))
 
-        if (isinstance(event, GameEvent) and event.content.get('event') == 'LoadGame'):
-            self._load_quests()
-
-        try:
-            self._process_active_quests(event, projected_states)
-        except Exception as e:
-            log('error', 'Quest processing failed', e, traceback.format_exc())
-
     async def _describe_screenshot(self, states: ProjectedStates, reset: int):
         args = {"query": "Describe what you see in the game."}
         async with provider_worker(self._vision_slots) as call:
@@ -212,12 +193,6 @@ class Assistant:
         self.reply_pending = False
         self.pending = []
         self.tts.abort(preserve_retained=preserve_retained)
-
-    def _get_quests_path(self) -> Path:
-        return Path(__file__).resolve().parent.parent / "data" / "quests.yaml"
-
-    def _get_quest_audio_dir(self) -> Path:
-        return Path(__file__).resolve().parent.parent / "data" / "audio"
 
     def queue_model_line(self, response: LLMResponse, projected_states: ProjectedStates | None = None, *,
                          reasons: list[str] | None = None, processed_at: float = 0.0) -> TTSLine | None:
@@ -300,445 +275,6 @@ class Assistant:
     def _play_special(self, text: str, states: ProjectedStates, *, context: str) -> TTSLine:
         settings = self.characters.playback(self.characters.primary, states)
         return self.tts.say(text, context=context, **settings.kwargs())
-
-    def _resolve_quest_audio_path(self, file_name: str) -> Path | None:
-        normalized_name = file_name.replace("\\", "/")
-        if "/" in normalized_name:
-            return None
-        if not normalized_name.lower().endswith((".mp3", ".wav")):
-            return None
-        return self._get_quest_audio_dir() / normalized_name
-
-    def _load_quests(self) -> None:
-        try:
-            quests_path = self._get_quests_path()
-            if not quests_path.exists():
-                log('warn', f"Quest file not found: {quests_path}")
-                self.quest_catalog = {}
-                self.quests_loaded = False
-                return
-            with quests_path.open('r', encoding='utf-8') as handle:
-                data = yaml.safe_load(handle) or {}
-            self.quest_version = str(data.get('version', '0'))
-            raw_actors = data.get('actors', [])
-            if not isinstance(raw_actors, list):
-                raw_actors = []
-            actors: list[dict[str, Any]] = []
-            for actor in raw_actors:
-                if not isinstance(actor, dict):
-                    continue
-                actor_id = actor.get('id')
-                if isinstance(actor_id, str):
-                    normalized_actor = dict(actor)
-                    normalized_actor.setdefault('prompt', '')
-                    normalized_actor.setdefault('name_color', '#2196F3')
-                    actors.append(normalized_actor)
-            self.quest_actors = {actor["id"]: actor for actor in actors}
-            raw_quests = data.get('quests', [])
-            if not isinstance(raw_quests, list):
-                log('warn', 'Quest file format invalid: quests is not a list')
-                self.quest_catalog = {}
-                self.quest_actors = {}
-                self.quests_loaded = False
-                return
-            quests: list[dict[str, Any]] = []
-            for quest in raw_quests:
-                if not isinstance(quest, dict):
-                    continue
-                quest_id = quest.get('id')
-                if isinstance(quest_id, str):
-                    quests.append(quest)
-            self.quest_catalog = {quest["id"]: quest for quest in quests}
-            self._sync_quests_to_db()
-            self.quests_loaded = True
-            log('info', f"Loaded {len(self.quest_catalog)} quests from {quests_path}")
-            # self.event_manager.add_quest_event({
-            #     "event": "QuestEvent",
-            #     "action": "load_quests",
-            #     "version": self.quest_version,
-            #     "quest_count": len(self.quest_catalog),
-            # })
-        except Exception as e:
-            log('error', 'Failed to load quests', e, traceback.format_exc())
-            self.quest_catalog = {}
-            self.quest_actors = {}
-            self.quests_loaded = False
-
-    def _sync_quests_to_db(self) -> None:
-        remove_orphaned_quest_states(self.quest_db, set(self.quest_catalog.keys()))
-        for quest_id, quest in self.quest_catalog.items():
-            existing = self.quest_db.get(quest_id)
-            stage_id = self._get_initial_stage_id(quest)
-            if not stage_id:
-                log('warn', f"Quest '{quest_id}' has no valid initial stage id, skipping")
-                continue
-            active = bool(quest.get('active', False))
-            if existing is None:
-                self.quest_db.set(quest_id, stage_id, active, self.quest_version)
-                log('info', f"Quest '{quest_id}' initialized at stage '{stage_id}', active={active}")
-                continue
-            existing_version = existing.get('version')
-            if self._is_newer_version(self.quest_version, existing_version):
-                self.quest_db.set(quest_id, stage_id, active, self.quest_version)
-                log('info', f"Quest '{quest_id}' updated to version {self.quest_version}")
-
-    def _process_active_quests(self, event: Event, projected_states: ProjectedStates) -> None:
-        if not self.quests_loaded:
-            self._load_quests()
-
-        if not self.quests_loaded or not self.quest_catalog:
-            return
-        quest_states = self.quest_db.get_all()
-        for state in quest_states:
-            if not state["active"]:
-                continue
-            quest_id = state["quest_id"]
-            stage_id = state["stage_id"]
-            log('debug', f"Quest '{quest_id}' active at stage '{stage_id}'")
-            quest_def = self.quest_catalog.get(quest_id)
-            if not quest_def:
-                log('warn', f"Quest '{quest_id}' missing from catalog")
-                continue
-            stage_def = self._get_stage_def(quest_def, stage_id)
-            if not stage_def:
-                log('warn', f"Quest '{quest_id}' stage '{stage_id}' missing from catalog")
-                continue
-            self._evaluate_quest_stage(quest_def, stage_def, state, event, projected_states)
-            fallback_stage_def = self._get_fallback_stage_def(quest_def)
-            if fallback_stage_def:
-                self._evaluate_quest_stage(
-                    quest_def,
-                    fallback_stage_def,
-                    state,
-                    event,
-                    projected_states,
-                )
-
-    def _get_stage_def(self, quest_def: dict[str, Any], stage_id: str | None) -> dict[str, Any] | None:
-        if not stage_id:
-            return None
-        for stage in quest_def.get('stages', []):
-            if stage.get('id') == stage_id:
-                return stage
-        return None
-
-    def _get_fallback_stage_def(self, quest_def: dict[str, Any]) -> dict[str, Any] | None:
-        fallback_stage = quest_def.get('fallback_stage')
-        if isinstance(fallback_stage, dict):
-            return fallback_stage
-        return None
-
-    def _get_first_non_fallback_stage(self, stages: list[Any]) -> dict[str, Any] | None:
-        for stage in stages:
-            if isinstance(stage, dict):
-                return stage
-        return None
-
-    def _get_initial_stage_id(self, quest_def: dict[str, Any]) -> str | None:
-        stages = quest_def.get('stages', [])
-        if not isinstance(stages, list):
-            return None
-        initial_stage_id = quest_def.get('initial_stage_id')
-        if isinstance(initial_stage_id, str):
-            for stage in stages:
-                if isinstance(stage, dict) and stage.get('id') == initial_stage_id:
-                    return initial_stage_id
-            log('warn', f"Quest '{quest_def.get('id', 'unknown')}' initial_stage_id '{initial_stage_id}' not found in stages")
-        first_stage = self._get_first_non_fallback_stage(stages)
-        if not isinstance(first_stage, dict):
-            return None
-        stage_id = first_stage.get('id')
-        return stage_id if isinstance(stage_id, str) else None
-
-    def _evaluate_quest_stage(
-        self,
-        quest_def: dict[str, Any],
-        stage_def: dict[str, Any],
-        state: QuestState,
-        event: Event,
-        projected_states: ProjectedStates,
-    ) -> None:
-        conditions = stage_def.get('conditions', [])
-        if conditions and not self._conditions_met(conditions, event, projected_states):
-            return
-        plan = stage_def.get('plan', [])
-        if not plan:
-            return
-        self._trigger_quest_stage_plan(quest_def, stage_def, state, event, projected_states)
-
-    def _conditions_met(self, conditions: list[dict[str, Any]], event: Event, projected_states: ProjectedStates) -> bool:
-        for condition in conditions:
-            if not isinstance(condition, dict):
-                return False
-            source = condition.get('source')
-            if not isinstance(source, str):
-                return False
-            path = condition.get('path', '')
-            if not isinstance(path, str):
-                return False
-            operator = condition.get('operator', 'equals')
-            if not isinstance(operator, str):
-                operator = 'equals'
-            expected = condition.get('value')
-            actual = self._resolve_condition_value(source, path, event)
-            if not self._compare_condition(actual, expected, operator):
-                log('debug', f"Quest condition failed: source={source} path={path} operator={operator} expected={expected} actual={actual}")
-                return False
-        return True
-
-    def _resolve_condition_value(self, source: str, path: str, event: Event) -> Any:
-        if source == 'event':
-            return self._resolve_event_value(path, event)
-        return None
-
-    def _resolve_event_value(self, path: str, event: Event) -> Any:
-        if not path:
-            return None
-        event_data: dict[str, Any] | None = None
-        if isinstance(event, GameEvent):
-            event_data = dict(event.content)
-        elif isinstance(event, StatusEvent):
-            event_data = event.status
-        if event_data is None:
-            return None
-        normalized = path
-        if normalized.startswith('event.'):
-            normalized = normalized[len('event.'):]
-        return self._get_nested_value(event_data, normalized)
-
-    def _get_nested_value(self, data: Any, path: str) -> Any:
-        if path == '':
-            return data
-        current = data
-        for part in path.split('.'):
-            if isinstance(current, dict):
-                if part not in current:
-                    return None
-                current = current.get(part)
-            elif hasattr(current, part):
-                current = getattr(current, part)
-            else:
-                return None
-        return current
-
-    def _compare_condition(self, actual: Any, expected: Any, operator: str) -> bool:
-        if operator in ('equals', '=='):
-            return self._values_equal(actual, expected)
-        log('debug', f"Quest condition operator not supported: {operator}")
-        return False
-
-    def _values_equal(self, actual: Any, expected: Any) -> bool:
-        if actual is None:
-            return False
-        if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
-            return float(actual) == float(expected)
-        if isinstance(actual, str) and isinstance(expected, (int, float)):
-            try:
-                return float(actual) == float(expected)
-            except ValueError:
-                return False
-        if isinstance(actual, (int, float)) and isinstance(expected, str):
-            try:
-                return float(actual) == float(expected)
-            except ValueError:
-                return False
-        return actual == expected
-
-    def _trigger_quest_stage_plan(self, quest_def: dict[str, Any], stage_def: dict[str, Any], state: QuestState, event: Event, projected_states: ProjectedStates) -> None:
-        quest_id = quest_def.get('id', 'unknown')
-        stage_id = stage_def.get('id', 'unknown')
-        plan = stage_def.get('plan', [])
-        log('debug', f"Quest '{quest_id}' stage '{stage_id}' conditions met. Plan: {plan}")
-        for step in plan:
-            if not isinstance(step, dict):
-                continue
-            if not self._quest_step_conditions_met(step, event, projected_states):
-                continue
-            action_entries = step.get('actions')
-            if not isinstance(action_entries, list) or not action_entries:
-                continue
-            for action_entry in action_entries:
-                if not isinstance(action_entry, dict):
-                    continue
-                self._execute_quest_action(action_entry, quest_def, state, event, projected_states)
-
-    def _quest_step_conditions_met(self, step: dict[str, Any], event: Event, projected_states: ProjectedStates) -> bool:
-        step_conditions = step.get('conditions')
-        if not isinstance(step_conditions, list):
-            return False
-        return self._conditions_met(step_conditions, event, projected_states)
-
-    def _execute_quest_action(self, step: dict[str, Any], quest_def: dict[str, Any], state: QuestState, event: Event, projected_states: ProjectedStates) -> None:
-        action = step.get('action')
-        if action == 'log':
-            message = step.get('message', '')
-            if message:
-                log('debug', message)
-            return
-        if action == 'advance_stage':
-            target_stage_id = step.get('target_stage_id') or step.get('stage_id')
-            self._advance_quest_stage(quest_def, target_stage_id, state["quest_id"])
-            return
-        if action == 'set_active':
-            target_quest_id = step.get('quest_id')
-            if not isinstance(target_quest_id, str) or not target_quest_id:
-                return
-            active_value = step.get('active')
-            if active_value is None:
-                active_value = True
-            if not isinstance(active_value, bool):
-                return
-            existing = self.quest_db.get(target_quest_id)
-            if existing is None:
-                target_def = self.quest_catalog.get(target_quest_id)
-                initial_stage_id = self._get_initial_stage_id(target_def) if isinstance(target_def, dict) else None
-                if isinstance(initial_stage_id, str):
-                    self.quest_db.set(target_quest_id, initial_stage_id, active_value, self.quest_version)
-                    log('info', f"Quest '{target_quest_id}' set active={active_value} (initialized)")
-            else:
-                self.quest_db.set_active(target_quest_id, active_value)
-                log('info', f"Quest '{target_quest_id}' set active={active_value}")
-            target_def = self.quest_catalog.get(target_quest_id, {})
-            quest_title = target_def.get('title') if isinstance(target_def, dict) else None
-            self.event_manager.add_quest_event({
-                "event": "QuestEvent",
-                "action": "set_active",
-                "quest_id": target_quest_id,
-                "quest_title": quest_title,
-                "active": active_value,
-            })
-            return
-        if action == 'play_sound':
-            file_name = step.get('file_name')
-            transcription = step.get('transcription')
-            actor_id = step.get('actor_id')
-            actor_voice = None
-            actor_name = None
-            actor_name_color = None
-            avatar_url = None
-            actor_prompt = None
-            if not isinstance(file_name, str) or not file_name:
-                log('warn', "Quest action play_sound missing or invalid file_name")
-                return
-            audio_path = self._resolve_quest_audio_path(file_name)
-            if audio_path is None:
-                log('warn', f"Quest action play_sound has unsafe or invalid file_name: {file_name}")
-                return
-            if not audio_path.exists():
-                log('warn', f"Quest action play_sound file not found: {audio_path}")
-                return
-            if not isinstance(transcription, str):
-                log('warn', f"Quest action play_sound missing or invalid transcription")
-                return
-            if actor_id is not None and not isinstance(actor_id, str):
-                log('warn', "Quest action play_sound has invalid actor_id")
-                actor_id = None
-            if actor_id:
-                actor = self.quest_actors.get(actor_id)
-                if isinstance(actor, dict):
-                    voice = actor.get('voice')
-                    if isinstance(voice, str) and voice:
-                        actor_voice = voice
-                    actor_name_value = actor.get('name')
-                    if isinstance(actor_name_value, str) and actor_name_value:
-                        actor_name = actor_name_value
-                    actor_name_color_value = actor.get('name_color')
-                    if isinstance(actor_name_color_value, str) and actor_name_color_value:
-                        actor_name_color = actor_name_color_value
-                    avatar_url_value = actor.get('avatar_url')
-                    if isinstance(avatar_url_value, str) and avatar_url_value:
-                        avatar_url = avatar_url_value
-                    prompt_value = actor.get('prompt')
-                    if isinstance(prompt_value, str) and prompt_value:
-                        actor_prompt = prompt_value
-            self.event_manager.add_play_sound(
-                file_name,
-                transcription,
-                actor_id,
-                actor_voice,
-                actor_name,
-                actor_name_color,
-                avatar_url,
-                actor_prompt,
-            )
-            return
-        if action == 'npc_message':
-            actor_id = step.get('actor_id')
-            transcription = step.get('transcription')
-            if not isinstance(actor_id, str) or not actor_id:
-                log('warn', "Quest action npc_message missing or invalid actor_id")
-                return
-            if not isinstance(transcription, str) or not transcription:
-                log('warn', "Quest action npc_message missing or invalid transcription")
-                return
-            actor = self.quest_actors.get(actor_id)
-            if not isinstance(actor, dict):
-                log('warn', f"Quest action npc_message actor '{actor_id}' not found")
-                return
-            actor_voice = actor.get('voice')
-            if not isinstance(actor_voice, str) or not actor_voice:
-                actor_voice = None
-            actor_prompt = actor.get('prompt')
-            actor_name = actor.get('name')
-            actor_name_color = actor.get('name_color')
-            avatar_url = actor.get('avatar_url')
-            self.event_manager.add_npc_message(
-                actor_id=actor_id,
-                voice=actor_voice,
-                transcription=transcription,
-                actor_name=actor_name if isinstance(actor_name, str) else None,
-                actor_name_color=actor_name_color if isinstance(actor_name_color, str) else None,
-                avatar_url=avatar_url if isinstance(avatar_url, str) else None,
-                prompt=actor_prompt if isinstance(actor_prompt, str) else None,
-            )
-            return
-
-    def _advance_quest_stage(self, quest_def: dict[str, Any], target_stage_id: str | None, quest_id: str | None) -> None:
-        if not quest_id or not target_stage_id:
-            return
-        if target_stage_id == FALLBACK_STAGE_ID:
-            log('warn', f"Quest '{quest_id}' cannot advance to fallback stage '{FALLBACK_STAGE_ID}'")
-            return
-        stages = quest_def.get('stages', [])
-        stage_ids = [stage.get('id') for stage in stages]
-        if target_stage_id not in stage_ids:
-            return
-        stage_def = self._get_stage_def(quest_def, target_stage_id)
-        stage_description = stage_def.get('description') if isinstance(stage_def, dict) else None
-        stage_instructions = stage_def.get('instructions') if isinstance(stage_def, dict) else None
-        stage_name = None
-        if isinstance(stage_def, dict):
-            stage_name = stage_def.get('title') or stage_def.get('name') or stage_def.get('id')
-        version_state = self.quest_db.get(quest_id)
-        stored_version = (version_state.get('version') if version_state else None) or self.quest_version
-        self.quest_db.set(quest_id, target_stage_id, True, stored_version)
-        log('info', f"Quest '{quest_id}' advanced to stage '{target_stage_id}'")
-        self.event_manager.add_quest_event({
-            "event": "QuestEvent",
-            "action": "advance_stage",
-            "quest_id": quest_id,
-            "quest_title": quest_def.get('title'),
-            "stage_id": target_stage_id,
-            "stage_name": stage_name or target_stage_id,
-            "stage_description": stage_description,
-            "stage_instructions": stage_instructions,
-        })
-
-    def _is_newer_version(self, candidate: str, current: str | None) -> bool:
-        if current is None:
-            return True
-        candidate_parts = self._parse_version(candidate)
-        current_parts = self._parse_version(current)
-        return candidate_parts > current_parts
-
-    def _parse_version(self, value: str) -> tuple[int, ...]:
-        parts: list[int] = []
-        for item in value.split('.'):
-            try:
-                parts.append(int(item))
-            except ValueError:
-                parts.append(0)
-        return tuple(parts)
 
     def delete_logbook(self):
         with self._turn_lock:
@@ -928,6 +464,7 @@ class Assistant:
     ) -> Generator[LLMResponse | ToolCall | ModelUsageStats, None, None]:
         context = deepcopy(ReplyContext(
             commander_name=self.config["commander_name"], characters=self.characters.active_prompts,
+            npcs=tuple((npc.name, npc.prompt) for npc in self.characters.conversation_npcs(states) if npc.name),
             events=events, pending_events=pending, memories=self.event_manager.get_latest_memories(limit=5),
             projected_states=states, status=status,
             plugin_status=list(self.plugin_hooks.status_entries(states)), tools=[tool["function"] for tool in tools],

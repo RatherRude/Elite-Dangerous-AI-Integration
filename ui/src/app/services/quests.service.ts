@@ -1,6 +1,7 @@
 import { Injectable } from "@angular/core";
 import { BehaviorSubject, filter, Subject } from "rxjs";
 import { BaseCommand, BaseMessage, TauriService } from "./tauri.service";
+import type { Character } from './character.service';
 
 export interface QuestCatalog {
     version: string;
@@ -8,11 +9,14 @@ export interface QuestCatalog {
     quests: QuestDefinition[];
 }
 
-export interface QuestActor {
+export interface QuestActor extends Partial<Pick<Character, 'tts_voice_settings' | 'tts_postprocessing' |
+    'tts_environment_helmet_effects_var' | 'tts_environment_srv_effects_var' | 'tts_environment_damage_effects_var'>> {
     id: string;
     name: string;
     name_color: string;
     voice: string;
+    tts_provider?: string;
+    tts_speed?: number | null;
     avatar_url: string;
     prompt: string;
 }
@@ -53,7 +57,8 @@ export interface QuestCondition {
 }
 
 export interface QuestAction {
-    action: "log" | "advance_stage" | "set_active" | "play_sound" | "npc_message";
+    action: "log" | "advance_stage" | "set_active" | "play_sound" | "npc_message" | "set_actor_conversation";
+    context?: string;
     message?: string;
     target_stage_id?: string;
     quest_id?: string;
@@ -78,6 +83,9 @@ export interface GetQuestCatalogMessage extends BaseCommand {
 export interface SaveQuestCatalogMessage extends BaseCommand {
     type: "save_quest_catalog";
     data: QuestCatalog;
+    removed_ids: string[];
+    disabled_quests: string[];
+    activation: Record<string, boolean>;
 }
 
 export interface ResetQuestProgressMessage extends BaseCommand {
@@ -87,7 +95,10 @@ export interface ResetQuestProgressMessage extends BaseCommand {
 export interface QuestCatalogMessage extends BaseMessage {
     type: "quest_catalog";
     data: QuestCatalog;
-    raw: string;
+    default_avatars?: Record<string, string>;
+    orphans?: string[];
+    disabled_quests?: string[];
+    activation?: Record<string, boolean>;
     error?: string;
     path?: string;
 }
@@ -97,7 +108,6 @@ export interface QuestCatalogSavedMessage extends BaseMessage {
     success: boolean;
     message?: string;
     data?: QuestCatalog;
-    raw?: string;
 }
 
 @Injectable({
@@ -106,8 +116,11 @@ export interface QuestCatalogSavedMessage extends BaseMessage {
 export class QuestsService {
     private catalogSubject = new BehaviorSubject<QuestCatalog | null>(null);
     public catalog$ = this.catalogSubject.asObservable();
-    private rawYamlSubject = new BehaviorSubject<string>("");
-    public rawYaml$ = this.rawYamlSubject.asObservable();
+    orphans: string[] = [];
+    defaultAvatars = new Map<string, string>();
+    disabled = new Set<string>();
+    activation = new Map<string, boolean>();
+    pendingActivation = new Map<string, boolean>();
     private catalogPathSubject = new BehaviorSubject<string | null>(null);
     public catalogPath$ = this.catalogPathSubject.asObservable();
     private loadErrorSubject = new BehaviorSubject<string | null>(null);
@@ -139,17 +152,16 @@ export class QuestsService {
                     this.loadErrorSubject.next(message.error || null);
                     this.catalogPathSubject.next(message.path || null);
                     if (message.data) {
+                        this.orphans = message.orphans ?? [];
+                        this.defaultAvatars = new Map(Object.entries(message.default_avatars ?? {}));
+                        this.disabled = new Set(message.disabled_quests ?? []);
+                        this.activation = new Map(Object.entries(message.activation ?? {}));
+                        this.pendingActivation.clear();
                         this.catalogSubject.next(message.data);
-                        this.rawYamlSubject.next(message.raw || "");
-                    } else if (message.raw) {
-                        this.rawYamlSubject.next(message.raw);
                     }
                 } else if (message.type === "quest_catalog_saved") {
                     if (message.data) {
                         this.catalogSubject.next(message.data);
-                    }
-                    if (message.raw) {
-                        this.rawYamlSubject.next(message.raw);
                     }
                     this.saveResultSubject.next(message);
                 }
@@ -165,11 +177,14 @@ export class QuestsService {
         this.tauriService.send_command(command);
     }
 
-    public saveCatalog(catalog: QuestCatalog): void {
+    public saveCatalog(catalog: QuestCatalog, removed_ids: string[] = []): void {
         const command: SaveQuestCatalogMessage = {
             type: "save_quest_catalog",
             timestamp: new Date().toISOString(),
             data: catalog,
+            removed_ids,
+            disabled_quests: [...this.disabled],
+            activation: Object.fromEntries(this.pendingActivation),
         };
         this.tauriService.send_command(command);
     }
@@ -180,6 +195,17 @@ export class QuestsService {
             timestamp: new Date().toISOString(),
         };
         this.tauriService.send_command(command);
+    }
+
+    async transferPackage(data: QuestCatalog, selected?: string[]): Promise<void> {
+        if (!window.electronAPI?.invoke) throw new Error('Quest packages require the desktop app.');
+        const path = await window.electronAPI.invoke('select_quest_package', { exporting: !!selected });
+        if (!path) return;
+        const command = {
+            type: selected ? 'export_quest_package' : 'import_quest_package',
+            timestamp: new Date().toISOString(), data, selected, path,
+        };
+        await this.tauriService.send_command(command);
     }
 
     public getCurrentCatalog(): QuestCatalog | null {

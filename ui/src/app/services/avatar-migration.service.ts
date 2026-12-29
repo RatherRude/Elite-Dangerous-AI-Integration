@@ -137,7 +137,14 @@ export class AvatarMigrationService {
       if (!this.hasLegacyQuestAvatar(actor)) {
         return actor;
       }
-      const migratedPath = await this.migrateLegacyReference(actor.avatar_url || '');
+      const source = actor.avatar_url;
+      let migratedPath: string | null = null;
+      if (this.avatarService.isAbsoluteFilePath(source)) {
+        const blob = await this.avatarService.getAvatarBlob(source);
+        if (blob) migratedPath = await this.avatarService.writeAvatarBlob(blob, source.split(/[\\/]/).pop()!, blob.type, true);
+      } else {
+        migratedPath = await this.copyLegacyAvatarToFilesystem(source.replace(/^avatar:\/\//, ''), true);
+      }
       if (!migratedPath) {
         console.warn('Unable to migrate legacy quest avatar reference:', actor.avatar_url, 'in', catalogPath);
         return actor;
@@ -163,7 +170,8 @@ export class AvatarMigrationService {
   }
 
   private hasLegacyQuestAvatar(actor: QuestActor | null | undefined): boolean {
-    return Boolean(actor?.avatar_url && this.isLegacyReference(actor.avatar_url));
+    return Boolean(actor?.avatar_url && (this.isLegacyReference(actor.avatar_url) ||
+      /[\\/]userAssets[\\/][^\\/]+$/i.test(actor.avatar_url)));
   }
 
   private async migrateLegacyReference(reference: string): Promise<string | null> {
@@ -207,7 +215,7 @@ export class AvatarMigrationService {
     }
   }
 
-  private async copyLegacyAvatarToFilesystem(legacyId: string): Promise<string | null> {
+  private async copyLegacyAvatarToFilesystem(legacyId: string, quest = false): Promise<string | null> {
     const legacyAvatars = await this.getAllLegacyAvatars();
     const matchingAvatar = legacyAvatars.find((avatar) => avatar.id === legacyId);
     if (!matchingAvatar) {
@@ -217,6 +225,7 @@ export class AvatarMigrationService {
       matchingAvatar.imageBlob,
       matchingAvatar.fileName,
       matchingAvatar.imageBlob.type || undefined,
+      quest,
     );
   }
 

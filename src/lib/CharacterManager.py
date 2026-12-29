@@ -14,6 +14,7 @@ from .projections.loadout import VOICE_DAMAGE_THRESHOLD
 from .Projections import get_state_dict, ProjectedStates
 
 if TYPE_CHECKING:
+    from .projections.quests import Quests
     from .PluginBase import PluginBase
     from .PluginManager import PluginManager
 
@@ -35,7 +36,7 @@ class ResolvedCharacter:
 
     def reacts_to(self, event: Event, states: ProjectedStates) -> bool:
         if isinstance(event, QuestEvent):
-            return self.reactions.get('quest') == 'on'
+            return event.content.get('action') != 'set_actor_conversation' and self.reactions.get('quest') == 'on'
         if not isinstance(event, (GameEvent, StatusEvent, ProjectedEvent)):
             return False
         data = event.status if isinstance(event, StatusEvent) else event.content
@@ -88,6 +89,7 @@ class CharacterManager:
     def __init__(self, config: Config, plugin_manager: 'PluginManager | None' = None):
         self.config = config
         self.plugin_manager = plugin_manager
+        self.quests: 'Quests | None' = None
 
     @staticmethod
     def _name(value: object) -> str | None:
@@ -137,6 +139,34 @@ class CharacterManager:
     def active_prompts(self) -> tuple[tuple[str | None, str], ...]:
         return tuple((member.name, member.prompt) for member in self.active_crew)
 
+    def quest_character(self, name: str | None, actor: dict[str, Any], context: str = '') -> ResolvedCharacter:
+        profile = {k: v for k, v in actor.items() if k.startswith('tts_')}
+        if not profile.get('tts_provider') or profile['tts_provider'] == self.config.get('tts_provider'):
+            profile['tts_voice'] = actor.get('voice')
+        for effect in ('helmet', 'srv', 'damage'):
+            profile.setdefault(f'tts_environment_{effect}_effects_var', False)
+        prompt = actor.get('prompt') or ''
+        if context:
+            prompt = f'{prompt.rstrip()} {context.lstrip()}'.strip()
+        profile.update(character=prompt, avatar=actor.get('avatar_url'), color=actor.get('name_color'))
+        return ResolvedCharacter(name, profile)
+
+    def conversation_npcs(self, states: ProjectedStates | None = None) -> tuple[ResolvedCharacter, ...]:
+        if self.quests is None:
+            return ()
+        names = {(member.name or 'Primary').casefold() for member in self.active_crew}
+        npcs = []
+        for actor, context in self.quests.conversation_actors((states or {}).get('Quests')):
+            name = self._name(actor.get('name')) or actor['id']
+            if any(c in name for c in '[]\r\n'):
+                name = actor['id']
+            if name.casefold() in names:
+                name = f"{name} ({actor['id']})"
+            if name.casefold() not in names:
+                names.add(name.casefold())
+                npcs.append(self.quest_character(name, actor, context))
+        return tuple(npcs)
+
     def event_settings(self) -> tuple[list[str], list[str]]:
         reactions = [member.reactions for member in self.active_crew]
         enabled = {key for prefs in reactions for key, value in prefs.items() if value == 'on'}
@@ -151,7 +181,10 @@ class CharacterManager:
         crew = self.active_crew
         key = self._name(name)
         if key:
-            return next((member for member in crew if member.name and member.name.casefold() == key.casefold()), None)
+            for member in crew:
+                if (member.name or 'Primary').casefold() == key.casefold():
+                    return member
+            return next((npc for npc in self.conversation_npcs() if npc.name and npc.name.casefold() == key.casefold()), None)
         return crew[0]
 
     def resolve_plugin(self, plugin: 'PluginBase', character_id: str | None = None) -> ResolvedCharacter | None:

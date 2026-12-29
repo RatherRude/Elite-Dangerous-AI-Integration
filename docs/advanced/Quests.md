@@ -34,8 +34,14 @@ An actor gives your quest dialog personality:
 - avatar image
 - optional character prompt/personality notes
 
-When a quest stage triggers dialog, it references an actor.
-That is how "who is speaking" is determined.
+Choose **Main character** in **NPC Message** to use the player's current main character, including their name, avatar, color and voice settings. In **Play Sound**, the same option credits the character while playing the recorded clip. The main character is already available for conversation.
+
+In YAML, omit `actor_id` to use the main character.
+
+```yaml
+- action: npc_message
+  transcription: High Criminal security confirmed. Find a station.
+```
 
 ---
 
@@ -78,6 +84,8 @@ Each **Choice** has:
 
 **Conditions** watch for things that happen in the game—for example docking, jumping, or arriving in a system. In the editor you pick which event should trigger that step. If you're not sure what events exist, start with one the editor suggests and test it.
 
+Use a number in a field path to read an item from a list. In a `SellMicroResources` event, `MicroResources.0.Name` gives the first item's internal name. Combine `memorychip` there with `TotalCount` equal to `1` to match a sale of exactly one Memory Chip.
+
 **Heads-up:** If more than one choice's conditions match the same moment in the game, *all* of those choices run (not just the first). So if two choices both react to "player docked," both sets of actions will fire. Keep conditions specific to avoid surprises.
 
 ---
@@ -107,6 +115,19 @@ Can optionally use an actor reference.
 
 Makes an actor speak a line.
 Best for story beats and character banter. The AI assistant sees these lines and can respond to them in conversation—so your quest dialog can shape how the AI talks to the player.
+
+### 6) Set Actor Conversation
+
+Choose `set_actor_conversation`, select an actor and turn on **Available for conversation**. The actor can now answer the commander using their own voice, avatar and color, even with a single crew member. The action itself is silent. Use **NPC Message** for a scripted opening line.
+
+```yaml
+- action: set_actor_conversation
+  actor_id: meridian
+  active: true
+  context: You have just awakened. You do not know what happened to your creators.
+```
+
+The optional context supplements the actor's permanent prompt. Repeat the action to replace this quest's context, or set `active: false` to end the conversation. Availability persists across stage changes and restarts. Pausing or disabling a quest hides its contributions. If multiple active quests enable the same actor, the actor appears once with their combined context.
 
 ---
 
@@ -213,11 +234,27 @@ You likely need an `advance_stage` or `set_active` action to move out of that st
 
 ### "Save failed" or validation errors
 
-When you save, the editor checks that everything is in order. If it fails, read the message: it usually means something is missing (e.g. an NPC message with no actor chosen) or an action points to an actor or quest that no longer exists. Fix those and try again.
+When you save, the editor checks that everything is in order. If it fails, read the message: it usually means something is missing (e.g. a conversation action with no actor chosen) or an action points to an actor or quest that no longer exists. Fix those and try again.
+
+### Sharing a storyline
+
+Check one or more quests and click **Export**. The `.edquest` file contains the selected quests, quests linked by `set_active` (including fallback actions), their actors, local avatars and audio clips. Progress stays on your machine.
+
+**Import** adds a preview to the editor. Matching IDs get a numeric suffix and links are updated within the copy. Review the quests, then click **Save** to install or **Reload** to discard changes. Media is copied into `quests/avatars` and `quests/audio` at import.
+
+Select an actor and open **Voice & processing** to set provider-specific voices, speed, volume, voice effects and optional environment effects. These settings travel with the actor. If your provider has no saved voice for that actor, it uses its default. **Test voice** is available while configuring the app. **Play Sound** uses the recorded clip directly.
+
+### Progress and cleanup
+
+The bundled `quests.yaml` provides defaults. Your edits and imported definitions are saved alongside the application database in `quests/quests.yaml`. The event log and its Quests projection preserve stage and activation changes across restarts and catalog updates. **Active on start** sets the initial state for new saves. For an existing save, toggle **Active now** and save to resume or pause at the current stage.
+
+Turn off **Enabled** in **Quest details** and save to block all triggers, including linked quests. Re-enabling restores the previous stage and activation. This preference lives in `disabled_quests` in the user YAML and stays local when you export.
+
+Removing a quest and saving asks you to confirm deletion of its progress. If a definition goes missing outside the editor, progress is retained. Restore the original ID to resume, or use **Save & clear orphaned saves** in the toolbar menu to review and delete missing IDs. Keep stage IDs stable when editing a live quest.
 
 ### "Quest feels stuck" after I changed it
 
-The game remembers each player's progress (which stage they're on). If you changed your quest structure a lot, saved progress might not match the new stages. Use the **reset all quests' progress** button in the quest editor when testing after big edits.
+If a saved stage no longer exists, restore its original ID to resume. **Reset Quest Progress** restarts every quest from its saved definition, including unrelated quests.
 
 ---
 

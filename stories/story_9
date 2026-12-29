@@ -1,0 +1,18 @@
+THE SECOND RECEIPT
+Mission 10 • The man who signed
+
+Ward warns you away from the trap in HIP 20524. Reach Ito Orbital in Rhea and ask for Emil Kess. The ex-INRA archivist has kept the original paper authorisations, complete with corrections in his own handwriting.
+
+Kess remembers approving a six-minute forecast so a rescue pilot could launch before the final clearance came through. The Club and Azimuth turned that concession into a way to move anything under a dead crew’s credentials. He signed the renewal every year.
+
+An old Dynasty archive points to Darwin Research Facility in California Sector BV-Y c7. An Azimuth backup is piggybacking on the station’s telemetry. When you drop in at the facility, the Azimuth intelligence reads out your projected time of death in a pleasant clinical voice. Tavi copies the records while you get clear.
+
+- action: npc_message
+  transcription: "AUDIO RECEIVED: A short confirmation chime sounds before the voice has finished reading the time."
+
+Kess sends Meridian the form he used. It already has her signature on it. This time she knows who put it there.
+
+Suggested journal cues
+
+- Docked at Ito Orbital opens Kess’s testimony and gives you the Darwin route. SupercruiseExit at Darwin Research Facility opens the download; SupercruiseEntry in that system confirms that you got clear with it.
+- If the commander is interdicted, EscapeInterdiction can acknowledge the escape without advancing the investigation.

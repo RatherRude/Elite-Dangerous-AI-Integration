@@ -12,7 +12,7 @@ import sys
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
-from src.lib.Database import ConnectionProvider, EventStore, KeyValueStore, ModelUsageStore, QuestDatabase, VectorStore
+from src.lib.Database import ConnectionProvider, EventStore, KeyValueStore, ModelUsageStore, VectorStore
 from src.lib.Event import ConversationEvent, ToolProcessingEvent
 from src.lib.SystemDatabase import SystemDatabase
 
@@ -106,15 +106,12 @@ def test_unrelated_writes_do_not_commit_staged_events(
     event_store: EventStore, connection_provider: ConnectionProvider, db_path: str
 ) -> None:
     event_store.insert_event(SampleEvent1("staged", 42), 1.0, commit=False)
-    quests = QuestDatabase(connection_provider=connection_provider)
-    quests.set("quest", "start", True, version=None)
     usage = ModelUsageStore(connection_provider=connection_provider)
     usage.insert("2026-01-01", "llm", {"context": "test"})
 
     reader = sqlite3.connect(db_path)
     try:
         assert reader.execute("SELECT COUNT(*) FROM test_events_v1").fetchone() == (0,)
-        assert reader.execute("SELECT stage_id FROM quests_v1").fetchone() == ("start",)
         assert reader.execute("SELECT COUNT(*) FROM model_usage_v1").fetchone() == (1,)
 
         event_store.rollback()

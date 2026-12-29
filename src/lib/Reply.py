@@ -36,6 +36,8 @@ class ReplyContext:
     status: StatusContext
     plugin_status: list[tuple[str, Any]]
     tools: list[ReplyTool]
+    # Temporary quest speakers, separate from crew and event responders.
+    npcs: tuple[tuple[str, str], ...] = ()
     # Captured plugin text keyed by position in events, including repeated events.
     plugin_prompts: dict[int, list[str]] = field(default_factory=dict)
     # Crew names eligible to react to each pending event, keyed by position in events.
