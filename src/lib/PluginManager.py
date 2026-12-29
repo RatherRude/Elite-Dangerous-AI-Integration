@@ -11,7 +11,8 @@ from typing import Self, cast
 from lib.Config import Character, Config, save_config
 
 from .PluginSettingDefinitions import (
-    PluginSettings, ModelProviderDefinition, ParagraphSetting, SettingsGrid, ErrorSetting, settings_fields,
+    PluginSettings, ModelProviderDefinition, ParagraphSetting, SettingsGrid, ErrorSetting,
+    hydrate_file_settings, settings_fields,
 )
 from .Logger import log
 from .UI import emit_message
@@ -292,6 +293,8 @@ class PluginManager:
             "repository": ""
         }))))
 
+        from plugins.CovasLabsPlugin import COVASLABS_PLUGIN_GUID, CovasLabsPlugin
+        from plugins.CovasPluginHostPlugin import COVAS_PLUGIN_HOST_PLUGIN_GUID, CovasPluginHostPlugin
         from plugins.EdgeTTSPlugin import EDGE_TTS_PLUGIN_GUID, EdgeTTSPlugin
         from plugins.GoogleAIStudioPlugin import GOOGLE_AI_STUDIO_PLUGIN_GUID, GoogleAIStudioPlugin
         from plugins.OpenAICompatiblePlugin import OPENAI_COMPATIBLE_PLUGIN_GUID, OpenAICompatiblePlugin
@@ -299,6 +302,8 @@ class PluginManager:
         from plugins.OpenRouterPlugin import OPENROUTER_PLUGIN_GUID, OpenRouterPlugin
 
         bundled_providers = [
+            (COVASLABS_PLUGIN_GUID, "COVASLabs Plugin", CovasLabsPlugin),
+            (COVAS_PLUGIN_HOST_PLUGIN_GUID, "COVAS Plugin Host Plugin", CovasPluginHostPlugin),
             (EDGE_TTS_PLUGIN_GUID, "Edge TTS Plugin", EdgeTTSPlugin),
             (GOOGLE_AI_STUDIO_PLUGIN_GUID, "Google AI Studio Plugin", GoogleAIStudioPlugin),
             (OPENAI_COMPATIBLE_PLUGIN_GUID, "OpenAI-compatible Plugin", OpenAICompatiblePlugin),
@@ -587,10 +592,21 @@ class PluginManager:
         
         # Get plugin settings
         settings = self.config.get('plugin_settings', {}).get(plugin_guid, {})
-        
+        grids: list[SettingsGrid] = []
+        if plugin.settings_config is not None:
+            grids.extend(plugin.settings_config.get('grids', []))
+        grids.extend(provider.get('settings_config', []))
+        grids.extend(provider.get('voice_settings_config', []))
+        has_file_fields = any(
+            field.get('type') == 'file'
+            for grid in grids
+            for field in settings_fields(grid.get('fields', []))
+        )
+
         # Call the plugin's create_model method
         try:
-            model = plugin.create_model(provider_id, settings)
+            effective_settings = hydrate_file_settings(grids, settings, strict=True) if has_file_fields else settings
+            model = plugin.create_model(provider_id, effective_settings)
         except Exception as e:
             log('error', f"Plugin {plugin.plugin_manifest.name} failed to create model '{provider_id}': {e}")
             return None

@@ -85,6 +85,9 @@
     @case ('json') {
         <app-json-settings-field [field]="field" [value]="value" (valueChange)="onValueChange($event)"></app-json-settings-field>
     }
+    @case ('file') {
+        <app-file-settings-field [field]="field" [value]="value" (valueChange)="onValueChange($event)"></app-file-settings-field>
+    }
     @case ('search_select') {
         <app-plugin-search-select [field]="field" [pluginGuid]="pluginGuid" [value]="value"
             (valueChange)="onValueChange($event)"></app-plugin-search-select>

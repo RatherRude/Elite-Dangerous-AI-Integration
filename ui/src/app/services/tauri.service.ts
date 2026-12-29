@@ -59,6 +59,9 @@ declare global {
                 listFiles?: () => Promise<any>;
                 deleteFile?: (opts: any) => Promise<any>;
             };
+            pluginFiles?: {
+                writeFile?: (opts: any) => Promise<any>;
+            };
         };
     }
 }

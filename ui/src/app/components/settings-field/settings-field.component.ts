@@ -7,6 +7,7 @@ import { MatSelectModule } from "@angular/material/select";
 import { MatSlideToggleModule } from "@angular/material/slide-toggle";
 import { MatOptionModule } from "@angular/material/core";
 import { MatButtonModule } from "@angular/material/button";
+import { FileSettingsFieldComponent } from "../file-settings-field/file-settings-field.component";
 import { JsonSettingsFieldComponent } from "../json-settings-field/json-settings-field.component";
 import { PluginSearchSelectComponent } from "../plugin-search-select/plugin-search-select.component";
 import { SettingBase } from "../../services/plugin-settings";
@@ -22,6 +23,7 @@ import { SettingBase } from "../../services/plugin-settings";
         CommonModule,
         PluginSearchSelectComponent,
         JsonSettingsFieldComponent,
+        FileSettingsFieldComponent,
         FormsModule,
         MatFormFieldModule,
         MatInputModule,

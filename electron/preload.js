@@ -43,5 +43,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     listFiles: () => ipcRenderer.invoke('list_user_asset_files'),
     deleteFile: (opts) => ipcRenderer.invoke('delete_user_asset_file', opts),
   },
+  pluginFiles: {
+    writeFile: (opts) => ipcRenderer.invoke('write_plugin_setting_file', opts),
+  },
   invoke: (call, opts) => ipcRenderer.invoke(call, opts)
 })
