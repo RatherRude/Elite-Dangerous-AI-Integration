@@ -3805,20 +3805,21 @@ class PromptGenerator:
             if len(profiles) == 1 and not npcs:
                 instructions = 'Your character prompt is: ' + profiles[0][1].replace('{commander_name}', self.commander_name)
             else:
-                roster = '\n'.join(f"{name or 'Primary'}: {prompt.replace('{commander_name}', self.commander_name)}"
-                                   for name, prompt in profiles)
-                instructions = f"\nActive crew (primary first):\n{roster}"
-                if npcs:
-                    instructions += '\n\nActive NPCs (not crew):\n' + '\n'.join(
-                        f"{name}: {prompt.replace('{commander_name}', self.commander_name)}" for name, prompt in npcs)
-                    instructions += ('\nNPCs may answer when addressed or participate when relevant to the conversation. '
-                                     'Never speak for an NPC absent from this list.')
-                instructions += (
-                    "\n\nSpeaker instructions:\n"
-                    f"Start each utterance with its exact speaker name in brackets, e.g. [Speaker: {profiles[0][0] or 'Primary'}] Ready. "
+                instructions = (
+                    "\n\nSpeaker instructions: You can speak as multiple characters. "
+                    f"Start each utterance with its exact speaker name in brackets, e.g. \"[Speaker: {profiles[0][0] or 'Primary'}] Ready.\" "
                     "Choose only relevant speakers. Give each a separate line of one sentence. "
                     "Only crew named in IMPORTANT for may react to that event. Never speak for the commander."
                 )
+                if npcs:
+                    instructions += (' NPCs may answer when addressed or participate when relevant to the conversation. '
+                                     'Never speak for an NPC absent from the list below.')
+                roster = '\n'.join(f"{name or 'Primary'}: {prompt.replace('{commander_name}', self.commander_name)}"
+                                    for name, prompt in profiles)
+                instructions += f" You can choose speakers from the following characters:\n\nActive crew (primary first):\n{roster}"
+                if npcs:
+                    instructions += '\n\nActive NPCs (not crew):\n' + '\n'.join(
+                        f"{name}: {prompt.replace('{commander_name}', self.commander_name)}" for name, prompt in npcs)
             system_prompt_content = "The universe of Elite:Dangerous is your reality. Never mention it or refer to it as a game. " \
                     + "I will provide game events in parentheses; do not create new ones. Only react to game events marked with 'IMPORTANT'.  " \
                     + "Stay consistent with the lived experience and character. Do not hallucinate any information that is not given to you. " \
