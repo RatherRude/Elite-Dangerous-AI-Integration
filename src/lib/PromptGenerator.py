@@ -2329,10 +2329,7 @@ class PromptGenerator:
             return f"{self.commander_name} is no longer in combat."
         if event_name == 'QuestEvent':
             action = content.get('action')
-            if action in (
-                'play_sound', 'npc_message', 'initialize', 'remove', 'reset',
-                'set_actor_conversation', 'start_call', 'pause_call', 'resume_call', 'hang_up_call',
-            ):
+            if action in ('play_sound', 'npc_message', 'initialize', 'remove', 'reset', 'set_actor_conversation'):
                 return None
             quest_title = content.get('quest_title') or content.get('quest_id') or 'Unknown quest'
             if action == 'advance_stage':
@@ -3652,7 +3649,7 @@ class PromptGenerator:
             events=reply.events, projected_states=reply.projected_states, pending_events=reply.pending_events,
             memories=reply.memories, context=reply.status, plugin_status=reply.plugin_status,
             plugin_prompts=reply.plugin_prompts, profiles=reply.characters, event_responders=reply.event_responders,
-            npcs=reply.npcs, call_mode=reply.call_mode,
+            npcs=reply.npcs,
         )
         self.previous_prompt_json = formatter.previous_prompt_json
         return result
@@ -3663,26 +3660,15 @@ class PromptGenerator:
         pending_events: list[Event], memories: list[MemoryEvent], *, context: StatusContext | None = None,
         plugin_status: list[tuple[str, Any]] | None = None, plugin_prompts: dict[int, list[str]] | None = None,
         profiles: tuple[tuple[str | None, str], ...] | None = None, event_responders: dict[int, list[str]] | None = None,
-        npcs: tuple[tuple[str, str], ...] = (), call_mode: bool = False,
+        npcs: tuple[tuple[str, str], ...] = (),
     ) -> tuple[list[dict[str, str]], PromptUsageStats]:
         if profiles is None:
-            if isinstance(self.character_prompt, CharacterManager) and self.character_prompt.is_in_active_call(projected_states):
-                profiles = tuple(
-                    (npc.name, npc.prompt)
-                    for npc in self.character_prompt.call_npcs(projected_states)
-                    if npc.name
-                )
-                npcs = ()
-                call_mode = True
-            else:
-                profiles = (self.character_prompt.active_prompts if isinstance(self.character_prompt, CharacterManager)
-                            else ((None, self.character_prompt),))
-                if isinstance(self.character_prompt, CharacterManager):
-                    npcs = tuple((npc.name, npc.prompt) for npc in self.character_prompt.conversation_npcs(projected_states) if npc.name)
+            profiles = (self.character_prompt.active_prompts if isinstance(self.character_prompt, CharacterManager)
+                        else ((None, self.character_prompt),))
+            if isinstance(self.character_prompt, CharacterManager):
+                npcs = tuple((npc.name, npc.prompt) for npc in self.character_prompt.conversation_npcs(projected_states) if npc.name)
 
         def importance(index: int, event: Event, event_type: str | None) -> str:
-            if call_mode:
-                return ''
             if event_responders is not None:
                 names = event_responders.get(index)
             elif event not in pending_events:
@@ -3816,63 +3802,33 @@ class PromptGenerator:
                 })
 
         try:
-            if call_mode:
-                if len(profiles) == 1:
-                    caller_name = profiles[0][0] or 'Caller'
-                    caller_prompt = profiles[0][1].replace('{commander_name}', self.commander_name)
-                    instructions = (
-                        f"You are {caller_name}, speaking on a live comms call with {self.commander_name}. "
-                        f"Never speak for the commander or for anyone other than {caller_name}. "
-                        f"Your character prompt is: {caller_prompt}"
-                    )
-                else:
-                    roster = '\n'.join(
-                        f"{name or 'Caller'}: {prompt.replace('{commander_name}', self.commander_name)}"
-                        for name, prompt in profiles
-                    )
-                    instructions = (
-                        f"\n\nSpeaker instructions: You are on a live comms call with {self.commander_name} and can speak as multiple callers. "
-                        f"Start each utterance with its exact speaker name in brackets, e.g. \"[Speaker: {profiles[0][0] or 'Caller'}] Ready.\" "
-                        "Choose only relevant speakers. Give each a separate line. "
-                        "Never speak for the commander or for anyone not on this call. "
-                        f"You can choose speakers from the following callers on the line:\n\nCallers:\n{roster}"
-                    )
-                system_prompt_content = (
-                    "The universe of Elite:Dangerous is your reality. Never mention it or refer to it as a game. "
-                    "Stay consistent with the lived experience and character. Do not hallucinate any information that is not given to you. "
-                    "Do not use markdown in your responses, and no commas in numbers. "
-                    f"You are on a comms call with {self.commander_name}; you cannot control their ship or ship systems. "
-                    "Don't repeat the same words and sentences, mix it up. "
-                    + instructions
-                )
+            if len(profiles) == 1 and not npcs:
+                instructions = 'Your character prompt is: ' + profiles[0][1].replace('{commander_name}', self.commander_name)
             else:
-                if len(profiles) == 1 and not npcs:
-                    instructions = 'Your character prompt is: ' + profiles[0][1].replace('{commander_name}', self.commander_name)
-                else:
-                    instructions = (
-                        "\n\nSpeaker instructions: You can speak as multiple characters. "
-                        f"Start each utterance with its exact speaker name in brackets, e.g. \"[Speaker: {profiles[0][0] or 'Primary'}] Ready.\" "
-                        "Choose only relevant speakers. Give each a separate line of one sentence. "
-                        "Only crew named in IMPORTANT for may react to that event. Never speak for the commander."
-                    )
-                    if npcs:
-                        instructions += (' NPCs may answer when addressed or participate when relevant to the conversation. '
-                                         'Never speak for an NPC absent from the list below.')
-                    roster = '\n'.join(f"{name or 'Primary'}: {prompt.replace('{commander_name}', self.commander_name)}"
-                                        for name, prompt in profiles)
-                    instructions += f" You can choose speakers from the following characters:\n\nActive crew (primary first):\n{roster}"
-                    if npcs:
-                        instructions += '\n\nActive NPCs (not crew):\n' + '\n'.join(
-                            f"{name}: {prompt.replace('{commander_name}', self.commander_name)}" for name, prompt in npcs)
-                system_prompt_content = "The universe of Elite:Dangerous is your reality. Never mention it or refer to it as a game. " \
-                        + "I will provide game events in parentheses; do not create new ones. Only react to game events marked with 'IMPORTANT'.  " \
-                        + "Stay consistent with the lived experience and character. Do not hallucinate any information that is not given to you. " \
-                        + "Do not use markdown in your responses, and no commas in numbers. " \
-                        + "Your purpose is to provide information, status updates, and execute tools as required. Only use tools you are given from me. " \
-                        + "Be specific about amounts and percentages for inquiries as the commander can not see the game events' text description but lives in the universe. " \
-                        + "You do not ask questions or initiate conversations. You respond only when addressed and in a single sentence. " \
-                        + "Don't repeat the same words and sentences, mix it up. " \
-                        + instructions
+                instructions = (
+                    "\n\nSpeaker instructions: You can speak as multiple characters. "
+                    f"Start each utterance with its exact speaker name in brackets, e.g. \"[Speaker: {profiles[0][0] or 'Primary'}] Ready.\" "
+                    "Choose only relevant speakers. Give each a separate line of one sentence. "
+                    "Only crew named in IMPORTANT for may react to that event. Never speak for the commander."
+                )
+                if npcs:
+                    instructions += (' NPCs may answer when addressed or participate when relevant to the conversation. '
+                                     'Never speak for an NPC absent from the list below.')
+                roster = '\n'.join(f"{name or 'Primary'}: {prompt.replace('{commander_name}', self.commander_name)}"
+                                    for name, prompt in profiles)
+                instructions += f" You can choose speakers from the following characters:\n\nActive crew (primary first):\n{roster}"
+                if npcs:
+                    instructions += '\n\nActive NPCs (not crew):\n' + '\n'.join(
+                        f"{name}: {prompt.replace('{commander_name}', self.commander_name)}" for name, prompt in npcs)
+            system_prompt_content = "The universe of Elite:Dangerous is your reality. Never mention it or refer to it as a game. " \
+                    + "I will provide game events in parentheses; do not create new ones. Only react to game events marked with 'IMPORTANT'.  " \
+                    + "Stay consistent with the lived experience and character. Do not hallucinate any information that is not given to you. " \
+                    + "Do not use markdown in your responses, and no commas in numbers. " \
+                    + "Your purpose is to provide information, status updates, and execute tools as required. Only use tools you are given from me. " \
+                    + "Be specific about amounts and percentages for inquiries as the commander can not see the game events' text description but lives in the universe. " \
+                    + "You do not ask questions or initiate conversations. You respond only when addressed and in a single sentence. " \
+                    + "Don't repeat the same words and sentences, mix it up. " \
+                    + instructions
             
             usage_stats.system_chars = len(system_prompt_content)
             conversational_pieces.append(

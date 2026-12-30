@@ -7,26 +7,6 @@ export interface StatesMessage extends BaseMessage {
     states: Record<string, any>;
 }
 
-export interface CallParticipant {
-    id: string;
-    name: string;
-    name_color?: string;
-    avatar_url?: string;
-}
-
-export interface ActiveCall {
-    quest_id?: string | null;
-    actor_ids: string[];
-    participants: CallParticipant[];
-    context?: string;
-    paused: boolean;
-}
-
-export interface QuestsProjectionState {
-    progress?: Record<string, { stage_id: string; active: boolean; conversations?: Record<string, string> }>;
-    active_call?: ActiveCall | null;
-}
-
 @Injectable({
     providedIn: "root",
 })
@@ -69,7 +49,6 @@ export class ProjectionsService {
     private storedModulesSubject = new BehaviorSubject<any>(null);
     private marketSubject = new BehaviorSubject<any>(null);
     private outfittingSubject = new BehaviorSubject<any>(null);
-    private questsSubject = new BehaviorSubject<QuestsProjectionState | null>(null);
 
     // Individual projection observables
     public currentStatus$ = this.currentStatusSubject.asObservable();
@@ -106,7 +85,6 @@ export class ProjectionsService {
     public storedModules$ = this.storedModulesSubject.asObservable();
     public market$ = this.marketSubject.asObservable();
     public outfitting$ = this.outfittingSubject.asObservable();
-    public quests$ = this.questsSubject.asObservable();
 
     // Map of projection names to their subjects for easier management
     private projectionSubjects: Record<string, BehaviorSubject<any>> = {
@@ -144,7 +122,6 @@ export class ProjectionsService {
         'StoredModules': this.storedModulesSubject,
         'Market': this.marketSubject,
         'Outfitting': this.outfittingSubject,
-        'Quests': this.questsSubject,
     };
 
     constructor(private tauriService: TauriService) {
@@ -332,10 +309,6 @@ export class ProjectionsService {
 
     public getOutfittingValue(): any | null {
         return this.outfittingSubject.getValue();
-    }
-
-    public getQuestsValue(): QuestsProjectionState | null {
-        return this.questsSubject.getValue();
     }
 
     public isProjectionStateTrue(projectionName: string, statePath: string): Observable<boolean> {

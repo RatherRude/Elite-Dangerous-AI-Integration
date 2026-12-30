@@ -47,9 +47,6 @@ def validate_catalog(catalog):
             for key, ids in [('actor_id', actor_ids), ('quest_id', quest_ids), ('target_stage_id', stages)]:
                 if action.get(key) is not None and action[key] not in ids:
                     raise ValueError(f"{quest['id']}: unknown {key} {action[key]}.")
-            for actor_id in action.get('actor_ids') or ():
-                if actor_id not in actor_ids:
-                    raise ValueError(f"{quest['id']}: unknown actor_id {actor_id}.")
             if 'file_name' in action and not quest_audio_path(action['file_name']):
                 raise ValueError('Expected an MP3 or WAV filename.')
 
@@ -73,7 +70,6 @@ class QuestCatalogManager:
                 self.quests.disabled = set(disabled)
             self.quests.definitions = {q['id']: q for q in catalog['quests']}
             self.quests.actors = {a['id']: a for a in catalog.get('actors', [])}
-            self.quests.refresh_call_participants()
             progress = self.quests.state.progress
             changes = [{'action': 'reset'}] if reset else []
             for key in set(removed_ids) - self.quests.definitions.keys():

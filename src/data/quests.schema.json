@@ -223,7 +223,7 @@
         "action": {
           "type": "string",
           "description": "Action to execute when step conditions are met.",
-          "enum": ["log", "advance_stage", "set_active", "play_sound", "npc_message", "set_actor_conversation", "start_call"]
+          "enum": ["log", "advance_stage", "set_active", "play_sound", "npc_message", "set_actor_conversation"]
         }
       },
       "oneOf": [
@@ -271,19 +271,6 @@
             "context": { "type": "string" }
           },
           "required": ["action", "actor_id", "active"]
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "action": { "const": "start_call" },
-            "actor_ids": {
-              "type": "array",
-              "minItems": 1,
-              "items": { "type": "string", "pattern": "^[A-Za-z0-9_\\-]+$" }
-            },
-            "context": { "type": "string" }
-          },
-          "required": ["action", "actor_ids"]
         },
         {
           "additionalProperties": false,

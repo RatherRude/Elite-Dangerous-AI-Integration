@@ -724,25 +724,3 @@ def test_reply_uses_metadata_while_route_and_current_details_are_stalled(chat, t
         asyncio.run(asyncio.wait_for(scenario(), 4))
     finally:
         worker.close()
-
-
-def test_call_control_command_pauses_resumes_and_hangs_up(chat):
-    from lib.projections.quests import Quests
-
-    quests = Quests()
-    quests.actors = {'vale': dict(id='vale', name='Inez Vale', name_color='#e8b76a', avatar_url='vale.png')}
-    quests.process(QuestEvent(content=dict(action='start_call', quest_id='q1', actor_ids=['vale'])))
-    chat.quest_catalog_manager.quests = quests
-    chat.handle_call_control = ChatModule.Chat.handle_call_control.__get__(chat)
-
-    ChatModule.handle_command(chat, '{"type": "call_control", "action": "pause_call"}')
-    chat.assistant.interrupt_response.assert_called_once()
-    chat.event_manager.add_assistant_complete_event.assert_called_once()
-    chat.event_manager.add_quest_event.assert_called_with({"event": "QuestEvent", "action": "pause_call"})
-
-    quests.process(QuestEvent(content=dict(action='pause_call')))
-    ChatModule.handle_command(chat, '{"type": "call_control", "action": "resume_call"}')
-    chat.event_manager.add_quest_event.assert_called_with({"event": "QuestEvent", "action": "resume_call"})
-
-    ChatModule.handle_command(chat, '{"type": "call_control", "action": "hang_up_call"}')
-    chat.event_manager.add_quest_event.assert_called_with({"event": "QuestEvent", "action": "hang_up_call"})

@@ -345,11 +345,6 @@ export interface RunActionMessage extends BaseCommand {
     arguments?: Record<string, unknown>;
 }
 
-export interface CallControlMessage extends BaseCommand {
-    type: "call_control";
-    action: "pause_call" | "resume_call" | "hang_up_call";
-}
-
 export interface QueryMemoriesMessage extends BaseCommand {
     type: "query_memories";
     query: string;

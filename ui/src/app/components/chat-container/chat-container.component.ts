@@ -210,18 +210,6 @@ export class ChatContainerComponent implements AfterViewChecked, OnChanges, OnDe
       const state = data.active === true ? "activated" : data.active === false ? "deactivated" : "updated";
       return `Quest ${state}: ${questLabel}.`;
     }
-    if (data.action === "start_call") {
-      return `Comms call started${data.quest_title ? ` (${data.quest_title})` : ""}.`;
-    }
-    if (data.action === "pause_call") {
-      return "Comms call muted.";
-    }
-    if (data.action === "resume_call") {
-      return "Comms call resumed.";
-    }
-    if (data.action === "hang_up_call") {
-      return "Comms call ended.";
-    }
     if (data.action === "load_quests") {
       const version = data.version ? `v${data.version}` : "";
       const count = typeof data.quest_count === "number"

@@ -139,7 +139,6 @@ class Assistant:
             log('error', 'Auto boost on SupercruiseDestinationDrop failed', e, traceback.format_exc())
 
         if (isinstance(event, GameEvent) and event.content.get('event') == 'Screenshot' and
-                not self.characters.is_in_active_call(projected_states) and
                 self.config.get("vision_provider", '') != 'none' and
                 self.characters.primary_profile.get('event_reactions', {}).get('Screenshot') == 'on'):
             self.background.append(partial(self._describe_screenshot, projected_states, self._last_reset))
@@ -200,7 +199,7 @@ class Assistant:
         if not response.text or not response.text.strip():
             return None
         with self._turn_lock:
-            character = self.characters.resolve_model(response.character_name, projected_states)
+            character = self.characters.resolve_model(response.character_name)
             if character is None:
                 log('warn', f'Skipping utterance for inactive or unknown speaker: {response.character_name!r}')
                 return None
@@ -274,9 +273,7 @@ class Assistant:
                             on_start=record, on_complete=complete, drop_if=drop_if, **settings.kwargs(), **plugin_options)
 
     def _play_special(self, text: str, states: ProjectedStates, *, context: str) -> TTSLine:
-        call = self.characters.call_npcs(states)
-        speaker = call[0] if call else self.characters.primary
-        settings = self.characters.playback(speaker, states)
+        settings = self.characters.playback(self.characters.primary, states)
         return self.tts.say(text, context=context, **settings.kwargs())
 
     def delete_logbook(self):
@@ -443,7 +440,6 @@ class Assistant:
             return self._generation, events
 
     def _reply_tools(self, states: ProjectedStates) -> list[dict]:
-        in_call = self.characters.is_in_active_call(states)
         status = get_state_dict(states, "CurrentStatus")
         flags = status.get("flags") or {}
         mode = None
@@ -460,36 +456,22 @@ class Assistant:
         return self.action_manager.getToolsList(
             mode, self.config["game_actions_var"], self.config["web_search_actions_var"],
             self.config["ui_actions_var"], self.config.get("allowed_actions", {}), bool(flags.get("Docked")),
-            call_mode=in_call,
         )
 
     def _reply_outputs(
         self, events: list[Event], pending: list[Event], states: ProjectedStates, tools: list[dict], generation: int,
         status: StatusContext,
     ) -> Generator[LLMResponse | ToolCall | ModelUsageStats, None, None]:
-        call_npcs = self.characters.call_npcs(states)
-        in_call = bool(call_npcs)
-        characters = (
-            tuple((npc.name, npc.prompt) for npc in call_npcs)
-            if in_call else self.characters.active_prompts
-        )
-        npcs = (
-            () if in_call
-            else tuple((npc.name, npc.prompt) for npc in self.characters.conversation_npcs(states) if npc.name)
-        )
-        event_responders = (
-            {} if in_call else {
-                index: names for index, event in enumerate(events)
-                if event.responded_at is None and (names := self.characters.responders(event, states))
-            }
-        )
         context = deepcopy(ReplyContext(
-            commander_name=self.config["commander_name"], characters=characters,
-            npcs=npcs, call_mode=in_call,
+            commander_name=self.config["commander_name"], characters=self.characters.active_prompts,
+            npcs=tuple((npc.name, npc.prompt) for npc in self.characters.conversation_npcs(states) if npc.name),
             events=events, pending_events=pending, memories=self.event_manager.get_latest_memories(limit=5),
             projected_states=states, status=status,
             plugin_status=list(self.plugin_hooks.status_entries(states)), tools=[tool["function"] for tool in tools],
-            event_responders=event_responders,
+            event_responders={
+                index: names for index, event in enumerate(events)
+                if event.responded_at is None and (names := self.characters.responders(event, states))
+            },
             plugin_prompts={
                 index: list(self.plugin_hooks.event_prompts(event))
                 for index, event in enumerate(events)
@@ -589,7 +571,6 @@ class Assistant:
         if len(self.pending) == 0:
             return False
 
-        in_call = self.characters.is_in_active_call(states)
         crew = self.characters.active_crew
         for event in self.pending:
             # check if pending contains conversational events
@@ -603,10 +584,10 @@ class Assistant:
                     continue
                 return True
 
-            if not in_call and any(member.reacts_to(event, states) for member in crew):
+            if any(member.reacts_to(event, states) for member in crew):
                 return True
 
-            if not in_call and isinstance(event, PluginEvent) and self.plugin_hooks.should_reply(event):
+            if isinstance(event, PluginEvent) and self.plugin_hooks.should_reply(event):
                 return True
 
         return False

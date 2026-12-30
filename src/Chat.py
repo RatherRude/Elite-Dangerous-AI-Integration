@@ -45,7 +45,6 @@ from lib.TTS import TTS
 
 
 from lib.actions.Actions import register_actions
-from lib.actions.actions_call import register_call_actions
 from lib.actions.actions_genui import handle_genui_command
 from lib.ControllerManager import ControllerManager
 from lib.EDKeys import EDKeys
@@ -754,11 +753,6 @@ class Chat:
                 "in_system_navigation", False
             ),
         )
-        register_call_actions(
-            self.action_manager,
-            self.event_manager,
-            self.quest_catalog_manager.quests,
-        )
 
         log("info", "Actions ready.")
         show_chat_message("info", "Actions ready.")
@@ -866,18 +860,6 @@ class Chat:
         """Perform a web search using the assistant's action manager"""
         _, projected_states = self.event_manager.get_current_state()
         self.assistant.web_search(query, projected_states)
-
-    def handle_call_control(self, action: str):
-        quests = self.quest_catalog_manager.quests
-        if action == "pause_call" and not quests.is_call_active():
-            return
-        if action == "resume_call" and not quests.is_call_paused():
-            return
-        if action == "hang_up_call" and not quests.has_call():
-            return
-        self.assistant.interrupt_response()
-        self.event_manager.add_assistant_complete_event()
-        self.event_manager.add_quest_event({"event": "QuestEvent", "action": action})
 
     def run_action(self, action: str, arguments: dict[str, Any] | None = None):
         """Run a registered action requested directly by the UI."""
@@ -1061,10 +1043,6 @@ def handle_command(chat: Chat, line: str):
                 change_character(chat.config, chat.plugin_manager, data)
             if data.get("type") == "run_action":
                 chat.run_action(data["action"], data.get("arguments"))
-            if data.get("type") == "call_control":
-                action = data.get("action")
-                if action in ("pause_call", "resume_call", "hang_up_call"):
-                    chat.handle_call_control(action)
             if data.get("type") == "plugin_search_options":
                 chat.plugin_manager.search_settings_options(data)
             if data.get("type") == "plugin_settings_button":

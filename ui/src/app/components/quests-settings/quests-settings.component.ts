@@ -474,8 +474,6 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         const preservedFileName = action.file_name;
         const preservedTranscription = action.transcription;
         const preservedActorId = action.actor_id;
-        const preservedActorIds = action.actor_ids;
-        const preservedContext = action.context;
 
         delete action.message;
         delete action.target_stage_id;
@@ -484,7 +482,6 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         delete action.file_name;
         delete action.transcription;
         delete action.actor_id;
-        delete action.actor_ids;
         delete action.context;
 
         switch (nextType) {
@@ -508,17 +505,6 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             case "set_actor_conversation":
                 action.actor_id = preservedActorId ?? null;
                 action.active = true;
-                if (preservedContext) {
-                    action.context = preservedContext;
-                }
-                break;
-            case "start_call":
-                action.actor_ids = preservedActorIds?.length
-                    ? [...preservedActorIds]
-                    : (preservedActorId ? [preservedActorId] : []);
-                if (preservedContext) {
-                    action.context = preservedContext;
-                }
                 break;
             case "npc_message":
                 action.actor_id = preservedActorId ?? undefined;
@@ -528,18 +514,6 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
                 break;
         }
         this.requestNetworkRefresh();
-    }
-
-    getActorName(actorId: string): string {
-        const actor = this.catalog?.actors?.find((candidate) => candidate.id === actorId);
-        return actor?.name || actorId;
-    }
-
-    makePrimaryCaller(action: QuestAction, actorId: string): void {
-        if (!action.actor_ids?.includes(actorId)) {
-            return;
-        }
-        action.actor_ids = [actorId, ...action.actor_ids.filter((id) => id !== actorId)];
     }
 
     async selectPlaySoundFile(action: QuestAction): Promise<void> {
@@ -785,9 +759,6 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
                     for (const action of step.actions ?? []) {
                         if (action.actor_id === previousId) {
                             action.actor_id = nextId;
-                        }
-                        if (action.actor_ids?.length) {
-                            action.actor_ids = action.actor_ids.map((id) => id === previousId ? nextId : id);
                         }
                     }
                 }

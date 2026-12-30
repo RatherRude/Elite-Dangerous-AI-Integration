@@ -10,7 +10,7 @@
      [class.position-left]="avatarPosition === 'left'" 
      [class.position-right]="avatarPosition === 'right'"
      *ngIf="avatarShow || chatShow">
-    <div class="overlay-character" [ngClass]="displayAction">
+    <div class="overlay-character" [ngClass]="action">
         @if (avatarShow) {
           @if (avatarUsesInlineSvg) {
             <div class="overlay-svg-tuber"
@@ -20,12 +20,12 @@
                  [innerHTML]="sanitizedSvg"></div>
           } @else {
             <div class="overlay-pngtuber"
-                 [ngClass]="displayAction"
+                 [ngClass]="action"
                  [style.width.px]="avatarBaseWidth * avatarScale"
                  #pngtuberElement></div>
           }
         }
-        <div class="overlay-chat" *ngIf="chatShow && chat.length > 0">
+        <div class="overlay-chat" *ngIf="chatShow">
 <!--            <p class="ready-text" *ngIf="runMode=='starting'">System preparing...</p>-->
             @for (msg of chat; track msg.index) {
               <div class="chat-entry">
