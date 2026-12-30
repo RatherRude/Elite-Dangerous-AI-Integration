@@ -49,11 +49,24 @@ export interface QuestPlanStep {
     actions: QuestAction[];
 }
 
-export interface QuestCondition {
+export type QuestCondition = QuestEqualityCondition | QuestSurfaceRangeCondition;
+
+export interface QuestEqualityCondition {
     source: "event";
     path: string;
     operator: "equals" | "==";
     value: string | number | boolean | null;
+}
+
+export interface QuestSurfaceRangeCondition {
+    source: "event";
+    operator: "within_surface_range";
+    value: {
+        latitude: number;
+        longitude: number;
+        radius_m: number;
+        altitude_m?: number;
+    };
 }
 
 export interface QuestAction {

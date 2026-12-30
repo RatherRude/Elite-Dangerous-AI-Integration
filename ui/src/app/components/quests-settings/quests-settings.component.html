@@ -258,8 +258,8 @@
                                             <button type="button" class="tool choice-toggle" [attr.aria-expanded]="expandedChoices.has(step)"
                                                     (click)="toggleChoice(step)">
                                                 <mat-icon>{{ expandedChoices.has(step) ? 'expand_less' : 'expand_more' }}</mat-icon>
-                                                <span>Choice {{ stepIndex + 1 }}@if (getChoiceEventName(step); as eventName) {
-                                                    <span class="choice-event">: {{ eventName }}</span>
+                                                 <span>Choice {{ stepIndex + 1 }}@if (getChoiceTriggerLabel(step); as triggerLabel) {
+                                                     <span class="choice-event">: {{ triggerLabel }}</span>
                                                 }</span>
                                             </button>
                                             <button mat-icon-button color="warn" matTooltip="Remove this choice"
@@ -279,34 +279,68 @@
                                                 </h5>
                                             </div>
                                             @for (condition of step.conditions; track conditionIndex; let conditionIndex = $index) {
-                                                <div class="condition-row condensed">
-                                                    <mat-form-field>
-                                                        <mat-label>Property</mat-label>
-                                                        <input matInput [(ngModel)]="condition.path">
+                                                <div class="condition-row">
+                                                    <mat-form-field class="condition-type">
+                                                        <mat-label>Condition type</mat-label>
+                                                        <mat-select [ngModel]="condition.operator === '==' ? 'equals' : condition.operator"
+                                                                    (ngModelChange)="setConditionType(step, conditionIndex, $event)">
+                                                            <mat-option value="equals">Property equals</mat-option>
+                                                            <mat-option value="within_surface_range">Near coordinates</mat-option>
+                                                        </mat-select>
                                                     </mat-form-field>
-                                                    @if (getConditionValueKind(condition) === 'boolean') {
-                                                        <mat-form-field>
-                                                            <mat-label>Value</mat-label>
-                                                            <mat-select [(ngModel)]="condition.value"
-                                                                        (ngModelChange)="requestNetworkRefresh()">
-                                                                <mat-option [value]="true">true</mat-option>
-                                                                <mat-option [value]="false">false</mat-option>
-                                                            </mat-select>
-                                                        </mat-form-field>
-                                                    } @else {
-                                                        <mat-form-field>
-                                                            <mat-label>Value</mat-label>
-                                                            <input matInput
-                                                                   [disabled]="getConditionValueKind(condition) === 'null'"
-                                                                   [type]="getConditionValueKind(condition) === 'number' ? 'number' : 'text'"
-                                                                   [value]="condition.value ?? ''"
-                                                                   (input)="updateConditionValue(condition, $any($event.target).value); requestNetworkRefresh()">
-                                                        </mat-form-field>
-                                                    }
                                                     <button mat-icon-button color="warn" matTooltip="Remove this condition"
                                                             (click)="removeCondition(step, conditionIndex)">
                                                         <mat-icon>remove</mat-icon>
                                                     </button>
+                                                    <div class="condition-fields">
+                                                        @if (condition.operator === 'within_surface_range') {
+                                                            <mat-form-field>
+                                                                <mat-label>Latitude (°)</mat-label>
+                                                                <input matInput type="number" min="-90" max="90" step="any"
+                                                                       required [(ngModel)]="condition.value.latitude">
+                                                            </mat-form-field>
+                                                            <mat-form-field>
+                                                                <mat-label>Longitude (°)</mat-label>
+                                                                <input matInput type="number" min="-180" max="180" step="any"
+                                                                       required [(ngModel)]="condition.value.longitude">
+                                                            </mat-form-field>
+                                                            <mat-form-field>
+                                                                <mat-label>Range (m)</mat-label>
+                                                                <input matInput type="number" min="0" step="any"
+                                                                       required [(ngModel)]="condition.value.radius_m">
+                                                            </mat-form-field>
+                                                            <mat-form-field>
+                                                                <mat-label>Altitude (m, optional)</mat-label>
+                                                                <input matInput type="number" step="any"
+                                                                       [ngModel]="condition.value.altitude_m"
+                                                                       (ngModelChange)="condition.value.altitude_m = $event ?? undefined">
+                                                            </mat-form-field>
+                                                        } @else {
+                                                            <mat-form-field>
+                                                                <mat-label>Property</mat-label>
+                                                                <input matInput [(ngModel)]="condition.path">
+                                                            </mat-form-field>
+                                                            @if (getConditionValueKind(condition) === 'boolean') {
+                                                                <mat-form-field>
+                                                                    <mat-label>Value</mat-label>
+                                                                    <mat-select [(ngModel)]="condition.value"
+                                                                                (ngModelChange)="requestNetworkRefresh()">
+                                                                        <mat-option [value]="true">true</mat-option>
+                                                                        <mat-option [value]="false">false</mat-option>
+                                                                    </mat-select>
+                                                                </mat-form-field>
+                                                            } @else {
+                                                                <mat-form-field>
+                                                                    <mat-label>Value</mat-label>
+                                                                    <input matInput
+                                                                           [disabled]="getConditionValueKind(condition) === 'null'"
+                                                                           [type]="getConditionValueKind(condition) === 'number' ? 'number' : 'text'"
+                                                                           [value]="condition.value ?? ''"
+                                                                           (input)="updateConditionValue(condition, $any($event.target).value); requestNetworkRefresh()">
+                                                                </mat-form-field>
+                                                            }
+                                                        }
+                                                    </div>
                                                 </div>
                                             }
                                         </div>

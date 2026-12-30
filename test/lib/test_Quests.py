@@ -8,9 +8,10 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
 from lib.DatabaseWorker import DatabaseWorker
 from lib.EventManager import EventManager
-from lib.Event import GameEvent, QuestEvent
+from lib.Event import GameEvent, QuestEvent, StatusEvent
 from lib.QuestCatalogManager import DATA, QuestCatalogManager, actions, validate_catalog
 from lib.QuestPackage import export_package, import_package
+from lib.StatusParser import parse_status_json
 from lib.projections.quests import matches
 
 
@@ -439,6 +440,39 @@ def test_condition_can_read_a_journal_list_item():
     condition = dict(path='MicroResources.0.Name', value='memorychip')
     assert matches({'MicroResources': [{'Name': 'memorychip'}]}, condition)
     assert not matches({'MicroResources': []}, condition)
+
+
+@pytest.mark.parametrize('altitude', [None, 0])
+def test_coordinate_choice_advances_on_live_status_in_range(story, altitude):
+    target = dict(latitude=0, longitude=179.9999, radius_m=5)
+    if altitude is not None:
+        target['altitude_m'] = altitude
+    story['quests'][0]['stages'][0]['plan'][0]['conditions'] = [
+        dict(source='event', operator='within_surface_range', value=target),
+        dict(source='event', path='BodyName', operator='equals', value='Target Body'),
+    ]
+    manager = QuestCatalogManager()
+    manager.save_catalog(story)
+    quests = manager.quests
+    quests.definitions = {q['id']: q for q in manager.get_catalog()['catalog']['quests']}
+    quests.process(QuestEvent(content=dict(action='initialize', quest_id='first', stage_id='start')))
+
+    # Across the date line, about 3.5 m away on a 1,000 km radius body.
+    nearby = dict(Latitude=0, Longitude=-179.9999, PlanetRadius=1_000_000, BodyName='Target Body')
+
+    def send(**fields):
+        return quests.process(StatusEvent(status=parse_status_json(nearby | fields)))
+
+    assert not quests.process(GameEvent(content=dict(event='Status', **nearby), historic=False))
+    assert not send(PlanetRadius=None)
+    assert not send(BodyName='Another Body')
+    assert not send(Longitude=-179.9997)
+    if altitude is not None:
+        assert not send()
+        assert not send(Altitude=4)  # 4 m vertically and 3.5 m horizontally exceeds 5 m.
+    decisions = send(Altitude=3 if altitude is not None else None)
+    assert any(d.content['action'] == 'advance_stage' for d in decisions)
+    assert quests.state.progress['first'].stage_id == 'end'
 
 
 def test_unknown_avatar_is_bundled_and_travels_with_quest(tmp_path, monkeypatch):
