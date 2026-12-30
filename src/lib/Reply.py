@@ -38,6 +38,8 @@ class ReplyContext:
     tools: list[ReplyTool]
     # Temporary quest speakers, separate from crew and event responders.
     npcs: tuple[tuple[str, str], ...] = ()
+    # Active comms call mode: only call NPCs participate, without ship AI prompt or game reactions.
+    call_mode: bool = False
     # Captured plugin text keyed by position in events, including repeated events.
     plugin_prompts: dict[int, list[str]] = field(default_factory=dict)
     # Crew names eligible to react to each pending event, keyed by position in events.

@@ -14,8 +14,24 @@ class QuestProgress(BaseModel):
     conversations: dict[str, str] = Field(default_factory=dict)
 
 
+class CallParticipant(BaseModel):
+    id: str
+    name: str
+    name_color: str = '#2196F3'
+    avatar_url: str = ''
+
+
+class ActiveCall(BaseModel):
+    quest_id: str | None = None
+    actor_ids: list[str] = Field(default_factory=list)
+    participants: list[CallParticipant] = Field(default_factory=list)
+    context: str = ''
+    paused: bool = False
+
+
 class QuestsState(BaseModel):
     progress: dict[str, QuestProgress] = Field(default_factory=dict)
+    active_call: ActiveCall | None = None
 
 
 def within_surface_range(status, target) -> bool:
@@ -75,14 +91,51 @@ class Quests(Projection[QuestsState]):
         self.actors: dict[str, dict[str, Any]] = {}
         self.disabled: set[str] = set()
 
+    def _build_participants(self, actor_ids: list[str], raw_participants: Any = None) -> list[CallParticipant]:
+        fallback: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_participants, list):
+            for entry in raw_participants:
+                if isinstance(entry, dict) and isinstance(entry.get('id'), str):
+                    fallback[entry['id']] = entry
+        participants: list[CallParticipant] = []
+        for actor_id in actor_ids:
+            actor = self.actors.get(actor_id) or fallback.get(actor_id)
+            if not isinstance(actor, dict):
+                continue
+            participants.append(CallParticipant(
+                id=actor_id,
+                name=str(actor.get('name') or actor_id),
+                name_color=str(actor.get('name_color') or '#2196F3'),
+                avatar_url=str(actor.get('avatar_url') or ''),
+            ))
+        return participants
+
+    def refresh_call_participants(self) -> None:
+        call = self.state.active_call
+        if call is None:
+            return
+        if call.quest_id and call.quest_id in self.disabled:
+            self.state.active_call = None
+            return
+        if self.actors:
+            valid_ids = [actor_id for actor_id in call.actor_ids if actor_id in self.actors]
+            if not valid_ids:
+                self.state.active_call = None
+                return
+            call.actor_ids = valid_ids
+            call.participants = self._build_participants(valid_ids)
+
     def apply(self, content):
         progress = self.state.progress
         action = content.get('action')
         key = content.get('quest_id')
         if action == 'reset':
             progress.clear()
+            self.state.active_call = None
         elif action == 'remove':
             progress.pop(key, None)
+            if self.state.active_call is not None and self.state.active_call.quest_id == key:
+                self.state.active_call = None
         elif action == 'initialize':
             progress[key] = QuestProgress(stage_id=content['stage_id'], active=content.get('active', True))
         elif action == 'advance_stage':
@@ -98,10 +151,68 @@ class Quests(Projection[QuestsState]):
                 speakers[content['actor_id']] = content.get('context', '')
             else:
                 speakers.pop(content['actor_id'], None)
+        elif action == 'start_call':
+            raw_ids = content.get('actor_ids')
+            actor_ids = list(dict.fromkeys(
+                actor_id for actor_id in (raw_ids if isinstance(raw_ids, list) else [])
+                if isinstance(actor_id, str) and actor_id
+            ))
+            if actor_ids:
+                self.state.active_call = ActiveCall(
+                    quest_id=key if isinstance(key, str) else None,
+                    actor_ids=actor_ids,
+                    participants=self._build_participants(actor_ids, content.get('participants')),
+                    context=str(content.get('context') or ''),
+                    paused=False,
+                )
+        elif action == 'pause_call':
+            if self.state.active_call is not None:
+                self.state.active_call.paused = True
+        elif action == 'resume_call':
+            if self.state.active_call is not None:
+                self.state.active_call.paused = False
+        elif action == 'hang_up_call':
+            self.state.active_call = None
+
+    def _resolve_state(self, state: QuestsState | dict[str, Any] | None = None) -> QuestsState:
+        if state is None:
+            return self.state
+        if isinstance(state, dict):
+            return QuestsState.model_validate(state)
+        return state
+
+    def effective_call(self, state: QuestsState | dict[str, Any] | None = None) -> ActiveCall | None:
+        call = self._resolve_state(state).active_call
+        if call is None:
+            return None
+        if call.quest_id and call.quest_id in self.disabled:
+            return None
+        if not call.actor_ids:
+            return None
+        return call
+
+    def has_call(self, state: QuestsState | dict[str, Any] | None = None) -> bool:
+        return self.effective_call(state) is not None
+
+    def is_call_active(self, state: QuestsState | dict[str, Any] | None = None) -> bool:
+        call = self.effective_call(state)
+        return call is not None and not call.paused
+
+    def is_call_paused(self, state: QuestsState | dict[str, Any] | None = None) -> bool:
+        call = self.effective_call(state)
+        return call is not None and call.paused
+
+    def call_actors(self, state: QuestsState | dict[str, Any] | None = None):
+        call = self.effective_call(state)
+        if call is None or call.paused:
+            return
+        for actor_id in call.actor_ids:
+            if actor_id in self.actors:
+                yield self.actors[actor_id], call.context
 
     def conversation_actors(self, state: QuestsState | None = None):
         contexts: dict[str, list[str]] = {}
-        for key, saved in (state or self.state).progress.items():
+        for key, saved in self._resolve_state(state).progress.items():
             if not saved.active or key in self.disabled or key not in self.definitions:
                 continue
             for actor_id, context in saved.conversations.items():
@@ -149,6 +260,14 @@ class Quests(Projection[QuestsState]):
                                            stage_instructions=target['instructions'])
                         elif kind == 'set_actor_conversation':
                             content['quest_id'] = key
+                        elif kind == 'start_call':
+                            actor_ids = list(dict.fromkeys(action.get('actor_ids') or []))
+                            content.update(
+                                quest_id=key,
+                                quest_title=quest['title'],
+                                actor_ids=actor_ids,
+                                participants=[p.model_dump() for p in self._build_participants(actor_ids)],
+                            )
                         elif kind == 'set_active':
                             if action['quest_id'] in self.disabled:
                                 continue

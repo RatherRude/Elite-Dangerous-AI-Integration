@@ -42,7 +42,17 @@ class ActionManager:
         """Set enabled states by permission key. Missing keys are disabled."""
         self.allowed_actions = allowed_actions if isinstance(allowed_actions, dict) else {}
 
-    def getToolsList(self, active_mode: str, uses_actions: bool, uses_web_actions: bool, uses_ui_actions: bool, allowed_actions: dict[str, bool] | None = None, in_station: bool = False):
+    def getToolsList(
+        self,
+        active_mode: str,
+        uses_actions: bool,
+        uses_web_actions: bool,
+        uses_ui_actions: bool,
+        allowed_actions: dict[str, bool] | None = None,
+        in_station: bool = False,
+        *,
+        call_mode: bool = False,
+    ):
         """return list of functions as passed to gpt"""
 
         actions = self.actions.values()
@@ -55,30 +65,41 @@ class ActionManager:
             permission_key = action.get("permission")
             if permission_key and action_permissions.get(permission_key) is not True:
                 continue
+            action_type = action.get("type")
+            if action_type == 'call':
+                valid_actions.append(action.get("tool"))
+                continue
+            if call_mode:
+                if (
+                    uses_web_actions
+                    and action_type == 'web'
+                    and action.get("tool", {}).get("function", {}).get("name") == 'web_search_agent'
+                ):
+                    valid_actions.append(action.get("tool"))
+                continue
             if uses_actions:
                 # enable correct actions for game mode
-                action_type = action.get("type")
                 if action_type == active_mode or (
                     isinstance(action_type, list) and active_mode in action_type
                 ):
                     valid_actions.append(action.get("tool"))
                 # enable correct actions for extended game mode
                 elif active_mode in ('mainship', 'fighter', 'nomad'):
-                    if action.get("type") == 'ship':
+                    if action_type == 'ship':
                         valid_actions.append(action.get("tool"))
                 # enable actions that require the commander to be docked
-                if active_mode == 'mainship' and in_station and action.get("type") == 'in_station':
+                if active_mode == 'mainship' and in_station and action_type == 'in_station':
                     valid_actions.append(action.get("tool"))
                 # enable vision capabilities
-                if action.get("type") == 'global':
+                if action_type == 'global':
                     valid_actions.append(action.get("tool"))
             if uses_web_actions:
                 # enable web tools
-                if action.get("type") == 'web':
+                if action_type == 'web':
                     valid_actions.append(action.get("tool"))
 
             if uses_ui_actions:
-                if action.get("type") == 'ui':
+                if action_type == 'ui':
                     valid_actions.append(action.get("tool"))
 
         return valid_actions

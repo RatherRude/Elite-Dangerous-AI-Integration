@@ -31,6 +31,8 @@ def export_package(path: Path, catalog: dict, selected: list[str]) -> int:
                 pending.append(action['quest_id'])
             if action.get('actor_id'):
                 actors.add(action['actor_id'])
+            for actor_id in action.get('actor_ids') or ():
+                actors.add(actor_id)
             if 'file_name' in action:
                 name = action['file_name']
                 media['audio/' + name] = quest_audio_path(name)
@@ -109,6 +111,8 @@ def import_package(path: Path, catalog: dict) -> dict:
             for action in actions(quest):
                 if action.get('actor_id'):
                     action['actor_id'] = mapping['actors'][action['actor_id']]
+                if action.get('actor_ids'):
+                    action['actor_ids'] = [mapping['actors'][actor_id] for actor_id in action['actor_ids']]
                 if 'quest_id' in action:
                     action['quest_id'] = mapping['quests'][action['quest_id']]
                 if 'file_name' in action:

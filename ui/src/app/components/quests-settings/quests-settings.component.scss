@@ -199,6 +199,22 @@ h1, .toolbar-actions, .tool, .entry, .inspector-tabs, .plan-step-header, h4, h5,
 .link-missing { color: #ffb4a2; }
 .play-sound-picker { min-width: 0; display: grid; }
 .play-sound-file-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .75rem; }
+.call-order-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.call-order-label {
+    font-size: .75rem;
+    color: var(--muted);
+}
+.call-order-chip {
+    padding: 3px 8px;
+    font-size: .75rem;
+    border: 1px solid #36434d;
+    border-radius: 999px;
+}
 .actor-details, .empty-editor { max-width: 52rem; margin: 3vw auto; padding: 24px; }
 .actor-top-row { display: grid; grid-template-columns: auto 1fr; gap: 16px; }
 .avatar-picker-button {

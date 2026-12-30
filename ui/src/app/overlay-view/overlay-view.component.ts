@@ -10,6 +10,7 @@ import {CharacterService} from "../services/character.service";
 import {Config, ConfigService} from "../services/config.service";
 import {GenUiRenderComponent} from "../components/gen-ui-render/gen-ui-render.component";
 import { EventService } from "../services/event.service";
+import { ProjectionsService } from "../services/projections.service";
 import { hostPresentsSpeech, selectedSpeechProvider } from '../services/plugin-settings';
 
 @Component({
@@ -27,13 +28,17 @@ export class OverlayViewComponent implements OnDestroy, AfterViewInit {
   action = 'idle'
   runMode = 'configuring'
   chat: ChatMessage[] = []
+  isCallActive = false
 
   /** Injected SVG markup; state classes are mirrored onto the root `<svg>` when present. */
   sanitizedSvg: SafeHtml | null = null;
 
-  private currentAvatarUrl: string | null = null;
   private baseAvatarUrl: string | null = null;
   private baseAvatarMime: string | null = null;
+  private callAvatarUrl: string | null = null;
+  private callAvatarMime: string | null = null;
+  private callAvatarId: string | null = null;
+  private callAvatarRequestSeq = 0;
   private scriptedAvatarUrl: string | null = null;
   private scriptedAvatarMime: string | null = null;
   private scriptedAvatarId: string | null = null;
@@ -58,6 +63,7 @@ export class OverlayViewComponent implements OnDestroy, AfterViewInit {
     private characterService: CharacterService,
     private configService: ConfigService,
     private eventService: EventService,
+    private projectionsService: ProjectionsService,
     private sanitizer: DomSanitizer,
   ) {
     this.isStreamerWindow = this.getStreamerWindowFlag();
@@ -90,12 +96,32 @@ export class OverlayViewComponent implements OnDestroy, AfterViewInit {
         ([avatarUrl, mime]) => {
           this.baseAvatarUrl = avatarUrl;
           this.baseAvatarMime = mime;
-          if (!this.scriptedAvatarUrl) {
-            this.currentAvatarUrl = avatarUrl;
-          }
           this.refreshAvatarDisplay();
         },
       ),
+    );
+    this.subscriptions.push(
+      projectionsService.quests$.subscribe((quests) => {
+        const activeCall = quests?.active_call ?? null;
+        const wasActive = this.isCallActive;
+        const nextActive = Boolean(activeCall && !activeCall.paused);
+        const nextCallAvatarRef = nextActive
+          ? (activeCall?.participants?.[0]?.avatar_url || null)
+          : null;
+        this.isCallActive = nextActive;
+        if (nextActive) {
+          if (!wasActive || this.callAvatarId !== nextCallAvatarRef) {
+            this.clearScriptedAvatar(false);
+          }
+          void this.setCallAvatar(nextCallAvatarRef);
+        } else {
+          if (wasActive) {
+            this.clearScriptedAvatar(false);
+          }
+          this.clearCallAvatar();
+        }
+        this.applySvgStateClass();
+      }),
     );
     this.subscriptions.push(
       chatService.chatMessage$.subscribe((msg) => {
@@ -170,10 +196,18 @@ export class OverlayViewComponent implements OnDestroy, AfterViewInit {
     // Clean up subscriptions
     this.subscriptions.forEach(sub => sub.unsubscribe());
     
-    // Clean up avatar URL
-    if (this.currentAvatarUrl && this.avatarService.isObjectUrl(this.currentAvatarUrl)) {
-      URL.revokeObjectURL(this.currentAvatarUrl);
+    // Clean up overlay-owned avatar object URLs
+    if (this.scriptedAvatarUrl && this.avatarService.isObjectUrl(this.scriptedAvatarUrl)) {
+      URL.revokeObjectURL(this.scriptedAvatarUrl);
     }
+    if (this.callAvatarUrl && this.avatarService.isObjectUrl(this.callAvatarUrl)) {
+      URL.revokeObjectURL(this.callAvatarUrl);
+    }
+  }
+
+  /** During an active call, keep the character visible in listening state instead of hiding on idle. */
+  get displayAction(): string {
+    return this.isCallActive && this.action === "idle" ? "listening" : this.action;
   }
   
   /** SVG avatars are embedded so internal style state selectors (e.g. `.listening .eye-base`) apply. */
@@ -183,13 +217,15 @@ export class OverlayViewComponent implements OnDestroy, AfterViewInit {
 
   /** SVG defines listening | speaking | thinking | acting — map idle to listening. */
   get svgAnimationClass(): string {
-    return this.action === "idle" ? "listening" : this.action;
+    return this.displayAction === "idle" ? "listening" : this.displayAction;
   }
 
   private effectiveAvatarMimePrimary(): string | null {
     const mime = this.scriptedAvatarUrl
       ? this.scriptedAvatarMime
-      : (this.baseAvatarMime ?? (!this.scriptedAvatarUrl ? this.characterService.getAvatarMime() : null));
+      : (this.isCallActive && this.callAvatarUrl
+        ? this.callAvatarMime
+        : (this.baseAvatarMime ?? this.characterService.getAvatarMime()));
     if (!mime) {
       return null;
     }
@@ -197,7 +233,13 @@ export class OverlayViewComponent implements OnDestroy, AfterViewInit {
   }
 
   private effectiveAvatarUrl(): string | null {
-    return this.currentAvatarUrl ?? (this.scriptedAvatarUrl ? null : this.characterService.getAvatarUrl());
+    if (this.scriptedAvatarUrl) {
+      return this.scriptedAvatarUrl;
+    }
+    if (this.isCallActive && this.callAvatarUrl) {
+      return this.callAvatarUrl;
+    }
+    return this.baseAvatarUrl ?? this.characterService.getAvatarUrl();
   }
 
   private setAvatarDisplayFromPosition(position: Config['overlay_position'] | string): void {
@@ -299,8 +341,62 @@ export class OverlayViewComponent implements OnDestroy, AfterViewInit {
     svg.classList.add(this.svgAnimationClass);
   }
 
+  private async setCallAvatar(avatarRef: string | null): Promise<void> {
+    if (!avatarRef) {
+      this.clearCallAvatar();
+      return;
+    }
+    if (this.callAvatarId === avatarRef && this.callAvatarUrl) {
+      this.refreshAvatarDisplay();
+      return;
+    }
+    const requestSeq = ++this.callAvatarRequestSeq;
+    try {
+      const meta = await this.avatarService.getAvatarWithMime(avatarRef);
+      if (requestSeq !== this.callAvatarRequestSeq) {
+        if (meta?.url && this.avatarService.isObjectUrl(meta.url)) {
+          URL.revokeObjectURL(meta.url);
+        }
+        return;
+      }
+      if (!meta?.url) {
+        this.clearCallAvatar();
+        return;
+      }
+      if (
+        this.callAvatarUrl &&
+        this.callAvatarUrl !== meta.url &&
+        this.avatarService.isObjectUrl(this.callAvatarUrl)
+      ) {
+        URL.revokeObjectURL(this.callAvatarUrl);
+      }
+      this.callAvatarId = avatarRef;
+      this.callAvatarUrl = meta.url;
+      this.callAvatarMime = meta.mimeType;
+      this.refreshAvatarDisplay();
+    } catch (error) {
+      console.error("Error loading call avatar:", error);
+      this.clearCallAvatar();
+    }
+  }
+
+  private clearCallAvatar(): void {
+    this.callAvatarRequestSeq += 1;
+    this.callAvatarId = null;
+    this.callAvatarMime = null;
+    if (this.callAvatarUrl && this.avatarService.isObjectUrl(this.callAvatarUrl)) {
+      URL.revokeObjectURL(this.callAvatarUrl);
+    }
+    this.callAvatarUrl = null;
+    this.refreshAvatarDisplay();
+  }
+
   private async setScriptedAvatar(avatarRef?: string): Promise<void> {
     if (!avatarRef) {
+      this.clearScriptedAvatar();
+      return;
+    }
+    if (this.isCallActive && avatarRef === this.callAvatarId && this.callAvatarUrl) {
       this.clearScriptedAvatar();
       return;
     }
@@ -330,7 +426,6 @@ export class OverlayViewComponent implements OnDestroy, AfterViewInit {
       this.scriptedAvatarId = avatarRef;
       this.scriptedAvatarUrl = meta.url;
       this.scriptedAvatarMime = meta.mimeType;
-      this.currentAvatarUrl = meta.url;
       this.refreshAvatarDisplay();
     } catch (error) {
       console.error("Error loading scripted dialog avatar:", error);
@@ -338,7 +433,7 @@ export class OverlayViewComponent implements OnDestroy, AfterViewInit {
     }
   }
 
-  private clearScriptedAvatar(): void {
+  private clearScriptedAvatar(refresh = true): void {
     this.scriptedAvatarRequestSeq += 1;
     this.scriptedAvatarId = null;
     this.scriptedAvatarMime = null;
@@ -346,8 +441,9 @@ export class OverlayViewComponent implements OnDestroy, AfterViewInit {
       URL.revokeObjectURL(this.scriptedAvatarUrl);
     }
     this.scriptedAvatarUrl = null;
-    this.currentAvatarUrl = this.baseAvatarUrl;
-    this.refreshAvatarDisplay();
+    if (refresh) {
+      this.refreshAvatarDisplay();
+    }
   }
 
   public getLogColor(role: string): string {

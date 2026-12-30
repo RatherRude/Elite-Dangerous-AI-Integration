@@ -1,0 +1,45 @@
+@if (activeCall) {
+    <section class="call-panel" [class.paused]="activeCall.paused" aria-label="Active comms call">
+        <div class="call-status">
+            <mat-icon class="call-status-icon">{{ activeCall.paused ? 'phone_paused' : 'phone_in_talk' }}</mat-icon>
+            <span class="call-status-label">{{ activeCall.paused ? 'Call muted' : 'Comms call active' }}</span>
+        </div>
+
+        <div class="call-participants">
+            @for (caller of participants; track caller.id) {
+                <div class="caller-chip" [style.--caller-color]="caller.name_color || 'var(--hud-cyan)'">
+                    <span class="caller-avatar">
+                        @if (caller.avatar_url) {
+                            <img [appCharacterAvatar]="caller.avatar_url" [alt]="caller.name + ' avatar'">
+                        } @else {
+                            <span class="caller-initial">{{ caller.name.slice(0, 1).toUpperCase() || '?' }}</span>
+                        }
+                    </span>
+                    <span class="caller-name" [style.color]="caller.name_color || null">{{ caller.name }}</span>
+                </div>
+            }
+        </div>
+
+        <div class="call-controls">
+            <button
+                mat-stroked-button
+                type="button"
+                class="call-btn mute-btn"
+                [class.unmute]="activeCall.paused"
+                (click)="toggleMute()"
+            >
+                <mat-icon>{{ activeCall.paused ? 'mic' : 'mic_off' }}</mat-icon>
+                <span>{{ activeCall.paused ? 'Unmute' : 'Mute' }}</span>
+            </button>
+            <button
+                mat-flat-button
+                type="button"
+                class="call-btn hangup-btn"
+                (click)="hangUp()"
+            >
+                <mat-icon>call_end</mat-icon>
+                <span>Hang up</span>
+            </button>
+        </div>
+    </section>
+}

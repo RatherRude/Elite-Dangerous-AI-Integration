@@ -70,7 +70,7 @@ export interface QuestSurfaceRangeCondition {
 }
 
 export interface QuestAction {
-    action: "log" | "advance_stage" | "set_active" | "play_sound" | "npc_message" | "set_actor_conversation";
+    action: "log" | "advance_stage" | "set_active" | "play_sound" | "npc_message" | "set_actor_conversation" | "start_call";
     context?: string;
     message?: string;
     target_stage_id?: string;
@@ -79,6 +79,7 @@ export interface QuestAction {
     file_name?: string;
     transcription?: string;
     actor_id?: string | null;
+    actor_ids?: string[];
 }
 
 export interface QuestAudioImportResult {

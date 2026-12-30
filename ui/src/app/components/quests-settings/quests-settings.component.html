@@ -367,6 +367,7 @@
                                                             <mat-option value="play_sound">play_sound</mat-option>
                                                             <mat-option value="npc_message">npc_message</mat-option>
                                                             <mat-option value="set_actor_conversation">set_actor_conversation</mat-option>
+                                                            <mat-option value="start_call">start_call</mat-option>
                                                         </mat-select>
                                                     </mat-form-field>
 
@@ -447,6 +448,40 @@
                                                                     placeholder="What does this actor know right now?"></textarea>
                                                             </mat-form-field>
                                                         }
+                                                    }
+                                                    @if (action.action === 'start_call') {
+                                                        <mat-form-field>
+                                                            <mat-label>Callers (first is main avatar)</mat-label>
+                                                            <mat-select multiple [(ngModel)]="action.actor_ids">
+                                                                @for (actorOption of catalog?.actors ?? []; track actorOption.id) {
+                                                                    <mat-option [value]="actorOption.id">
+                                                                        {{ actorOption.name || actorOption.id }}
+                                                                    </mat-option>
+                                                                }
+                                                            </mat-select>
+                                                        </mat-form-field>
+                                                        @if ((action.actor_ids?.length ?? 0) > 1) {
+                                                            <div class="call-order-bar">
+                                                                <span class="call-order-label">Main avatar:</span>
+                                                                @for (actorId of action.actor_ids ?? []; track actorId; let idx = $index) {
+                                                                    <button
+                                                                        type="button"
+                                                                        class="tool call-order-chip"
+                                                                        [class.primary]="idx === 0"
+                                                                        [disabled]="idx === 0"
+                                                                        [matTooltip]="idx === 0 ? 'Main video-call avatar' : 'Set as main video-call avatar'"
+                                                                        (click)="makePrimaryCaller(action, actorId)"
+                                                                    >
+                                                                        {{ getActorName(actorId) }}
+                                                                    </button>
+                                                                }
+                                                            </div>
+                                                        }
+                                                        <mat-form-field>
+                                                            <mat-label>Call context (optional)</mat-label>
+                                                            <textarea matInput rows="3" [(ngModel)]="action.context"
+                                                                placeholder="What is this comms call about?"></textarea>
+                                                        </mat-form-field>
                                                     }
                                                     @if (action.action === 'npc_message') {
                                                         <mat-form-field>

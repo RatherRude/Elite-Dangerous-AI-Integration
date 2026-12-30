@@ -28,6 +28,7 @@ import { MetricsService } from "../services/metrics.service";
 import { PolicyService } from "../services/policy.service";
 import {UIService} from "../services/ui.service";
 import { ActionsContainerComponent } from "../components/actions-container/actions-container.component";
+import { CallPanelComponent } from "../components/call-panel/call-panel.component";
 
 @Component({
     selector: "app-main-view",
@@ -52,6 +53,7 @@ import { ActionsContainerComponent } from "../components/actions-container/actio
         SearchResultsComponent,
         NavigationContainerComponent,
         ActionsContainerComponent,
+        CallPanelComponent,
     ],
     templateUrl: "./main-view.component.html",
     styleUrl: "./main-view.component.css",

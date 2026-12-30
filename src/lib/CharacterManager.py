@@ -36,7 +36,12 @@ class ResolvedCharacter:
 
     def reacts_to(self, event: Event, states: ProjectedStates) -> bool:
         if isinstance(event, QuestEvent):
-            return event.content.get('action') != 'set_actor_conversation' and self.reactions.get('quest') == 'on'
+            return (
+                event.content.get('action') not in (
+                    'set_actor_conversation', 'start_call', 'pause_call', 'resume_call', 'hang_up_call',
+                )
+                and self.reactions.get('quest') == 'on'
+            )
         if not isinstance(event, (GameEvent, StatusEvent, ProjectedEvent)):
             return False
         data = event.status if isinstance(event, StatusEvent) else event.content
@@ -151,6 +156,25 @@ class CharacterManager:
         profile.update(character=prompt, avatar=actor.get('avatar_url'), color=actor.get('name_color'))
         return ResolvedCharacter(name, profile)
 
+    def call_npcs(self, states: ProjectedStates | None = None) -> tuple[ResolvedCharacter, ...]:
+        if self.quests is None:
+            return ()
+        names: set[str] = set()
+        npcs = []
+        for actor, context in self.quests.call_actors((states or {}).get('Quests')):
+            name = self._name(actor.get('name')) or actor['id']
+            if any(c in name for c in '[]\r\n'):
+                name = actor['id']
+            if name.casefold() in names:
+                name = f"{name} ({actor['id']})"
+            if name.casefold() not in names:
+                names.add(name.casefold())
+                npcs.append(self.quest_character(name, actor, context))
+        return tuple(npcs)
+
+    def is_in_active_call(self, states: ProjectedStates | None = None) -> bool:
+        return bool(self.call_npcs(states))
+
     def conversation_npcs(self, states: ProjectedStates | None = None) -> tuple[ResolvedCharacter, ...]:
         if self.quests is None:
             return ()
@@ -176,15 +200,20 @@ class CharacterManager:
     def responders(self, event: Event, states: ProjectedStates) -> list[str]:
         return [member.name or 'Primary' for member in self.active_crew if member.reacts_to(event, states)]
 
-    def resolve_model(self, name: str | None = None) -> ResolvedCharacter | None:
-        """Only unnamed lines default to primary; explicit labels must be active."""
-        crew = self.active_crew
+    def resolve_model(self, name: str | None = None, states: ProjectedStates | None = None) -> ResolvedCharacter | None:
+        """Only unnamed lines default to primary (or first caller in call mode); explicit labels must be active."""
+        call = self.call_npcs(states)
         key = self._name(name)
+        if call:
+            if key:
+                return next((npc for npc in call if npc.name and npc.name.casefold() == key.casefold()), None)
+            return call[0]
+        crew = self.active_crew
         if key:
             for member in crew:
                 if (member.name or 'Primary').casefold() == key.casefold():
                     return member
-            return next((npc for npc in self.conversation_npcs() if npc.name and npc.name.casefold() == key.casefold()), None)
+            return next((npc for npc in self.conversation_npcs(states) if npc.name and npc.name.casefold() == key.casefold()), None)
         return crew[0]
 
     def resolve_plugin(self, plugin: 'PluginBase', character_id: str | None = None) -> ResolvedCharacter | None:
