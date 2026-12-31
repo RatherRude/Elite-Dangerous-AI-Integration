@@ -203,14 +203,11 @@ hidden ones, when resolving defaults. Rendering does not determine persistence:
 declared settings retain automatic persistence through the default input callback,
 while view-only inputs remain transient unless the plugin saves them explicitly.
 
-### Historical names
+### Historical aliases
 
 The original import path `lib.PluginSettingDefinitions` remains supported.
-These names are deprecated in favor of the shared constructors below. They
-still construct ordinary dictionaries accepted by the same renderer, with the
-same properties and behavior. `SettingField` is an alias of `UIComponent`; the
-other settings names in this table remain separate compatible declarations,
-and `settings_fields` yields the keyed components found by `ui_fields`:
+These names are deprecated aliases, not wrappers, and still construct ordinary
+dictionaries with the same properties and behavior:
 
 | Historical name | Shared constructor |
 | --- | --- |
@@ -231,8 +228,8 @@ and `settings_fields` yields the keyed components found by `ui_fields`:
 | `settings_fields` | `ui_fields` |
 
 `PluginSettings`, `SelectOption`, `GridHeaderAction` and provider definitions retain
-their import paths. The additional `FilterSetting` and `ListSetting` names are
-aliases of `Filter` and `List`. Existing `settings_config`, `on_settings_changed()` and
+their import paths. The additional `FilterSetting` and `ListSetting` names also
+remain aliases. Existing `settings_config`, `on_settings_changed()` and
 single-argument `on_settings_button(key)` implementations continue to work.
 Frontend historical types and condition/traversal helpers are re-exported from
 `plugin-settings.ts`; their implementations live alongside the shared UI contract
