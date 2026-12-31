@@ -35,6 +35,25 @@ export class VoicePreviewComponent implements OnDestroy {
         'Frame shift drive charging. Destination confirmed. Prepare for hyperspace jump.',
         'Commander, we are under attack! Shields are failing. Recommend evasive manoeuvres.',
         'You know, Commander, there are considerably safer ways to earn a living.',
+        'The rocket knows where it is at all times. It knows this because it knows where it isn’t. ' +
+            'By subtracting where it is from where it isn’t, or where it isn’t from where it is, whichever is greater, it obtains a difference, or deviation. ' +
+            'The guidance subsystem uses deviations to generate corrective commands to drive the rocket from a position where it is to a position where it isn’t, and arriving at a position where it wasn’t, it now is. ' +
+            'Consequently, the position where it is is now the position that it wasn’t, and it follows that the position that it was is now the position that it isn’t. ' +
+            'In the event that the position that it is in is not the position that it wasn’t, the system has acquired a variation, the variation being the difference between where the rocket is and where it wasn’t. ' +
+            'If variation is considered to be a significant factor, it too may be corrected by the GEA. ' +
+            'However, the rocket must also know where it was. ' +
+            'The rocket guidance computer scenario works as follows. Because a variation has modified some of the information the rocket has obtained, it is not sure just where it is. ' +
+            'However, it is sure where it isn’t, within reason, and it knows where it was. ' +
+            'It now subtracts where it should be from where it wasn’t, or vice versa, and by differentiating this from the algebraic sum of where it shouldn’t be and where it was, it is able to obtain the deviation and its variation, which is called error.',
+        'Docking clearance granted. Proceed to pad zero seven and maintain a speed below one hundred metres per second.',
+        'Did you hear that, Commander? Hold position. I’m picking up a faint signal off the starboard bow.',
+        'Fuel at twenty-five percent. The nearest scoopable star is three point two light-years away.',
+        'Three, two, one… touchdown. Nicely done, Commander.',
+        'Attention all ships. The mail slot is clear. Departures have priority until further notice.',
+        'A distress call on an empty frequency? That’s odd. Play it again, from the beginning.',
+        'Flight control, this is Sierra Echo Seven. Requesting clearance to dock at Jameson Memorial.',
+        'Heat at ninety-eight percent and climbing! Disengage the fuel scoop. Now, Commander.',
+        'The coffee is cold, the cargo is late, and the autopilot would like a word.',
     ];
     private index = 0;
     requestId = '';

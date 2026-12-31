@@ -213,7 +213,8 @@ class TTS:
         profile = data.get('character')
         if not isinstance(request_id, str):
             return
-        if not isinstance(text, str) or not 1 <= len(text.strip()) <= 300 or not isinstance(profile, dict):
+        text = text.strip() if isinstance(text, str) else ''
+        if not 1 <= len(text) <= 2000 or not isinstance(profile, dict):
             emit_message('tts_preview_status', request_id=request_id, status='error', message='Invalid preview input.')
             return
 
@@ -234,12 +235,13 @@ class TTS:
                          status='error' if error else 'done', message=error)
 
         def run() -> None:
-            timer = threading.Timer(60, finish, args=('Voice preview timed out.',))
+            timeout = 60 if len(text) <= 300 else 240
+            timer = threading.Timer(timeout, finish, args=('Voice preview timed out.',))
             timer.start()
             try:
                 playback = CharacterManager(snapshot, plugins).playback(ResolvedCharacter(None, profile))
                 engine = cls.from_config(snapshot, plugins, playback, preview_cancel=cancel)
-                engine._play_preview(text.strip())
+                engine._play_preview(text)
             except Exception as exc:
                 log('error', 'Voice preview failed', exc)
                 finish('Voice preview failed. Check the TTS provider, voice and output device.')
