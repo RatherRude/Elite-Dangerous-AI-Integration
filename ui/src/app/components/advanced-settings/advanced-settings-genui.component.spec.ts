@@ -1,8 +1,9 @@
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { NoopAnimationsModule } from "@angular/platform-browser/animations";
+import { TranslateModule } from "@ngx-translate/core";
 import { MatDialog } from "@angular/material/dialog";
 import { MatSnackBar } from "@angular/material/snack-bar";
-import { BehaviorSubject, of } from "rxjs";
+import { BehaviorSubject, EMPTY, of } from "rxjs";
 import { ApiKeyDetectionService } from "../../services/api-key-detection.service";
 import { CharacterService } from "../../services/character.service";
 import { ChatService } from "../../services/chat.service";
@@ -24,14 +25,14 @@ describe("Advanced GenUI settings placement", () => {
             tts_provider: "none", vision_provider: "none", embedding_provider: "none",
         });
         await TestBed.configureTestingModule({
-            imports: [AdvancedSettingsComponent, NoopAnimationsModule],
+            imports: [AdvancedSettingsComponent, NoopAnimationsModule, TranslateModule.forRoot()],
             providers: [
                 { provide: ConfigService, useValue: {
                     config$: config, system$: of(null), screens$: of([]),
                     plugin_model_providers$: of([]), changeConfig: async () => {},
                 } },
                 { provide: CharacterService, useValue: { character$: of(null) } },
-                { provide: TauriService, useValue: { getOverlayRuntimeInfo: async () => null } },
+                { provide: TauriService, useValue: { getOverlayRuntimeInfo: async () => null, output$: EMPTY } },
                 { provide: GenUiService, useValue: {} },
                 { provide: MatDialog, useValue: {} },
                 { provide: MatSnackBar, useValue: {} },

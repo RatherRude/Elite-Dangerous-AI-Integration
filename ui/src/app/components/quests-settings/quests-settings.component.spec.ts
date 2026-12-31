@@ -5,6 +5,7 @@ import { MatDialogModule } from "@angular/material/dialog";
 import { MatSelectHarness } from "@angular/material/select/testing";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { NoopAnimationsModule } from "@angular/platform-browser/animations";
+import { TranslateModule } from "@ngx-translate/core";
 import { BehaviorSubject, EMPTY, of } from "rxjs";
 import { ConfigService } from "../../services/config.service";
 import type { SelectSetting } from "../../services/plugin-settings";
@@ -23,7 +24,7 @@ describe("Quest Editor library", () => {
         catalog = new BehaviorSubject<QuestCatalog | null>(null);
         save = jasmine.createSpy("saveCatalog");
         await TestBed.configureTestingModule({
-            imports: [QuestsSettingsComponent, MatDialogModule, NoopAnimationsModule],
+            imports: [QuestsSettingsComponent, MatDialogModule, NoopAnimationsModule, TranslateModule.forRoot()],
             providers: [
                 {
                     provide: ConfigService,

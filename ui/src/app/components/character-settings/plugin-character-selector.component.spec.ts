@@ -3,6 +3,7 @@ import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
 import { MatSelectHarness } from '@angular/material/select/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
+import { TranslateModule } from '@ngx-translate/core';
 import { of, Subject } from 'rxjs';
 import { ApiKeyDetectionService } from '../../services/api-key-detection.service';
 import { CharacterService } from '../../services/character.service';
@@ -27,7 +28,7 @@ describe('Plugin speaker selection', () => {
             const setActiveCharacter = jasmine.createSpy().and.resolveTo();
             const open = jasmine.createSpy();
             await TestBed.configureTestingModule({
-                imports: [page, NoopAnimationsModule],
+                imports: [page, NoopAnimationsModule, TranslateModule.forRoot()],
                 providers: [
                     ConfigService,
                     { provide: TauriService, useValue: {
