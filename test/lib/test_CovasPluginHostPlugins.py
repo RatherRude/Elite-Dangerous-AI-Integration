@@ -225,34 +225,17 @@ def fake_scheduler(monkeypatch):
     return now, timers, workers
 
 
-@pytest.fixture
-def manager(isolated_appdata, monkeypatch) -> PluginManager:
+def test_both_plugins_are_registered_as_builtin_and_share_base(isolated_appdata, monkeypatch) -> None:
     import lib.PluginManager as manager_module
 
     monkeypatch.setattr(manager_module, "emit_message", lambda *args, **kwargs: None)
     monkeypatch.setattr(manager_module, "save_config", lambda *args, **kwargs: None)
-    return PluginManager({"plugin_settings": {}})  # type: ignore[arg-type]
-
-
-def test_stable_defaults_exclude_beta_providers(manager) -> None:
+    manager = PluginManager({"plugin_settings": {}})  # type: ignore[arg-type]
     manager.load_default_plugins()
     manager.register_settings()
 
-    for guid in (COVAS_PLUGIN_HOST_PLUGIN_GUID, COVASLABS_PLUGIN_GUID):
-        assert guid not in manager.builtin_plugin_guids
-        assert guid not in manager.plugin_list
-        for kind in ("stt", "tts", "embedding"):
-            assert manager.get_plugin_provider(guid, kind) is None
-
-
-def test_explicitly_registered_beta_plugins_share_base_and_expose_providers(manager, isolated_appdata) -> None:
-    for guid, name, plugin_type in (
-        (COVAS_PLUGIN_HOST_PLUGIN_GUID, "COVAS Plugin Host Plugin", CovasPluginHostPlugin),
-        (COVASLABS_PLUGIN_GUID, "COVASLabs Plugin", CovasLabsPlugin),
-    ):
-        manager.builtin_plugin_guids.add(guid)
-        manager.plugin_list[guid] = manager._initialize_plugin_settings(plugin_type(manifest(guid, name)))
-    manager.register_settings()
+    assert COVAS_PLUGIN_HOST_PLUGIN_GUID in manager.builtin_plugin_guids
+    assert COVASLABS_PLUGIN_GUID in manager.builtin_plugin_guids
 
     host_plugin = manager.plugin_list[COVAS_PLUGIN_HOST_PLUGIN_GUID]
     labs_plugin = manager.plugin_list[COVASLABS_PLUGIN_GUID]
