@@ -64,6 +64,8 @@ class PluginHelper():
     _action_manager: ActionManager
     _config: Config
     _system_db: SystemDatabase
+    # Unbound helpers keep the upstream unscoped behavior; PluginManager gives plugins bound copies.
+    _namespace: PluginNamespace | None = None
     PLUGIN_DATA_PATH: str = "plugin_data"
 
     def __init__(self, plugin_manager: 'PluginManager', hooks: PluginHooks, config: Config, action_manager: ActionManager, event_manager: EventManager, llm_model: LLMModel, vision_model: LLMModel | None,
@@ -91,10 +93,14 @@ class PluginHelper():
     def get_plugin_data_path(self, plugin_manifest: 'PluginManifest | None' = None) -> str:
         """Get a plugin data path, from the plugin data folder"""
         if self._namespace is None:
-            raise RuntimeError('Plugin helper is not bound to a registered plugin')
-        if plugin_manifest is not None and plugin_manifest.guid != self._namespace.guid:
+            if plugin_manifest is None:
+                raise RuntimeError('Plugin helper is not bound to a registered plugin')
+            guid = plugin_manifest.guid
+        elif plugin_manifest is not None and plugin_manifest.guid != self._namespace.guid:
             raise ValueError('Plugin data paths must belong to their owner')
-        plugin_data_path = os.path.abspath(os.path.join(self.PLUGIN_DATA_PATH, self._namespace.guid))
+        else:
+            guid = self._namespace.guid
+        plugin_data_path = os.path.abspath(os.path.join(self.PLUGIN_DATA_PATH, guid))
         if not os.path.exists(plugin_data_path):
             os.makedirs(plugin_data_path, exist_ok=True)
         return plugin_data_path
@@ -143,7 +149,8 @@ class PluginHelper():
         if not isinstance(event, PluginEvent):
             raise ValueError("Event must be of type PluginEvent")
         if self._namespace is None:
-            raise RuntimeError('Plugin helper is not bound to a registered plugin')
+            self._event_manager.incoming.put(event)
+            return
         self._event_manager.incoming.put(replace(event, plugin_event_name=self._namespace.event_name(event.plugin_event_name)))
 
     def queue_utterance(self, plugin: 'PluginBase', response: LLMResponse, *, reaction_event: PluginEvent | None = None,
@@ -167,7 +174,8 @@ class PluginHelper():
         :param prompt_generator: A callable that takes a PluginEvent and returns a string prompt to add to the assistant conversation
         """
         if self._namespace is None:
-            raise RuntimeError('Plugin helper is not bound to a registered plugin')
+            self._hooks.register_event(name, should_reply_check, prompt_generator)
+            return
         scoped_name = self._namespace.event_name(name)
         local_name = scoped_name.removeprefix(f'{self._namespace.guid}.')
 
