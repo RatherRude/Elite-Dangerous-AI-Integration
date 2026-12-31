@@ -293,8 +293,8 @@ class PluginManager:
             "repository": ""
         }))))
 
-        # from plugins.CovasLabsPlugin import COVASLABS_PLUGIN_GUID, CovasLabsPlugin
-        # from plugins.CovasPluginHostPlugin import COVAS_PLUGIN_HOST_PLUGIN_GUID, CovasPluginHostPlugin
+        from plugins.CovasLabsPlugin import COVASLABS_PLUGIN_GUID, CovasLabsPlugin
+        from plugins.CovasPluginHostPlugin import COVAS_PLUGIN_HOST_PLUGIN_GUID, CovasPluginHostPlugin
         from plugins.EdgeTTSPlugin import EDGE_TTS_PLUGIN_GUID, EdgeTTSPlugin
         from plugins.GoogleAIStudioPlugin import GOOGLE_AI_STUDIO_PLUGIN_GUID, GoogleAIStudioPlugin
         from plugins.OpenAICompatiblePlugin import OPENAI_COMPATIBLE_PLUGIN_GUID, OpenAICompatiblePlugin
@@ -302,8 +302,8 @@ class PluginManager:
         from plugins.OpenRouterPlugin import OPENROUTER_PLUGIN_GUID, OpenRouterPlugin
 
         bundled_providers = [
-            # (COVASLABS_PLUGIN_GUID, "COVASLabs Plugin", CovasLabsPlugin),
-            # (COVAS_PLUGIN_HOST_PLUGIN_GUID, "COVAS Plugin Host Plugin", CovasPluginHostPlugin),
+            (COVASLABS_PLUGIN_GUID, "COVASLabs Plugin", CovasLabsPlugin),
+            (COVAS_PLUGIN_HOST_PLUGIN_GUID, "COVAS Plugin Host Plugin", CovasPluginHostPlugin),
             (EDGE_TTS_PLUGIN_GUID, "Edge TTS Plugin", EdgeTTSPlugin),
             (GOOGLE_AI_STUDIO_PLUGIN_GUID, "Google AI Studio Plugin", GoogleAIStudioPlugin),
             (OPENAI_COMPATIBLE_PLUGIN_GUID, "OpenAI-compatible Plugin", OpenAICompatiblePlugin),
