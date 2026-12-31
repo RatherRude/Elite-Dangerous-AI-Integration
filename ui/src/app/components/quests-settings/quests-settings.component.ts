@@ -23,7 +23,7 @@ import { MatDialog } from "@angular/material/dialog";
 import { MatSnackBarModule } from "@angular/material/snack-bar";
 import { MatSnackBar } from "@angular/material/snack-bar";
 import { MatTooltipModule } from "@angular/material/tooltip";
-import { fromEvent, Subscription } from "rxjs";
+import { combineLatest, fromEvent, Subscription } from "rxjs";
 import { DataSet } from "vis-data";
 import { Network } from "vis-network";
 import type { Edge, Node } from "vis-network";
@@ -47,6 +47,13 @@ import { CharacterAvatarDirective } from '../character-settings/character-avatar
 import { VoiceKey, VoiceSettingsComponent } from '../character-settings/voice-settings.component';
 import type { Character } from '../../services/character.service';
 import { ConfigService } from "../../services/config.service";
+import { groupQuestLibrary, QuestLibrarySection } from "./quest-library";
+import { questActorVoiceControl, QuestActorVoiceControl, questActorVoiceValue } from "./quest-actor-voice";
+import {
+    QuestActorVoicesData,
+    QuestActorVoicesDialogComponent,
+    QuestActorVoicesResult,
+} from "./quest-actor-voices-dialog.component";
 
 type ConditionValueKind = "string" | "number" | "boolean" | "null";
 const FALLBACK_STAGE_NODE_ID = "__fallback__";
@@ -77,6 +84,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     @Output() closeRequested = new EventEmitter<void>();
     
     catalog: QuestCatalog | null = null;
+    librarySections: QuestLibrarySection[] = [];
+    private voiceControl?: QuestActorVoiceControl;
     exportSelection = new Set<QuestDefinition>();
     removedIds = new Set<string>();
     selectedQuestId: string | null = null;
@@ -114,6 +123,8 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     ngOnInit(): void {
         window.addEventListener("covas-font-scale-change", this.fontScaleChangeHandler);
         this.subscriptions.push(
+            combineLatest([this.configService.config$, this.configService.plugin_model_providers$])
+                .subscribe(([config, providers]) => this.voiceControl = questActorVoiceControl(config, providers)),
             this.questsService.catalog$.subscribe((catalog) => {
                 this.exportSelection.clear();
                 for (const quest of catalog?.quests ?? []) {
@@ -122,6 +133,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
                 }
                 this.catalog = catalog;
                 this.normalizeActorNameColors(catalog?.actors ?? []);
+                this.refreshLibrary();
                 if (
                     this.selectedQuestId &&
                     !catalog?.quests.some((quest) => quest.id === this.selectedQuestId)
@@ -269,6 +281,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             this.replaceActorReferences(previousId, nextActorId);
         }
         this.selectedActorId = nextActorId;
+        this.refreshLibrary();
     }
 
     onQuestIdChange(quest: QuestDefinition): void {
@@ -276,6 +289,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             this.questsService.disabled.add(quest.id);
         }
         this.selectedQuestId = quest.id;
+        this.refreshLibrary();
     }
 
     setEnabled(id: string, enabled: boolean): void {
@@ -299,17 +313,38 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         this.scheduleLayout();
     }
 
+    refreshLibrary(): void {
+        this.librarySections = groupQuestLibrary(this.catalog);
+    }
+
     reloadCatalog(): void {
         this.questsService.loadCatalog();
     }
 
     saveCatalog(cleanOrphans = false): void {
-        if (this.catalog) {
-            const removed = [...this.removedIds, ...(cleanOrphans ? this.questsService.orphans : [])]
-                .filter(id => !this.catalog?.quests.some(q => q.id === id));
-            if (removed.length && !window.confirm(`Save and permanently delete progress for: ${removed.join(', ')}?`)) return;
-            this.questsService.saveCatalog(this.catalog, removed);
+        const catalog = this.catalog;
+        if (!catalog) return;
+
+        for (const quest of catalog.quests) {
+            for (const stage of [...quest.stages, this.ensureFallbackStage(quest)]) {
+                const step = stage.plan?.find(candidate => candidate.actions.some(action =>
+                    action.action === "npc_message" && !action.transcription?.trim(),
+                ));
+                if (!step) continue;
+
+                const stageId = "id" in stage && typeof stage.id === "string" ? stage.id : FALLBACK_STAGE_NODE_ID;
+                this.selectQuest(quest.id);
+                this.selectStage(stageId);
+                this.expandedChoices.add(step);
+                this.loadError = `Enter dialogue for the NPC message in “${quest.title || quest.id}” → “${stage.description || stageId}” before saving.`;
+                return;
+            }
         }
+
+        const removed = [...this.removedIds, ...(cleanOrphans ? this.questsService.orphans : [])]
+            .filter(id => !catalog.quests.some(q => q.id === id));
+        if (removed.length && !window.confirm(`Save and permanently delete progress for: ${removed.join(', ')}?`)) return;
+        this.questsService.saveCatalog(catalog, removed);
     }
 
     async transferPackage(exporting: boolean): Promise<void> {
@@ -337,20 +372,22 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         this.selectedActorId = null;
         this.selectedStageId = newQuest.initial_stage_id ?? null;
         this.showDetails = true;
+        this.refreshLibrary();
         this.scheduleLayout();
     }
 
-    removeQuest(index: number): void {
-        if (!this.catalog) {
-            return;
-        }
-        const removed = this.catalog.quests[index];
+    removeQuest(removed: QuestDefinition): void {
+        const quests = this.catalog?.quests;
+        if (!quests) return;
+        const index = quests.indexOf(removed);
+        if (index === -1) return;
         this.removedIds.add(removed.id);
         this.exportSelection.delete(removed);
-        this.catalog.quests.splice(index, 1);
-        if (removed?.id === this.selectedQuestId) {
-            this.selectQuest(this.catalog.quests[0]?.id ?? '');
+        quests.splice(index, 1);
+        if (removed.id === this.selectedQuestId) {
+            this.selectQuest(quests[0]?.id ?? '');
         }
+        this.refreshLibrary();
         this.scheduleLayout();
     }
 
@@ -366,17 +403,30 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         this.selectedActorId = actor.id;
         this.selectedQuestId = null;
         this.selectedStageId = null;
+        this.refreshLibrary();
     }
 
-    removeActor(index: number): void {
-        if (!this.catalog?.actors?.[index]) {
+    removeActor(actor: QuestActor): void {
+        const actors = this.catalog?.actors;
+        const index = actors?.indexOf(actor) ?? -1;
+        if (!actors || index === -1) return;
+
+        const questsUsingActor = this.catalog?.quests.filter(quest =>
+            [...quest.stages, quest.fallback_stage].some(stage =>
+                stage?.plan?.some(step => step.actions.some(action => action.actor_id === actor.id)),
+            ),
+        ) ?? [];
+        if (questsUsingActor.length) {
+            const titles = questsUsingActor.map(quest => quest.title || quest.id).join(", ");
+            this.snackBar.open(`Remove or reassign this NPC’s actions in ${titles} before deleting them.`, "Dismiss");
             return;
         }
-        const removedActor = this.catalog.actors[index];
-        this.catalog.actors.splice(index, 1);
-        if (removedActor.id === this.selectedActorId) {
-            this.selectedActorId = this.catalog.actors[0]?.id ?? null;
+
+        actors.splice(index, 1);
+        if (actor.id === this.selectedActorId) {
+            this.selectedActorId = actors[0]?.id ?? null;
         }
+        this.refreshLibrary();
     }
 
     addStage(quest: QuestDefinition): void {
@@ -395,6 +445,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
         if (removedStageId && removedStageId === this.selectedStageId) {
             this.selectedStageId = quest.initial_stage_id ?? null;
         }
+        this.refreshLibrary();
         this.scheduleLayout();
     }
 
@@ -411,6 +462,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             this.setHoveredChoice(null);
         }
         stage.plan?.splice(index, 1);
+        this.refreshLibrary();
         this.scheduleLayout();
     }
 
@@ -462,6 +514,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
 
     removeAction(step: QuestPlanStep, index: number): void {
         step.actions.splice(index, 1);
+        this.refreshLibrary();
         this.scheduleLayout();
     }
 
@@ -513,6 +566,7 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             default:
                 break;
         }
+        this.refreshLibrary();
         this.requestNetworkRefresh();
     }
 
@@ -560,9 +614,12 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
     }
 
     createActor(): QuestActor {
-        const actorIndex = this.catalog?.actors?.length ?? 0;
+        const actors = this.catalog?.actors ?? [];
+        const ids = new Set(actors.map(actor => actor.id));
+        let nextNumber = actors.length + 1;
+        while (ids.has(`actor_${nextNumber}`)) nextNumber++;
         return {
-            id: `actor_${actorIndex + 1}`,
+            id: `actor_${nextNumber}`,
             name: "New Actor",
             name_color: this.defaultActorNameColor,
             voice: "",
@@ -1008,12 +1065,44 @@ export class QuestsSettingsComponent implements OnInit, OnDestroy, AfterViewInit
             tts_environment_damage_effects_var: actor.tts_environment_damage_effects_var ?? false };
     }
 
+    actorVoiceName(actor: QuestActor): string {
+        const control = this.voiceControl;
+        if (!control?.provider) return "";
+        const value = questActorVoiceValue(actor, control);
+        const option = control.field?.select_options?.find(option => option.value === value);
+        return option?.label || (typeof value === "string" ? value : "");
+    }
+
     updateActorVoice(actor: QuestActor, change: { key: VoiceKey; value: Character[VoiceKey] }): void {
         if (change.key === 'tts_speed') {
             actor.tts_speed = change.value ? Number(change.value) : null;
             return;
         }
         Object.assign(actor, { [change.key]: change.value });
+    }
+
+    openActorVoices(section: QuestLibrarySection): void {
+        const leadQuest = section.leadQuest;
+        const dialogRef = this.dialog.open<QuestActorVoicesDialogComponent, QuestActorVoicesData, QuestActorVoicesResult>(
+            QuestActorVoicesDialogComponent,
+            {
+                width: "38rem",
+                maxWidth: "calc(100vw - 2rem)",
+                autoFocus: "dialog",
+                data: { title: leadQuest?.title || leadQuest?.id || section.label, actors: section.actors },
+            },
+        );
+        dialogRef.afterClosed().subscribe(result => {
+            if (!result) return;
+            const actors = new Set(this.catalog?.actors);
+            for (const [actor, voice] of result.voices) {
+                if (!actors.has(actor)) continue;
+                actor.tts_voice_settings = {
+                    ...actor.tts_voice_settings,
+                    [result.providerRef]: { ...actor.tts_voice_settings?.[result.providerRef], voice },
+                };
+            }
+        });
     }
 
     openActorAvatarCatalog(actor: QuestActor): void {

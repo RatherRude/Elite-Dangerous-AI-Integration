@@ -71,9 +71,47 @@ h1, .toolbar-actions, .tool, .entry, .inspector-tabs, .plan-step-header, h4, h5,
     overflow: auto;
     padding: 8px 10px;
     border-right: 1px solid var(--line);
-    header { padding: 6px 0 6px 10px; }
-    header:not(:first-child) { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
+    header { padding: 6px 0 10px 10px; }
     p { margin: 0 10px; color: var(--muted); }
+}
+.library-section {
+    margin-bottom: 12px;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: #151c22;
+    overflow-wrap: anywhere;
+    summary {
+        display: block;
+        padding: 6px 8px;
+        border-radius: 4px;
+        cursor: pointer;
+        list-style: none;
+        &::-webkit-details-marker { display: none; }
+        &:hover { background: #1b242c; }
+        &:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }
+    }
+    h3 {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin: 0;
+        color: var(--hud-orange-soft);
+        font: 700 1rem/1.35 var(--hud-font);
+    }
+    summary .eyebrow { display: block; }
+    .library-chevron { flex: 0 0 auto; color: var(--muted); }
+    &:not([open]) .library-chevron { transform: rotate(-90deg); }
+}
+.library-cast {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-top: 1px solid var(--line);
+    margin-block: 8px 4px;
+    padding: 4px 4px 0 8px;
+    .tool { padding: 5px; }
 }
 .eyebrow, h5, .quest-start-indicator, .plan-step-header {
     font: 700 .75rem/1.5 var(--hud-font);
@@ -99,6 +137,7 @@ h1, .toolbar-actions, .tool, .entry, .inspector-tabs, .plan-step-header, h4, h5,
     .delete:hover { color: #ff9688; }
 }
 .item { flex: 1; min-width: 0; padding: 4px 0; font-weight: 600; }
+.actor-voice { color: var(--muted); font-size: .8125rem; }
 .actor-list-avatar, .actor-avatar-large {
     display: flex;
     position: relative;
@@ -200,6 +239,7 @@ h1, .toolbar-actions, .tool, .entry, .inspector-tabs, .plan-step-header, h4, h5,
 .play-sound-picker { min-width: 0; display: grid; }
 .play-sound-file-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .75rem; }
 .actor-details, .empty-editor { max-width: 52rem; margin: 3vw auto; padding: 24px; }
+.actor-details-header { justify-content: space-between; align-items: baseline; gap: 8px; }
 .actor-top-row { display: grid; grid-template-columns: auto 1fr; gap: 16px; }
 .avatar-picker-button {
     position: relative; width: clamp(90px, 16vw, 200px); aspect-ratio: 1;
