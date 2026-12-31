@@ -22,49 +22,77 @@
     @if (loadError) { <div role="alert">{{ loadError }}</div> }
     <div class="quests-layout">
         <aside class="library">
-            <header><span class="eyebrow">Quests · {{ catalog?.quests?.length ?? 0 }}</span>
-                <button class="tool" (click)="addQuest()" aria-label="Add quest" matTooltip="Add quest"><mat-icon>add</mat-icon></button>
-            </header>
-            @for (quest of catalog?.quests; track quest; let i = $index) {
-                <div class="entry" [class.selected]="quest.id === selectedQuestId">
-                    <input type="checkbox" [attr.aria-label]="'Export ' + quest.title" matTooltip="Include in export"
-                           [checked]="exportSelection.has(quest)" #pick (change)="pick.checked ? exportSelection.add(quest) : exportSelection.delete(quest)">
-                    <button class="item" (click)="selectQuest(quest.id)">{{ quest.title || quest.id }}
-                        <small>{{ quest.stages.length }} stages
-                            @if (questsService.disabled.has(quest.id)) { · Disabled }
-                            @else if (questsService.pendingActivation.get(quest.id) ?? questsService.activation.get(quest.id) ?? quest.active) { <b>Active</b> }
-                        </small>
-                    </button>
-                    <button class="tool delete" (click)="removeQuest(i)" aria-label="Remove quest" matTooltip="Remove quest"><mat-icon>delete_outline</mat-icon></button>
+            <header>
+                <h2 class="eyebrow">Library</h2>
+                <div class="toolbar-actions">
+                    <button class="tool" (click)="addQuest()" aria-label="Add quest" matTooltip="Add quest"><mat-icon>playlist_add</mat-icon></button>
+                    <button class="tool" (click)="addActor()" aria-label="Add actor" matTooltip="Add actor"><mat-icon>person_add</mat-icon></button>
                 </div>
-            } @empty { <p>{{ loadPending ? 'Loading…' : 'No quests yet.' }}</p> }
-            <header><span class="eyebrow">Actors · {{ catalog?.actors?.length ?? 0 }}</span>
-                <button class="tool" (click)="addActor()" aria-label="Add actor" matTooltip="Add actor"><mat-icon>add</mat-icon></button>
             </header>
-            @for (actor of catalog?.actors; track actor) {
-                <button class="entry actor" [class.selected]="actor.id === selectedActorId" (click)="selectActor(actor.id)">
-                    <span class="actor-list-avatar" [style.--actor]="actor.name_color">
-                        @if (actor.avatar_url) { <img [appCharacterAvatar]="actor.avatar_url" alt=""> }
-                        @else { {{ actor.name.slice(0, 1).toUpperCase() || '?' }} }
-                    </span>{{ actor.name || actor.id }}
-                </button>
-            } @empty { <p>No actors yet.</p> }
+            @for (section of librarySections; track section.key) {
+                <details class="library-section" open>
+                    <summary>
+                        <h3>
+                            <span>
+                                {{ section.leadQuest ? (section.leadQuest.title || section.leadQuest.id) : section.label }}
+                                @if (section.leadQuest) {
+                                    <span class="eyebrow">
+                                        {{ section.quests.length }} {{ section.quests.length === 1 ? 'quest' : 'quests' }}
+                                        · {{ section.actors.length }} {{ section.actors.length === 1 ? 'actor' : 'actors' }}
+                                    </span>
+                                }
+                            </span>
+                            <mat-icon class="library-chevron" aria-hidden="true">expand_more</mat-icon>
+                        </h3>
+                    </summary>
+                    @for (quest of section.quests; track quest) {
+                        <div class="entry" [class.selected]="quest.id === selectedQuestId">
+                            <input type="checkbox" [attr.aria-label]="'Export ' + (quest.title || quest.id)" matTooltip="Include in export"
+                                   [checked]="exportSelection.has(quest)" #pick (change)="pick.checked ? exportSelection.add(quest) : exportSelection.delete(quest)">
+                            <button class="item" (click)="selectQuest(quest.id)">{{ quest.title || quest.id }}
+                                <small>{{ quest.stages.length }} stages
+                                    @if (questsService.disabled.has(quest.id)) { · Disabled }
+                                    @else if (questsService.pendingActivation.get(quest.id) ?? questsService.activation.get(quest.id) ?? quest.active) { <b>Active</b> }
+                                </small>
+                            </button>
+                            <button class="tool delete" (click)="removeQuest(quest)" aria-label="Remove quest" matTooltip="Remove quest"><mat-icon>delete_outline</mat-icon></button>
+                        </div>
+                    }
+                    @if (section.quests.length && section.actors.length) {
+                        <div class="library-cast">
+                            <h4 class="eyebrow">Actors · {{ section.actors.length }}</h4>
+                            <button type="button" class="tool" aria-label="Set up quest character voices"
+                                    matTooltip="Set up this quest chain’s character voices"
+                                    (click)="openActorVoices(section)">
+                                <mat-icon>volume_up</mat-icon>
+                            </button>
+                        </div>
+                    }
+                    @for (actor of section.actors; track actor) {
+                        <button class="entry actor" [class.selected]="actor.id === selectedActorId" (click)="selectActor(actor.id)">
+                            <span class="actor-list-avatar" [style.--actor]="actor.name_color">
+                                @if (actor.avatar_url) { <img [appCharacterAvatar]="actor.avatar_url" alt=""> }
+                                @else { {{ actor.name.slice(0, 1).toUpperCase() || '?' }} }
+                            </span>
+                            <span>
+                                {{ actor.name || actor.id }}
+                                @if (section.leadQuest && actorVoiceName(actor); as voice) {
+                                    <span class="actor-voice"> · {{ voice }}</span>
+                                }
+                            </span>
+                        </button>
+                    }
+                </details>
+            } @empty { <p>{{ loadPending ? 'Loading…' : 'No quests or actors yet.' }}</p> }
         </aside>
         <div class="quest-editor" [class.split]="!!selectedQuest">
             @if (selectedActor) {
                 <mat-card class="actor-details">
-                    <mat-card-header>
-                        <mat-card-title>
-                            Actor Details
-                            <button
-                                mat-icon-button
-                                color="warn"
-                                (click)="removeActor((catalog?.actors ?? []).indexOf(selectedActor))"
-                                    aria-label="Remove selected actor"
-                                    matTooltip="Remove this actor">
-                                <mat-icon>remove</mat-icon>
-                            </button>
-                        </mat-card-title>
+                    <mat-card-header class="actor-details-header">
+                        <mat-card-title>Actor Details</mat-card-title>
+                        <button mat-stroked-button color="warn" (click)="removeActor(selectedActor)">
+                            <mat-icon>delete_outline</mat-icon> Delete NPC
+                        </button>
                     </mat-card-header>
                     <mat-card-content>
                         <div class="actor-top-row">
@@ -392,7 +420,8 @@
                                                     @if (action.action === 'set_active') {
                                                         <mat-form-field>
                                                             <mat-label>Quest ID</mat-label>
-                                                            <mat-select [(ngModel)]="action.quest_id">
+                                                            <mat-select [ngModel]="action.quest_id"
+                                                                        (ngModelChange)="action.quest_id = $event; refreshLibrary()">
                                                                 @for (questOption of catalog?.quests ?? []; track questOption.id) {
                                                                     <mat-option [value]="questOption.id">
                                                                         {{ questOption.title || questOption.id }}
@@ -401,7 +430,8 @@
                                                             </mat-select>
                                                         </mat-form-field>
                                                         <mat-slide-toggle
-                                                            [(ngModel)]="action.active">
+                                                            [ngModel]="action.active ?? true"
+                                                            (ngModelChange)="action.active = $event; refreshLibrary()">
                                                             Active
                                                         </mat-slide-toggle>
                                                     }
@@ -426,7 +456,7 @@
                                                         <mat-form-field>
                                                             <mat-label>Actor</mat-label>
                                                             <mat-select [ngModel]="action.actor_id ?? ''"
-                                                                        (ngModelChange)="action.actor_id = $event || undefined">
+                                                                        (ngModelChange)="action.actor_id = $event || undefined; refreshLibrary()">
                                                                 @if (action.action !== 'set_actor_conversation') {
                                                                     <mat-option value="">Main character</mat-option>
                                                                 }
@@ -450,10 +480,10 @@
                                                     }
                                                     @if (action.action === 'npc_message') {
                                                         <mat-form-field>
-                                                            <mat-label>Transcription</mat-label>
-                                                            <textarea matInput rows="2"
+                                                            <mat-label>Dialogue</mat-label>
+                                                            <textarea matInput rows="2" required
                                                                       [(ngModel)]="action.transcription"
-                                                                      placeholder="Dialog line to speak"></textarea>
+                                                                      placeholder="What should this actor say?"></textarea>
                                                         </mat-form-field>
                                                     }
 

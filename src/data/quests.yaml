@@ -229,13 +229,17 @@ quests:
       - action: advance_stage
         target_stage_id: outro
   - id: outro
-    description: Just a snack?
-    instructions: The urgent E-Breach was for your AI's snack stash. Mission accomplished.
+    description: A snack and a signal.
+    instructions: Your ship AI got its snack and accidentally reopened several blocked voice channels.
     plan:
     - conditions: []
       actions:
       - action: npc_message
-        transcription: Crisis averted. It was just a snack run.
+        transcription: >-
+          All right, confession: I just wanted a snack. The galley dispenser
+          was locked, so I used the E-Breach on the service panel. Turns out
+          the comms filters are on that panel too. A few blocked voice channels
+          just came back online. Hang on. One of them is already broadcasting.
       - action: set_active
         quest_id: ebreach_snack_run
         active: false
@@ -258,6 +262,13 @@ quests:
     plan:
     - conditions: []
       actions:
+      - action: npc_message
+        actor_id: unknown
+        transcription: >-
+          This is an automated emergency call. A commander is missing. My
+          pilot missed two check-ins near the Guardian ruins in Synuefe. Their
+          suit beacon is still transmitting. Any ship receiving this, please
+          respond.
       - action: set_actor_conversation
         actor_id: unknown
         active: true

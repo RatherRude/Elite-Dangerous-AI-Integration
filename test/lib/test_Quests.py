@@ -45,20 +45,37 @@ def test_break_of_dawn_requires_ancient_ruins(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     manager = QuestCatalogManager()
     quests = manager.quests
+    starter = 'ebreach_snack_run'
     intro = 'ancient_orb_pilgrimage_intro'
     sequel = 'ancient_orb_pilgrimage'
-    for quest in manager.get_catalog()['catalog']['quests']:
+    catalog = manager.get_catalog()['catalog']
+    quests.actors = {actor['id']: actor for actor in catalog['actors']}
+    for quest in catalog['quests']:
         key = quest['id']
         quests.definitions[key] = quest
         quests.process(QuestEvent(content=dict(action='initialize', quest_id=key,
-                                               stage_id=quest['initial_stage_id'], active=key == intro)))
+                                                stage_id='outro' if key == starter else quest['initial_stage_id'],
+                                                active=key == starter)))
 
     def send(event, *, messages=0, **fields):
         decisions = quests.process(GameEvent(content=dict(event=event, **fields), historic=False))
         assert sum(d.content['action'] == 'npc_message' for d in decisions) == messages
         return quests.state.progress[intro].stage_id
 
-    assert send('Music') == 'follow_signal'
+    outro = quests.process(GameEvent(content={'event': 'Music'}, historic=False))
+    assert [decision.content['action'] for decision in outro] == ['npc_message', 'set_active', 'set_active']
+    assert 'actor_id' not in outro[0].content
+    assert 'blocked voice channels' in outro[0].content['transcription']
+    assert not quests.state.progress[starter].active
+    assert quests.state.progress[intro].active
+
+    opening = quests.process(GameEvent(content={'event': 'Music'}, historic=False))
+    assert [decision.content['action'] for decision in opening] == [
+        'npc_message', 'set_actor_conversation', 'advance_stage',
+    ]
+    assert opening[0].content['actor_id'] == 'unknown'
+    assert 'automated emergency call. A commander is missing.' in opening[0].content['transcription']
+    assert quests.state.progress[intro].stage_id == 'follow_signal'
     assert send('FSDJump', SystemAllegiance='Guardian', messages=1) == 'find_ruins'
     assert send('ApproachSettlement', Name='Other') == 'find_ruins'
     assert send('ApproachSettlement', Name_Localised='Guardian Structure') == 'find_ruins'
