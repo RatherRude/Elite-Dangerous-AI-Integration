@@ -2,12 +2,16 @@ from __future__ import annotations
 import sys
 import traceback
 import time
-from typing import final
+from typing import Callable, Literal, final
 
 from .EDKeys import EDKeys
 from .Logger import log
 from .ScreenReader import ScreenReader, ScreenReadResult
 from .Config import get_ed_appdata_path, load_config, load_hud_color_matrix
+
+
+class SystemMapTargetNotConfirmed(Exception):
+    pass
 
 
 @final
@@ -52,27 +56,35 @@ class SystemMap:
         max_distance = max(1, len(target) // 8)
         return cls._levenshtein_distance(target, candidate) <= max_distance
 
-    def run(self, category: str = "LANDFALL PLANETS", entry: str = "HIP 58412 8 D") -> ScreenReadResult:
+    def open_category(self, category: str, verify_start: bool = True) -> None:
         if category not in self.categories:
             raise ValueError(f"Unknown system map category: {category}")
-        log("debug", "Navigating system map", category, entry)
-        # The map remembers its selection between runs. Find the exit anchor
-        # instead of assuming that a single Down always lands on it.
-        for step in range(21):
-            try:
-                back = self.screen_reader.read_selected_area()
-            except Exception as error:
-                if str(error) != "No selected area detected":
-                    raise
-                back = ScreenReadResult(detection=None, ocr_lines=[])
-            log("debug", "System map exit anchor", step, back)
-            if back.detection and back.detection.icon_template == "exit":
-                break
-            if step == 20:
-                raise Exception(f"Could not find system map exit anchor: {back}")
+        if not verify_start:
             self.ed_keys.send("UI_Down")
             time.sleep(self.wait_time)
+        else:
+            # The map remembers its selection between runs. Find the exit anchor
+            # instead of assuming that a single Down always lands on it.
+            for step in range(21):
+                try:
+                    back = self.screen_reader.read_selected_area()
+                except Exception as error:
+                    if str(error) != "No selected area detected":
+                        raise
+                    back = ScreenReadResult(detection=None, ocr_lines=[])
+                log("debug", "System map exit anchor", step, back)
+                if back.detection and back.detection.icon_template == "exit":
+                    break
+                if step == 20:
+                    raise Exception(f"Could not find system map exit anchor: {back}")
+                self.ed_keys.send("UI_Down")
+                time.sleep(self.wait_time)
 
+        self._enter_category(category)
+
+    def _enter_category(self, category: str) -> None:
+        if category not in self.categories:
+            raise ValueError(f"Unknown system map category: {category}")
         self.ed_keys.send("UI_Up")
         time.sleep(self.wait_time)
         self.ed_keys.send("UI_Up")
@@ -89,6 +101,77 @@ class SystemMap:
 
         self.ed_keys.send("UI_Select")
         time.sleep(self.wait_time)
+
+    def run(self, category: str = "LANDFALL PLANETS", entry: str = "HIP 58412 8 D") -> ScreenReadResult:
+        log("debug", "Navigating system map", category, entry)
+        self.open_category(category)
+        return self._scan_for_entry(entry)
+
+    def run_auto(
+        self,
+        category: str,
+        entry: str,
+        blind_index: Callable[[], int],
+        is_target: Callable[[], bool],
+    ) -> Literal["ocr", "blind"]:
+        """Select `entry` with OCR, or by list position when the map cannot be captured (VR).
+
+        Expects a freshly opened system map: nothing is selected and one Down lands on the exit icon.
+        """
+        log("debug", "Navigating system map", category, entry)
+        self.ed_keys.send("UI_Down")
+        time.sleep(self.wait_time)
+        try:
+            probe: ScreenReadResult | None = self.screen_reader.read_selected_area()
+        except Exception as error:
+            if str(error) not in ("No selected area detected", "Unable to capture screen for OCR"):
+                raise
+            probe = None
+
+        # In VR the capture shows the 3D map: a coloured marker can look like a highlighted row,
+        # so only a recognised icon or text proves the menu is readable.
+        readable = probe is not None and probe.detection is not None and (
+            probe.detection.icon_template is not None or any(line.text.strip() for line in probe.ocr_lines)
+        )
+        if readable:
+            assert probe is not None and probe.detection is not None
+            if probe.detection.icon_template != "exit":
+                # Readable map but unexpected start: let the OCR anchor search recover.
+                self.open_category(category, verify_start=True)
+            else:
+                self._enter_category(category)
+            self._scan_for_entry(entry)
+            return "ocr"
+
+        log("info", "System map not readable on screen, selecting by list position", category, entry)
+        index = blind_index()
+        self._enter_category(category)
+        self._select_by_index(index, entry, is_target)
+        return "blind"
+
+    def _select_by_index(self, index: int, entry: str, is_target: Callable[[], bool]) -> None:
+        # Names sharing their first word are not strictly alphabetical, and Spansh may miss an
+        # entry: the target can be one row away from the computed position.
+        position = 0
+        for candidate in (index, index + 1, index - 1):
+            if candidate < 0:
+                continue
+            key = "UI_Down" if candidate > position else "UI_Up"
+            for _ in range(abs(candidate - position)):
+                self.ed_keys.send(key)
+                time.sleep(self.wait_time)
+            position = candidate
+            time.sleep(self.wait_time)
+            self.ed_keys.send("UI_Select", hold=2)
+            if is_target():
+                log("info", "System map target confirmed by Status.json", entry, candidate)
+                return
+        raise SystemMapTargetNotConfirmed(
+            f"{entry!r} could not be selected in the system map without screen reading "
+            f"(tried list rows {index}, {index + 1} and {index - 1})."
+        )
+
+    def _scan_for_entry(self, entry: str) -> ScreenReadResult:
         match = None
         seen_entries: set[str] = set()
         unreadable = 0

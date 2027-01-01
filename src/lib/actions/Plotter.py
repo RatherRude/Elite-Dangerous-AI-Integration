@@ -18,6 +18,7 @@ from ..HudColorMatrix import HudColorMatrix
 SPANSH_SYSTEMS_URL = "https://spansh.co.uk/api/systems/search"
 SPANSH_STATIONS_URL = "https://spansh.co.uk/api/stations/search"
 SPANSH_BODIES_URL = "https://spansh.co.uk/api/bodies/search"
+SPANSH_DUMP_URL = "https://spansh.co.uk/api/dump"
 PLOT_TARGET_SEARCH_SIZE = 10
 
 STATION_TYPE_SYSTEM_MAP_CATEGORY = {
@@ -61,6 +62,7 @@ class Plotter:
         prepare_station_request: Callable[[dict[str, Any], Any], dict[str, Any]] | None = None,
         prepare_body_request: Callable[[dict[str, Any], Any], dict[str, Any]] | None = None,
         spansh_post: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        spansh_get: Callable[[str], dict[str, Any]] | None = None,
         enable_in_system_navigation: bool = False,
         screen_reader_debug_directory: str | Path | None = None,
     ) -> None:
@@ -71,6 +73,7 @@ class Plotter:
         self.prepare_station_request = prepare_station_request
         self.prepare_body_request = prepare_body_request
         self.spansh_post = spansh_post or self._spansh_post
+        self.spansh_get = spansh_get or self._spansh_get
         self.enable_in_system_navigation = enable_in_system_navigation
         self.screen_reader_debug_directory = screen_reader_debug_directory
 
@@ -165,6 +168,81 @@ class Plotter:
         response = requests.post(url, json=request_body, timeout=15)
         response.raise_for_status()
         return response.json()
+
+    @staticmethod
+    def _spansh_get(url: str) -> dict[str, Any]:
+        response = requests.get(url, timeout=15)
+        response.raise_for_status()
+        return response.json()
+
+    @classmethod
+    def system_map_list(cls, system_dump: dict[str, Any], category: str) -> list[str]:
+        """Entries of a system map category in the order Elite displays them.
+
+        Calibrated in desktop mode: landfall planets are sorted by distance to arrival, every
+        station list alphabetically (names sharing their first word may be one row off).
+        """
+        system = system_dump.get("system", system_dump)
+        if category == "LANDFALL PLANETS":
+            planets = [
+                body for body in system.get("bodies", [])
+                if body.get("type") == "Planet" and body.get("isLandable") and body.get("name")
+            ]
+            planets.sort(key=lambda body: body.get("distanceToArrival") or 0.0)
+            return [str(body["name"]) for body in planets]
+
+        stations = list(system.get("stations", []))
+        for body in system.get("bodies", []):
+            stations.extend(body.get("stations", []))
+        names = [
+            str(station["name"]) for station in stations
+            if station.get("name") and cls.system_map_category_for_station(station) == category
+        ]
+        return sorted(names, key=str.casefold)
+
+    def _system_map_index(self, resolved_target: ResolvedPlotTarget, category: str, projected_states: Any) -> int:
+        if category == "FLEET CARRIERS":
+            raise Exception(
+                f"Fleet carriers cannot be selected without screen reading (VR). Do not retry plotToTarget for "
+                f"{resolved_target.name}: tell the commander to select it manually in the system map."
+            )
+        system_address = get_state_dict(projected_states, 'Location').get('SystemAddress')
+        if not system_address:
+            raise Exception("Current system address is unknown")
+        try:
+            system_dump = self.spansh_get(f"{SPANSH_DUMP_URL}/{system_address}")
+        except (requests.RequestException, ValueError) as error:
+            raise Exception(
+                f"Spansh data for the current system is unavailable ({error}), so {resolved_target.name!r} cannot be "
+                "selected without screen reading (VR). Do not retry plotToTarget for this target: tell the commander "
+                "to select it manually in the system map."
+            ) from error
+        names = self.system_map_list(system_dump, category)
+        target = self.normalize_plot_name(resolved_target.name)
+        for index, name in enumerate(names):
+            if self.normalize_plot_name(name) == target:
+                return index
+        raise Exception(
+            f"{resolved_target.name!r} is missing from the Spansh {category} list of this system, so it cannot be "
+            "selected without screen reading (VR). Do not retry plotToTarget for this target: tell the commander "
+            "to select it manually in the system map."
+        )
+
+    def _destination_matches(self, name: str, timeout: float = 3) -> bool:
+        target = self.normalize_plot_name(name)
+
+        def matches(status: Any) -> bool:
+            destination = getattr(status, 'Destination', None)
+            if destination is None:
+                return False
+            names = (getattr(destination, 'Name', None), getattr(destination, 'Name_Localised', None))
+            return any(value and self.normalize_plot_name(value) == target for value in names)
+
+        try:
+            self.event_manager.wait_for_condition('CurrentStatus', matches, timeout)
+            return True
+        except TimeoutError:
+            return False
 
     @staticmethod
     def _plot_target_details(
@@ -561,16 +639,24 @@ class Plotter:
         system = str(system).strip()
         return system or None
 
-    def _navigate_system_map_target(self, resolved_target: ResolvedPlotTarget) -> None:
-        from ..SystemMap import SystemMap
+    def _navigate_system_map_target(self, resolved_target: ResolvedPlotTarget, projected_states: Any) -> None:
+        from ..SystemMap import SystemMap, SystemMapTargetNotConfirmed
 
         self._require_ui_dependencies()
         self.ensure_in_system_plot_target(resolved_target)
         category = resolved_target.system_map_category or "LANDFALL PLANETS"
-        SystemMap(self._screen_reader(), self.keys).run(
-            category=category,
-            entry=resolved_target.name,
-        )
+        try:
+            SystemMap(self._screen_reader(), self.keys).run_auto(
+                category=category,
+                entry=resolved_target.name,
+                blind_index=lambda: self._system_map_index(resolved_target, category, projected_states),
+                is_target=lambda: self._destination_matches(resolved_target.name),
+            )
+        except SystemMapTargetNotConfirmed as error:
+            raise Exception(
+                f"{error} Status.json never showed it as the destination. Do not retry plotToTarget for this "
+                "target: tell the commander to select it manually in the system map."
+            ) from error
 
     def _select_orrery_from_galaxy_map(self, screen_reader: Any, max_steps: int = 30) -> None:
         self._require_ui_dependencies()
@@ -620,7 +706,7 @@ class Plotter:
             raise Exception("Failed to open system map from galaxy map orrery view")
 
         sleep(1)
-        self._navigate_system_map_target(resolved_target)
+        self._navigate_system_map_target(resolved_target, projected_states)
 
     def _plot_in_system(
         self,
@@ -628,10 +714,20 @@ class Plotter:
         projected_states: ProjectedStates,
         sys_map_key: str = "SystemMapOpen",
     ) -> str:
+        destination = get_state_dict(projected_states, 'CurrentStatus').get('Destination') or {}
+        if any(
+            value and self.normalize_plot_name(value) == self.normalize_plot_name(resolved_target.name)
+            for value in (destination.get('Name'), destination.get('Name_Localised'))
+        ):
+            return (
+                f"Best location found: {json.dumps(resolved_target.details)}. "
+                f"{resolved_target.name} is already the current destination."
+            )
+
         current_gui = self._ensure_system_map_open(projected_states, sys_map_key)
         sleep(3)
 
-        self._navigate_system_map_target(resolved_target)
+        self._navigate_system_map_target(resolved_target, projected_states)
 
         if current_gui != "SystemMap":
             self.keys.send(sys_map_key)
