@@ -1,8 +1,16 @@
 <div class="plugin-settings-stack">
-    <p class="plugins-info-link">
-        Learn more about plugins:
-        <a href="https://ratherrude.github.io/Elite-Dangerous-AI-Integration/plugins/" target="_blank" rel="noopener noreferrer">Documentation</a>.
-    </p>
+    <div class="plugins-header">
+        <p class="plugins-info-link">
+            Learn more about plugins:
+            <a href="https://ratherrude.github.io/Elite-Dangerous-AI-Integration/plugins/" target="_blank" rel="noopener noreferrer">Documentation</a>.
+        </p>
+        @if (canOpenPluginsFolder) {
+            <button mat-stroked-button type="button" (click)="openPluginsFolder()">
+                <mat-icon>folder_open</mat-icon>
+                Open plugins folder
+            </button>
+        }
+    </div>
     @for (plugin_settings_config of plugin_settings_configs; track plugin_settings_config[0]) {
         <mat-expansion-panel>
             <mat-expansion-panel-header>
@@ -10,6 +18,27 @@
                     <mat-icon class="tab-icon">{{ plugin_settings_config[1].icon }}</mat-icon>
                     {{ plugin_settings_config[1].label }}
                 </mat-panel-title>
+                @if (getPluginUpdate(plugin_settings_config[0]) || getPluginVersion(plugin_settings_config[0])) {
+                    <mat-panel-description class="plugin-panel-meta">
+                        @if (getPluginVersion(plugin_settings_config[0]); as version) {
+                            <span class="plugin-version">{{ version }}</span>
+                        }
+                        @if (getPluginUpdate(plugin_settings_config[0]); as update) {
+                            <a
+                                class="plugin-update-badge"
+                                [href]="update.releaseUrl"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                (click)="$event.stopPropagation()"
+                                (keydown.enter)="$event.stopPropagation()"
+                                (keydown.space)="$event.stopPropagation()"
+                                [matTooltip]="'Installed: ' + update.installedVersion + ' → Latest: ' + update.latestTag">
+                                <mat-icon class="plugin-update-icon">system_update_alt</mat-icon>
+                                <span>Update available ({{ update.latestTag }})</span>
+                            </a>
+                        }
+                    </mat-panel-description>
+                }
             </mat-expansion-panel-header>
             @if (config) {
                 @for (grid of plugin_settings_config[1].grids; track grid.key) {
@@ -24,5 +53,27 @@
                 }
             }
         </mat-expansion-panel>
+    }
+    @for (update of standalonePluginUpdates; track update.pluginGuid) {
+        <div class="standalone-plugin-update">
+            <div class="standalone-plugin-title">
+                <mat-icon class="tab-icon">extension</mat-icon>
+                <span>{{ update.pluginName }}</span>
+            </div>
+            <div class="plugin-panel-meta">
+                @if (formatPluginVersion(update.installedVersion); as version) {
+                    <span class="plugin-version">{{ version }}</span>
+                }
+                <a
+                    class="plugin-update-badge"
+                    [href]="update.releaseUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    [matTooltip]="'Installed: ' + update.installedVersion + ' → Latest: ' + update.latestTag">
+                    <mat-icon class="plugin-update-icon">system_update_alt</mat-icon>
+                    <span>Update available ({{ update.latestTag }})</span>
+                </a>
+            </div>
+        </div>
     }
 </div>

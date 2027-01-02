@@ -110,11 +110,19 @@
         </ng-template>
     </mat-tab>
 
-    @if (has_plugin_settings) {
+    @if (has_plugin_settings || pluginUpdateCount > 0) {
         <mat-tab>
             <ng-template mat-tab-label>
                 <mat-icon class="tab-icon">extension</mat-icon>
                 Plugins
+                @if (pluginUpdateCount > 0) {
+                    <span
+                        class="plugin-tab-update-badge"
+                        [matTooltip]="pluginUpdateCount === 1 ? '1 plugin update available' : pluginUpdateCount + ' plugin updates available'"
+                        [attr.aria-label]="pluginUpdateCount === 1 ? '1 plugin update available' : pluginUpdateCount + ' plugin updates available'">
+                        {{ pluginUpdateCount }}
+                    </span>
+                }
             </ng-template>
             <div class="tab-content">
                 @if (config) {

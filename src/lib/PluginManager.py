@@ -394,10 +394,47 @@ class PluginManager:
         self._notify_settings_changed()
         self.broadcast_model_providers()
 
+    @staticmethod
+    def _manifest_metadata(manifest: PluginManifest, *, is_builtin: bool) -> dict[str, str | bool]:
+        def _str_field(attr: str) -> str:
+            value = getattr(manifest, attr, "")
+            return value if isinstance(value, str) else ""
+
+        return {
+            "guid": _str_field("guid"),
+            "name": _str_field("name"),
+            "author": _str_field("author"),
+            "version": _str_field("version"),
+            "repository": _str_field("repository"),
+            "description": _str_field("description"),
+            "is_builtin": is_builtin,
+        }
+
+    def _plugin_manifests(self) -> dict[str, dict[str, str | bool]]:
+        manifests: dict[str, dict[str, str | bool]] = {}
+        for module in self.plugin_list.values():
+            manifest = module.plugin_manifest
+            guid = getattr(manifest, "guid", "")
+            if not isinstance(guid, str) or not guid:
+                continue
+            manifests[guid] = self._manifest_metadata(
+                manifest,
+                is_builtin=(guid in self.builtin_plugin_guids),
+            )
+        for failed in self.failed_plugins:
+            manifest = failed.get("manifest")
+            if manifest is None:
+                continue
+            guid = getattr(manifest, "guid", "")
+            if isinstance(guid, str) and guid and guid not in manifests:
+                manifests[guid] = self._manifest_metadata(manifest, is_builtin=False)
+        return manifests
+
     def _broadcast_settings(self) -> None:
         emit_message(
             "plugin_settings_configs",
             plugin_settings_configs=self.plugin_settings_configs,
+            plugin_manifests=self._plugin_manifests(),
             character_configs=self._character_configs(),
             has_plugin_settings=(len(self.plugin_settings_configs) > 0),
         )
