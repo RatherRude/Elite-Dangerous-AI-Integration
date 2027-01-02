@@ -4,6 +4,7 @@ from typing import Any, List, Literal, Optional, Iterable
 import io
 import base64
 import json
+import re
 import speech_recognition as sr
 import soundfile as sf
 import numpy as np
@@ -228,6 +229,26 @@ def _get_reasoning_tokens(usage: Any) -> int | None:
             return fallback_reasoning_tokens
 
     return None
+    
+_INLINE_REASONING_BLOCK_RE = re.compile(
+    r"<(?:think|reasoning)>.*?</(?:think|reasoning)>",
+    re.DOTALL | re.IGNORECASE,
+)
+_INLINE_CHANNEL_THOUGHT_RE = re.compile(
+    r"<\|channel>thought.*?(?=(?:<\|channel>|<\|start>|<\|end>|$))",
+    re.DOTALL | re.IGNORECASE,
+)
+_INLINE_REASONING_TAG_RE = re.compile(
+    r"</?(?:think|reasoning|answer|channel)[^>]*>",
+    re.IGNORECASE,
+)
+
+def _strip_inline_reasoning_tags(text: str) -> str:
+    """Strip inline reasoning wrappers while preserving non-empty fallback text."""
+    cleaned = _INLINE_REASONING_BLOCK_RE.sub("", text)
+    cleaned = _INLINE_CHANNEL_THOUGHT_RE.sub("", cleaned)
+    cleaned = _INLINE_REASONING_TAG_RE.sub("", cleaned).strip()
+    return cleaned if cleaned else text
 
 class OpenAILLMModel(LLMModel):
     def __init__(self, base_url: str, api_key: str, model_name: str, temperature: float, reasoning_effort: Optional[str] = None, extra_body: Optional[dict] = None, extra_headers: Optional[dict] = None, provider_name: str | None = None):
@@ -243,7 +264,10 @@ class OpenAILLMModel(LLMModel):
         return messages
 
     def _extract_response_text(self, content: Any) -> str | None:
-        return content if isinstance(content, str) and content else None
+        if not isinstance(content, str) or not content:
+            return None
+        cleaned = _strip_inline_reasoning_tags(content)
+        return cleaned if cleaned else content
 
     def _prepare_request_params(self, params: dict[str, Any]) -> dict[str, Any]:
         """Allow providers to enforce their model's parameter compatibility."""
