@@ -10,113 +10,21 @@ import re
 import tempfile
 from typing import Any, BinaryIO, Iterator, Literal, NotRequired, TextIO, TypeAlias, TypedDict
 from urllib.parse import quote
+from .PluginUIDefinitions import (
+    Button as ButtonSetting, Condition as ConditionSetting, Error as ErrorSetting,
+    FileInput as FileSetting, Filter as FilterSetting, GridHeaderAction,
+    InputBase as SettingBase, JsonInput as JsonSetting, List as ListSetting,
+    Notification as NotificationSetting, NumberInput as NumericalSetting,
+    Paragraph as ParagraphSetting, SearchSelect as SearchSelectSetting,
+    Select as SelectSetting, SelectOption, TextArea as TextAreaSetting,
+    TextInput as TextSetting, Toggle as ToggleSetting, UIComponent,
+    UICondition as SettingCondition, UIGrid as SettingsGrid, ui_fields,
+)
 
-class SettingBase(TypedDict):
-    key: str
-    label: str | None
-    type: Literal['paragraph', 'notification', 'text', 'textarea', 'json', 'toggle', 'number', 'select', 'search_select', 'file', 'button', 'error']
-    readonly: bool
-    placeholder: str | None
-
-
-class SelectOption(TypedDict):
-    """Defines an option for a select setting."""
-    key: str
-    label: str
-    value: object | str | int | float | bool
-    disabled: bool
-
-class SelectSetting(SettingBase):
-    """Used to display a select input."""
-    default_value: str | list[str] | None
-    select_options: list[SelectOption] | None
-    multi_select: bool
-    custom_search_callback: NotRequired[str]  # Search the Other input via a plugin callback.
-    custom_option_label: NotRequired[str]  # Defaults to Other.
-    result_limit: NotRequired[int]
-    custom_value_label: NotRequired[str]  # Enable free text on a single select using this input label.
-
-class TextSetting(SettingBase):
-    """Used to display a text input."""
-    default_value: str | None
-    max_length: int | None
-    min_length: int | None
-    hidden: bool
-
-class SearchSelectSetting(SettingBase):
-    """Search choices via the owning plugin's search callback."""
-    default_value: str | list[str] | None
-    search_callback: str
-    multi_select: bool
-    result_limit: NotRequired[int]  # Default 10, maximum 50.
-    allow_custom: NotRequired[bool]
-
-class TextAreaSetting(SettingBase):
-    """Used to display a textarea."""
-    default_value: str | None
-    rows: int | float | None
-    cols: int | float | None
-
-class JsonSetting(SettingBase):
-    """JSON object text, validated and formatted on blur before saving."""
-    default_value: str | None
-    rows: NotRequired[int]
-
-class NumericalSetting(SettingBase):
-    """Used to display a numerical input."""
-    default_value: int | float | None
-    min_value: int | float | None
-    max_value: int | float | None
-    step: int | float | None
-
-class ToggleSetting(SettingBase):
-    """Used to display a toggle switch."""
-    default_value: bool | None
-
-class FileSetting(SettingBase):
-    """Used to display a file picker; plugins receive a read-only PluginFile handle (or None)."""
-    default_value: str | dict[str, Any] | None
-    max_size_bytes: NotRequired[int | None]
-    min_size_bytes: NotRequired[int | None]
-    allowed_extensions: NotRequired[list[str] | None]
-    allowed_mime_types: NotRequired[list[str] | None]
-    allowed_filenames: NotRequired[list[str] | None]
-    filename_patterns: NotRequired[list[str] | None]
-    api_format: NotRequired[Literal['base64', 'data_url', 'object', 'multipart']]
-
-class ButtonSetting(SettingBase):
-    """Used to display a button that invokes the plugin's settings-button hook."""
-    pass
-
-class ParagraphSetting(SettingBase):
-    """Used to display a paragraph of text. The label is used as the title."""
-    content: str
-
-class NotificationSetting(SettingBase):
-    """Used to display a styled informational, warning, or error notification."""
-    content: str
-    level: Literal['info', 'warning', 'error']
-
-class ErrorSetting(SettingBase):
-    """Used to display an error message."""
-    content: str
-
-class SettingCondition(TypedDict):
-    """Compare a key in the current namespace, or use default_show when unset."""
-    key: str
-    operator: Literal['eq', 'neq', 'gt', 'geq', 'lt', 'leq', 'in', 'not_in', 'contains', 'not_contains', 'is_set', 'is_unset']
-    value: NotRequired[object]
-    default_show: NotRequired[bool]
-
-class ConditionSetting(TypedDict):
-    """Show nested fields when the condition matches; hidden values are preserved."""
-    key: str
-    type: Literal['condition']
-    condition: SettingCondition
-    fields: list['SettingsElement']
-
-SettingsField: TypeAlias = TextSetting | TextAreaSetting | SelectSetting | SearchSelectSetting | JsonSetting | NumericalSetting | ToggleSetting | FileSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting
-SettingsElement: TypeAlias = SettingsField | ConditionSetting
+SettingsField: TypeAlias = UIComponent
+SettingsElement: TypeAlias = UIComponent
+SettingField: TypeAlias = UIComponent
+settings_fields = ui_fields
 
 
 class FileValidationError(ValueError):
@@ -468,7 +376,7 @@ def hydrate_file_settings(
         return dict(settings)
     result = dict(settings)
     for grid in grids:
-        for field in settings_fields(grid.get("fields", [])):
+        for field in settings_fields(grid.get("fields", []) + grid.get("content", [])):
             if field.get("type") != "file":
                 continue
             key = field.get("key")
@@ -491,20 +399,10 @@ def hydrate_file_settings(
                 result[key] = None
     return result
 
-class SettingsGrid(TypedDict):
-    """Defines a grid of settings for a plugin."""
-    key: str
+class SettingsHeaderLink(TypedDict):
+    text: str
     label: str
-    fields: list[SettingsElement]
-
-def settings_fields(elements: list[SettingsElement]) -> Iterator[SettingsField]:
-    """Include hidden descendants when resolving defaults and persisted values."""
-    for element in elements:
-        if element['type'] == 'condition':
-            yield from settings_fields(element['fields'])
-        else:
-            yield element
-
+    url: str
 
 def parse_plugin_provider(provider: str) -> tuple[str, str] | None:
     parts = provider.split(':', 2)
@@ -519,8 +417,8 @@ def resolve_voice_settings(
     """Merge voice defaults, plugin globals, and character overrides, in that order."""
     defaults = {
         field['key']: field['default_value']
-        for grid in grids for field in settings_fields(grid['fields'])
-        if 'default_value' in field
+        for grid in grids for field in ui_fields(grid['fields'] + grid.get('content', []))
+        if 'key' in field and 'default_value' in field
     }
     return {
         **defaults,
@@ -534,6 +432,14 @@ class PluginSettings(TypedDict):
     label: str
     icon: str
     grids: list[SettingsGrid]
+    tabs: NotRequired[list['SettingsTab']]
+    header_link: NotRequired[SettingsHeaderLink]
+
+
+class SettingsTab(TypedDict):
+    key: str
+    label: str
+    grids: list[str]
 
 
 class ApiKeyDetection(TypedDict, total=False):
