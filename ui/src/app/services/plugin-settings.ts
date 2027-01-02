@@ -184,10 +184,21 @@ export interface PluginSettingsMap {
     [plugin_guid: string]: PluginSettings;
 }
 
+export interface PluginManifestMetadata {
+    guid: string;
+    name: string;
+    author: string;
+    version: string;
+    repository: string;
+    description: string;
+    is_builtin?: boolean;
+}
+
 export interface PluginSettingsMessage extends BaseMessage {
     type: "plugin_settings_configs";
     character_configs?: import('./config.service').PluginCharacterConfig[];
     plugin_settings_configs: PluginSettingsMap;
+    plugin_manifests?: Record<string, PluginManifestMetadata>;
     has_plugin_settings: boolean;
 }
 

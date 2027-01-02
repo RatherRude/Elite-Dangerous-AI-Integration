@@ -39,8 +39,10 @@ import { MatSlideToggle } from "@angular/material/slide-toggle";
 import { FormsModule } from "@angular/forms";
 import { MatInputModule } from "@angular/material/input";
 import { MatButtonModule } from "@angular/material/button";
+import { MatTooltipModule } from "@angular/material/tooltip";
 import { ModelUsageAnalyticsComponent } from "../model-usage-analytics/model-usage-analytics.component";
 import { QuestsSettingsComponent } from "../quests-settings/quests-settings.component";
+import { PluginUpdateService } from "../../services/plugin-update.service";
 
 @Component({
     selector: "app-settings-menu",
@@ -70,6 +72,7 @@ import { QuestsSettingsComponent } from "../quests-settings/quests-settings.comp
         ModelUsageAnalyticsComponent,
         QuestsSettingsComponent,
         MatButtonModule,
+        MatTooltipModule,
     ],
     templateUrl: "./settings-menu.component.html",
     styleUrls: ["./settings-menu.component.scss"],
@@ -80,10 +83,12 @@ export class SettingsMenuComponent implements OnInit, OnDestroy {
 
     config: Config | null = null;
     has_plugin_settings: boolean = false;
+    pluginUpdateCount: number = 0;
     system: SystemInfo | null = null;
     private configSubscription?: Subscription;
     private systemSubscription?: Subscription;
     private plugin_settings_message_subscription?: Subscription;
+    private pluginUpdatesSubscription?: Subscription;
     public usageDisclaimerAccepted = false;
 
     // Track current tab and temporary highlight state
@@ -95,6 +100,7 @@ export class SettingsMenuComponent implements OnInit, OnDestroy {
 
     constructor(
         private configService: ConfigService,
+        private pluginUpdateService: PluginUpdateService,
         private snackBar: MatSnackBar,
         private policyService: PolicyService,
     ) {
@@ -193,6 +199,11 @@ export class SettingsMenuComponent implements OnInit, OnDestroy {
                     }
                 },
             );
+        this.pluginUpdatesSubscription = this.pluginUpdateService.updates$.subscribe(
+            (updates) => {
+                this.pluginUpdateCount = Object.keys(updates).length;
+            },
+        );
 
     }
 
@@ -205,6 +216,9 @@ export class SettingsMenuComponent implements OnInit, OnDestroy {
         }
         if (this.plugin_settings_message_subscription) {
             this.plugin_settings_message_subscription.unsubscribe();
+        }
+        if (this.pluginUpdatesSubscription) {
+            this.pluginUpdatesSubscription.unsubscribe();
         }
     }
 

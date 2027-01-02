@@ -523,6 +523,17 @@ export class TauriService {
         return result as AccessibilitySettingsResult;
     }
 
+    public get canOpenPluginsFolder(): boolean {
+        return Boolean(window.electronAPI);
+    }
+
+    public async openPluginsFolder(): Promise<void> {
+        if (!window.electronAPI) {
+            throw new Error('electronAPI not available');
+        }
+        await window.electronAPI.invoke('open_plugins_folder');
+    }
+
     private async startReadingOutput(): Promise<void> {
         if (this.stopListener) this.stopListener();
         await this.transport.onStdout(

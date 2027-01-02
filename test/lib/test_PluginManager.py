@@ -672,3 +672,69 @@ def test_search_callback_is_registered_bounded_and_errors_are_correlated(monkeyp
     plugin.search_settings_options.side_effect = RuntimeError('private exception')
     manager.search_settings_options(request)
     assert emitted[-1][1]['error'] == 'Unable to search options.'
+
+
+def test_register_settings_broadcasts_plugin_manifests_for_loaded_builtin_and_failed_plugins(monkeypatch):
+    import lib.PluginManager as module
+
+    emitted: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(module, 'emit_message', lambda kind, **kwargs: emitted.append((kind, kwargs)))
+
+    manager = PluginManager({'plugin_settings': {}})
+    external_manifest = PluginManifest(json.dumps({
+        'guid': 'external-guid',
+        'name': 'External Plugin',
+        'author': 'Alice',
+        'version': '0.2.0',
+        'repository': 'https://github.com/COVAS-Labs/plugin-external',
+        'description': 'External plugin description',
+    }))
+    builtin_manifest = PluginManifest(json.dumps({
+        'guid': 'builtin-guid',
+        'name': 'Builtin Plugin',
+        'author': 'COVAS:NEXT',
+        'version': '1.0.0',
+        'repository': '',
+    }))
+    failed_manifest = PluginManifest(json.dumps({
+        'guid': 'failed-guid',
+        'name': 'Broken Plugin',
+        'author': 'Bob',
+        'version': '0.1.0',
+        'repository': 'https://github.com/COVAS-Labs/plugin-broken',
+    }))
+
+    manager.builtin_plugin_guids.add('builtin-guid')
+    manager.plugin_list['external-guid.main'] = MigratingPlugin(external_manifest)
+    manager.plugin_list['builtin-guid'] = MigratingPlugin(builtin_manifest)
+    manager.failed_plugins.append({
+        'file': 'plugin-broken',
+        'error': 'ImportError',
+        'traceback': 'tb',
+        'manifest': failed_manifest,
+    })
+
+    manager.register_settings()
+
+    settings_messages = [payload for kind, payload in emitted if kind == 'plugin_settings_configs']
+    assert settings_messages
+    manifests = settings_messages[-1]['plugin_manifests']
+    assert manifests['external-guid'] == {
+        'guid': 'external-guid',
+        'name': 'External Plugin',
+        'author': 'Alice',
+        'version': '0.2.0',
+        'repository': 'https://github.com/COVAS-Labs/plugin-external',
+        'description': 'External plugin description',
+        'is_builtin': False,
+    }
+    assert manifests['builtin-guid']['is_builtin'] is True
+    assert manifests['failed-guid'] == {
+        'guid': 'failed-guid',
+        'name': 'Broken Plugin',
+        'author': 'Bob',
+        'version': '0.1.0',
+        'repository': 'https://github.com/COVAS-Labs/plugin-broken',
+        'description': '',
+        'is_builtin': False,
+    }

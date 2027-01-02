@@ -8,6 +8,7 @@ import { MatSelectModule } from "@angular/material/select";
 import { MatSlideToggleModule } from "@angular/material/slide-toggle";
 import { FormsModule } from "@angular/forms";
 import { Config, ConfigService } from "../../services/config.service";
+import { TauriService } from "../../services/tauri.service";
 import { Subscription } from "rxjs";
 import { MatButtonModule } from "@angular/material/button";
 import { KeyValue, KeyValuePipe } from "@angular/common";
@@ -18,15 +19,21 @@ import { MatDividerModule } from "@angular/material/divider";
 import { MatCheckboxModule } from "@angular/material/checkbox";
 import { MatDialog, MatDialogModule } from "@angular/material/dialog";
 import { MatProgressSpinnerModule } from "@angular/material/progress-spinner";
+import { MatTooltipModule } from "@angular/material/tooltip";
 import {
   ConfirmationDialogComponent,
   ConfirmationDialogData,
 } from "../../components/confirmation-dialog/confirmation-dialog.component";
 import { ConfirmationDialogService } from "../../services/confirmation-dialog.service";
 import {
+  PluginManifestMetadata,
   PluginSettings,
   SettingsGrid,
 } from "../../services/plugin-settings";
+import {
+  PluginUpdateInfo,
+  PluginUpdateService,
+} from "../../services/plugin-update.service";
 import { SettingsGridComponent } from "../settings-grid/settings-grid.component";
 
 @Component({
@@ -50,25 +57,49 @@ import { SettingsGridComponent } from "../settings-grid/settings-grid.component"
     MatCheckboxModule,
     MatDialogModule,
     MatProgressSpinnerModule,
+    MatTooltipModule,
     SettingsGridComponent,
   ],
   templateUrl: "./plugin-settings.component.html",
-  styleUrls: ["../settings-menu/settings-menu.component.scss"],
+  styleUrls: [
+    "../settings-menu/settings-menu.component.scss",
+    "./plugin-settings.component.css",
+  ],
 })
 export class PluginSettingsComponent implements OnInit, OnDestroy {
   config: Config | null = null;
   private configSubscription?: Subscription;
   private plugin_settings_message_subscription?: Subscription;
+  private pluginUpdatesSubscription?: Subscription;
 
   // Plugin settings
   plugin_settings_configs: [string, PluginSettings][] = [];
+  plugin_manifests: Record<string, PluginManifestMetadata> = {};
+  pluginUpdates: Record<string, PluginUpdateInfo> = {};
 
   constructor(
     private configService: ConfigService,
+    private pluginUpdateService: PluginUpdateService,
+    private tauriService: TauriService,
     private snackBar: MatSnackBar,
     private dialog: MatDialog,
     private confirmationDialog: ConfirmationDialogService,
   ) {}
+
+  get canOpenPluginsFolder(): boolean {
+    return this.tauriService.canOpenPluginsFolder;
+  }
+
+  async openPluginsFolder(): Promise<void> {
+    try {
+      await this.tauriService.openPluginsFolder();
+    } catch (error) {
+      console.error("Error opening plugins folder:", error);
+      this.snackBar.open("Error opening plugins folder", "OK", {
+        duration: 5000,
+      });
+    }
+  }
 
   ngOnInit() {
     this.configSubscription = this.configService.config$.subscribe(
@@ -90,6 +121,8 @@ export class PluginSettingsComponent implements OnInit, OnDestroy {
           this.plugin_settings_configs = Object.entries(
             plugin_settings_message?.plugin_settings_configs || {}
           );
+          this.plugin_manifests =
+            plugin_settings_message?.plugin_manifests || {};
 
           if (plugin_settings_message?.plugin_settings_configs) {
             console.log("Plugin settings loaded", {
@@ -101,6 +134,11 @@ export class PluginSettingsComponent implements OnInit, OnDestroy {
           }
         },
       );
+    this.pluginUpdatesSubscription = this.pluginUpdateService.updates$.subscribe(
+      (updates) => {
+        this.pluginUpdates = updates;
+      },
+    );
   }
 
   ngOnDestroy() {
@@ -110,6 +148,36 @@ export class PluginSettingsComponent implements OnInit, OnDestroy {
     if (this.plugin_settings_message_subscription) {
       this.plugin_settings_message_subscription.unsubscribe();
     }
+    if (this.pluginUpdatesSubscription) {
+      this.pluginUpdatesSubscription.unsubscribe();
+    }
+  }
+
+  getPluginUpdate(pluginGuid: string): PluginUpdateInfo | null {
+    return this.pluginUpdates[pluginGuid] ?? null;
+  }
+
+  getPluginVersion(pluginGuid: string): string | null {
+    const manifest = this.plugin_manifests[pluginGuid];
+    if (!manifest || manifest.is_builtin) {
+      return null;
+    }
+    return this.formatPluginVersion(manifest.version);
+  }
+
+  formatPluginVersion(version: string | null | undefined): string | null {
+    const trimmed = version?.trim();
+    if (!trimmed) {
+      return null;
+    }
+    return /^\d/.test(trimmed) ? `v${trimmed}` : trimmed;
+  }
+
+  get standalonePluginUpdates(): PluginUpdateInfo[] {
+    const panelGuids = new Set(this.plugin_settings_configs.map(([guid]) => guid));
+    return Object.values(this.pluginUpdates).filter(
+      (update) => !panelGuids.has(update.pluginGuid),
+    );
   }
 
   async onConfigChange(partialConfig: Partial<Config>) {

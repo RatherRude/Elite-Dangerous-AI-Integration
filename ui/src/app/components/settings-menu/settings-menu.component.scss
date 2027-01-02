@@ -115,6 +115,30 @@ mat-slide-toggle {
   color: #160800 !important;
 }
 
+.plugin-tab-update-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 6px;
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--hud-cyan) 65%, transparent);
+  background: color-mix(in srgb, var(--hud-cyan) 20%, transparent);
+  color: var(--hud-cyan);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+  box-sizing: border-box;
+}
+
+::ng-deep .mat-mdc-tab.mdc-tab--active .plugin-tab-update-badge {
+  background: rgba(22, 8, 0, 0.88);
+  border-color: rgba(22, 8, 0, 0.95);
+  color: var(--hud-cyan);
+}
+
 /* Temporary highlight effect for the welcome/disclaimer card */
 .welcome-message.highlight {
   animation: pulse-highlight 1.5s ease-in-out 1;

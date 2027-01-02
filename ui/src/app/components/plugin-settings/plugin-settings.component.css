@@ -13,6 +13,104 @@
   margin-right: 8px;
 }
 
+.plugins-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
 .plugins-info-link {
   margin: 0;
+}
+
+.plugin-panel-meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-grow: 0;
+  margin-right: 12px;
+}
+
+.plugin-version {
+  font-size: 0.82rem;
+  color: var(--hud-muted);
+  white-space: nowrap;
+}
+
+.plugin-update-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 2px;
+  border: 1px solid color-mix(in srgb, var(--hud-cyan) 65%, transparent);
+  background: color-mix(in srgb, var(--hud-cyan) 16%, transparent);
+  color: var(--hud-cyan) !important;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.plugin-update-badge:hover {
+  background: color-mix(in srgb, var(--hud-cyan) 28%, transparent);
+  box-shadow: var(--hud-cyan-glow);
+}
+
+.plugin-update-icon {
+  font-size: 16px;
+  color: var(--hud-cyan) !important;
+}
+
+:host ::ng-deep .mat-expansion-panel.mat-expanded .plugin-version {
+  color: rgba(22, 8, 0, 0.8) !important;
+}
+
+:host ::ng-deep .mat-expansion-panel.mat-expanded .plugin-update-badge {
+  background: rgba(22, 8, 0, 0.88);
+  border-color: rgba(22, 8, 0, 0.95);
+  color: var(--hud-cyan) !important;
+}
+
+:host ::ng-deep .mat-expansion-panel.mat-expanded .plugin-update-badge:hover {
+  background: #160800;
+}
+
+:host ::ng-deep .mat-expansion-panel.mat-expanded .plugin-update-badge .plugin-update-icon {
+  color: var(--hud-cyan) !important;
+}
+
+.standalone-plugin-update {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--hud-orange) 70%, black);
+  border-radius: 2px;
+  box-sizing: border-box;
+}
+
+.standalone-plugin-title {
+  display: inline-flex;
+  align-items: center;
+  color: var(--hud-orange);
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.standalone-plugin-title mat-icon {
+  color: var(--hud-orange);
+}
+
+.standalone-plugin-update .plugin-panel-meta {
+  margin-right: 0;
 }

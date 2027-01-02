@@ -1674,6 +1674,16 @@ app.whenReady().then(async ()=>{
       opened: await openMacAccessibilitySettings(),
     };
   });
+  ipcMain.handle('open_plugins_folder', async () => {
+    const pluginsDir = path.join(config.backend_cwd, 'plugins');
+    await fsPromises.mkdir(pluginsDir, { recursive: true });
+    const error = await shell.openPath(pluginsDir);
+    if (error) {
+      logger.warn('Failed to open plugins folder:', pluginsDir, error);
+      throw new Error(error);
+    }
+    return { path: pluginsDir };
+  });
 
   mainWindow.on('closed', () => {
     if (floatingOverlay) {
