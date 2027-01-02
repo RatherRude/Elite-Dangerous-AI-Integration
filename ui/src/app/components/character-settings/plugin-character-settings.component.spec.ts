@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
+import { TranslateModule } from '@ngx-translate/core';
 import { MatDialog } from '@angular/material/dialog';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { BehaviorSubject, of } from 'rxjs';
@@ -45,7 +46,7 @@ describe('Plugin character editor', () => {
         };
         dialog = { open: jasmine.createSpy('open').and.returnValue({ afterClosed: () => of({ avatarPath: 'https://example.com/avatar.svg' }) }) };
         await TestBed.configureTestingModule({
-            imports: [CharacterSettingsComponent, NoopAnimationsModule],
+            imports: [CharacterSettingsComponent, NoopAnimationsModule, TranslateModule.forRoot()],
             providers: [
                 { provide: ConfigService, useValue: {
                     ...configService, activePluginCharacters$: pluginCharacters$, plugin_model_providers$: of([]),
@@ -64,7 +65,10 @@ describe('Plugin character editor', () => {
                 { provide: ConfirmationDialogService, useValue: {} },
                 { provide: ChatService, useValue: {} },
             ],
-        }).compileComponents();
+        });
+        // Shared settings components import MatDialogModule, which would otherwise shadow the root mock.
+        TestBed.overrideProvider(MatDialog, { useValue: dialog });
+        await TestBed.compileComponents();
         fixture = TestBed.createComponent(CharacterSettingsComponent);
         component = fixture.componentInstance;
         fixture.detectChanges();

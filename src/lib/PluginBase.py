@@ -13,12 +13,14 @@ from .PluginSettingDefinitions import (
     load_plugin_file,
     settings_fields,
 )
+from .PluginUIDefinitions import PluginUIView
 
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .Config import Config
     from .PluginHelper import PluginHelper
+    from .PluginManager import PluginManager
     from .Models import LLMModel, STTModel, TTSModel, EmbeddingModel
 
 
@@ -119,6 +121,8 @@ class PluginBase(ABC):
         self.characters = {}
         self.active_model_providers: dict[str, str] = {}
         self.notify_settings_updated: Callable[[], None] = lambda: None
+        self.settings: dict[str, Any] = {}
+        self._manager: 'PluginManager | None' = None
         
     def on_chat_start(self, helper: 'PluginHelper'):
         """
@@ -132,8 +136,11 @@ class PluginBase(ABC):
         """
         pass
 
-    def on_settings_button(self, key: str):
-        """Handle a click on a button declared in this plugin's settings UI."""
+    def on_settings_button(self, key: str, value: str | None = None):
+        """Handle a click on a button declared in this plugin's settings UI.
+
+        Row actions of list fields pass an optional value (e.g. the new title
+        of an inline-edited row)."""
         pass
 
     def search_settings_options(self, callback: str, query: str, limit: int) -> list[SelectOption]:
@@ -156,6 +163,69 @@ class PluginBase(ABC):
         """
         pass
 
+    def on_ui_changed(self, key: str, value: Any, state: dict[str, Any]) -> None:
+        """Handle an input edit in settings or a view.
+
+        The default preserves automatic persistence for declared settings.
+        Overrides may keep transient input or explicitly call update_setting().
+        """
+        if self._manager is None:
+            raise RuntimeError('Plugin is not registered')
+        if key in self._manager._setting_input_keys(self):
+            if not self.update_setting(key, value):
+                raise RuntimeError('common.actionError')
+
+    def get_ui_state(self) -> dict[str, Any]:
+        """Return a detached snapshot of all declared input values."""
+        if self._manager is None:
+            raise RuntimeError('Plugin is not registered')
+        return self._manager._get_ui_state(self)
+
+    def set_ui_value(self, key: str, value: Any) -> None:
+        """Set a declared input without persisting it or invoking its callback."""
+        if self._manager is None:
+            raise RuntimeError('Plugin is not registered')
+        self._manager._set_ui_value(self, key, value)
+
+    def on_registered(self) -> None:
+        pass
+
+    def get_plugin_data_path(self) -> str:
+        if self._manager is None:
+            raise RuntimeError('Plugin is not registered')
+        return self._manager._get_owned_data_path(self)
+
+    def get_ui_views(self) -> list[PluginUIView]:
+        return []
+
+    def get_ui_settings(self) -> PluginSettings | None:
+        return self.settings_config
+
+    def on_ui_action(self, action: str, payload: dict[str, Any]) -> Any:
+        if action == 'settings_button':
+            key = payload.get('key')
+            value = payload.get('value')
+            if not isinstance(key, str) or (value is not None and not isinstance(value, str)):
+                raise ValueError('common.invalidAction')
+            return self.on_settings_button(key) if value is None else self.on_settings_button(key, value)
+        raise ValueError('common.invalidAction')
+
+    def publish_ui(self) -> None:
+        if self._manager is not None:
+            self._manager.publish_plugin_ui(self)
+
+    def publish_settings(self) -> None:
+        """Deprecated alias for publish_ui()."""
+        self.publish_ui()
+
+    def update_setting(self, key: str, value: Any) -> bool:
+        if self._manager is None:
+            raise RuntimeError('Plugin settings are not registered')
+        return self._manager._update_owned_setting(self, key, value)
+
+    def get_app_config(self) -> dict[str, Any]:
+        return self._manager._get_owned_app_config(self) if self._manager is not None else {}
+
     def migrate_settings(self, settings: dict[str, Any], from_version: int) -> None:
         """Migrate settings from one schema version to the next."""
         pass
@@ -172,7 +242,7 @@ class PluginBase(ABC):
             (
                 item
                 for grid in grids
-                for item in settings_fields(grid.get("fields", []))
+                for item in settings_fields(grid.get("fields", []) + grid.get("content", []))
                 if item.get("type") == "file" and item.get("key") == key
             ),
             None,

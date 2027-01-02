@@ -32,6 +32,7 @@ from .PromptGenerator import PromptGenerator
 from .TTS import TTS, TTSLine
 from typing import Any, Callable, TYPE_CHECKING, final
 from .actions.Actions import engine_boost, set_speed, fire_weapons, get_visuals
+from .actions.actions_ui import predict_plugin_ui_action
 from .Projections import get_state_dict, ProjectedStates
 
 if TYPE_CHECKING:
@@ -480,6 +481,13 @@ class Assistant:
         ))
         with self._turn_lock:
             if not self._is_current(generation):
+                return
+        inputs = [event.content for event in pending if isinstance(event, ConversationEvent) and event.kind == "user"]
+        if tools and inputs and not any(isinstance(event, ToolEvent) for event in pending):
+            direct_actions = predict_plugin_ui_action(inputs[-1], self.action_manager, tools)
+            if direct_actions:
+                for action in direct_actions:
+                    yield ToolCall(id=action.id, name=action.function.name, arguments=json.loads(action.function.arguments or "{}"))
                 return
         provider = reply_provider(
             self.llmModel, self.prompt_generator, self.action_manager,
