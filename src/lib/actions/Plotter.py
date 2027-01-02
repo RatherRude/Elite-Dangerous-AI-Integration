@@ -175,12 +175,21 @@ class Plotter:
         response.raise_for_status()
         return response.json()
 
+    @staticmethod
+    def _system_map_body_key(body: dict[str, Any]) -> tuple[float, ...]:
+        # Depth-first with moons before their parent: compare the chain of body ids from the star
+        # down, ending with +inf so a body sorts after everything orbiting it.
+        parents = body.get("parents") or []
+        ancestors = [float(next(iter(parent.values()))) for parent in reversed(parents) if isinstance(parent, dict) and parent]
+        return (*ancestors, float(body.get("bodyId") or 0), float("inf"))
+
     @classmethod
     def system_map_list(cls, system_dump: dict[str, Any], category: str) -> list[str]:
         """Entries of a system map category in the order Elite displays them.
 
-        Calibrated in desktop mode: landfall planets are sorted by distance to arrival, every
-        station list alphabetically (names sharing their first word may be one row off).
+        Calibrated in game: landfall planets follow the orbit tree (siblings by body id, moons
+        listed before their parent, unexplored bodies keep their place), every station list is
+        alphabetical (names sharing their first word may be one row off).
         """
         system = system_dump.get("system", system_dump)
         if category == "LANDFALL PLANETS":
@@ -188,7 +197,7 @@ class Plotter:
                 body for body in system.get("bodies", [])
                 if body.get("type") == "Planet" and body.get("isLandable") and body.get("name")
             ]
-            planets.sort(key=lambda body: body.get("distanceToArrival") or 0.0)
+            planets.sort(key=cls._system_map_body_key)
             return [str(body["name"]) for body in planets]
 
         stations = list(system.get("stations", []))

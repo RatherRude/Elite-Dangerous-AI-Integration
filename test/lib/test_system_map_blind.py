@@ -19,18 +19,26 @@ DUMP = {"system": {
         {"name": "alpha hub", "type": "Orbis Starport", "distanceToArrival": 900},
     ],
     "bodies": [
-        {"name": "Sys 2", "type": "Planet", "isLandable": True, "distanceToArrival": 50, "stations": [
+        {"name": "Sys 2", "bodyId": 3, "type": "Planet", "isLandable": True, "distanceToArrival": 50,
+         "parents": [{"Star": 0}], "stations": [
             {"name": "Baker Silo", "type": "Settlement", "distanceToArrival": 50},
             {"name": "Abbot Camp", "type": "Settlement", "distanceToArrival": 50},
         ]},
-        {"name": "Sys 1", "type": "Planet", "isLandable": True, "distanceToArrival": 5},
-        {"name": "Sys 3", "type": "Planet", "isLandable": False, "distanceToArrival": 1},
+        {"name": "Sys 1", "bodyId": 1, "type": "Planet", "isLandable": True, "distanceToArrival": 60,
+         "parents": [{"Star": 0}]},
+        {"name": "Sys 1 a", "bodyId": 2, "type": "Planet", "isLandable": True, "distanceToArrival": 70,
+         "parents": [{"Planet": 1}, {"Star": 0}]},
+        {"name": "Sys 2 a", "bodyId": 4, "type": "Planet", "isLandable": True, "distanceToArrival": 5,
+         "parents": [{"Planet": 3}, {"Star": 0}]},
+        {"name": "Sys 3", "bodyId": 5, "type": "Planet", "isLandable": False, "distanceToArrival": 1,
+         "parents": [{"Star": 0}]},
     ],
 }}
 
 
 def test_system_map_list_matches_calibrated_order():
-    assert Plotter.system_map_list(DUMP, "LANDFALL PLANETS") == ["Sys 1", "Sys 2"]
+    # Moons come before their parent, siblings follow body ids regardless of distance.
+    assert Plotter.system_map_list(DUMP, "LANDFALL PLANETS") == ["Sys 1 a", "Sys 1", "Sys 2 a", "Sys 2"]
     assert Plotter.system_map_list(DUMP, "ORBITAL PORTS") == ["alpha hub", "Zeta Port"]
     assert Plotter.system_map_list(DUMP, "ODYSSEY SETTLEMENTS") == ["Abbot Camp", "Baker Silo"]
 
