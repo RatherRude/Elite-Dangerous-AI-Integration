@@ -1,8 +1,10 @@
 import { TestBed } from "@angular/core/testing";
 import { NoopAnimationsModule } from "@angular/platform-browser/animations";
+import { By } from "@angular/platform-browser";
 import { FileSettingsFieldComponent, validateSelectedFile } from "./file-settings-field.component";
 import { SettingsFieldComponent } from "../settings-field/settings-field.component";
 import { FileSettingValue, SettingBase } from "../../services/plugin-settings";
+import { TranslateModule } from "@ngx-translate/core";
 
 function makeFileField(overrides: Partial<SettingBase> = {}): SettingBase {
     return {
@@ -33,7 +35,7 @@ function makeFileField(overrides: Partial<SettingBase> = {}): SettingBase {
 describe("FileSettingsFieldComponent", () => {
     beforeEach(async () => {
         await TestBed.configureTestingModule({
-            imports: [NoopAnimationsModule, FileSettingsFieldComponent, SettingsFieldComponent],
+            imports: [NoopAnimationsModule, FileSettingsFieldComponent, SettingsFieldComponent, TranslateModule.forRoot()],
         }).compileComponents();
     });
 
@@ -75,7 +77,7 @@ describe("FileSettingsFieldComponent", () => {
         expect(hostEl.textContent).toContain(".safetensors");
         expect(hostEl.textContent).toContain("voice_*.safetensors");
 
-        const fileFieldComp = fixture.debugElement.children[0].componentInstance as FileSettingsFieldComponent;
+        const fileFieldComp = fixture.debugElement.query(By.directive(FileSettingsFieldComponent)).componentInstance as FileSettingsFieldComponent;
 
         // Invalid extension -> shows error, emits nothing.
         const badFile = new File(["hello"], "wrong.txt", { type: "text/plain" });

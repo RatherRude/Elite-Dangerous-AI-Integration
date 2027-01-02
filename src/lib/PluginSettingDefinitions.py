@@ -10,6 +10,7 @@ import re
 import tempfile
 from typing import Any, BinaryIO, Iterator, Literal, NotRequired, TextIO, TypeAlias, TypedDict
 from urllib.parse import quote
+from .PluginUIDefinitions import Filter as FilterSetting, GridHeaderAction, List as ListSetting, UIComponent, ui_fields
 
 class SettingBase(TypedDict):
     key: str
@@ -17,10 +18,7 @@ class SettingBase(TypedDict):
     type: Literal['paragraph', 'notification', 'text', 'textarea', 'json', 'toggle', 'number', 'select', 'search_select', 'file', 'button', 'error']
     readonly: bool
     placeholder: str | None
-
-
 class SelectOption(TypedDict):
-    """Defines an option for a select setting."""
     key: str
     label: str
     value: object | str | int | float | bool
@@ -116,7 +114,8 @@ class ConditionSetting(TypedDict):
     fields: list['SettingsElement']
 
 SettingsField: TypeAlias = TextSetting | TextAreaSetting | SelectSetting | SearchSelectSetting | JsonSetting | NumericalSetting | ToggleSetting | FileSetting | ButtonSetting | ParagraphSetting | NotificationSetting | ErrorSetting
-SettingsElement: TypeAlias = SettingsField | ConditionSetting
+SettingsElement: TypeAlias = SettingsField | ConditionSetting | UIComponent
+SettingField: TypeAlias = UIComponent
 
 
 class FileValidationError(ValueError):
@@ -468,7 +467,7 @@ def hydrate_file_settings(
         return dict(settings)
     result = dict(settings)
     for grid in grids:
-        for field in settings_fields(grid.get("fields", [])):
+        for field in settings_fields(grid.get("fields", []) + grid.get("content", [])):
             if field.get("type") != "file":
                 continue
             key = field.get("key")
@@ -496,15 +495,21 @@ class SettingsGrid(TypedDict):
     key: str
     label: str
     fields: list[SettingsElement]
+    content: NotRequired[list[UIComponent]]
+    collapsible: NotRequired[bool]
+    default_collapsed: NotRequired[bool]
+    header_action: NotRequired[GridHeaderAction]
 
-def settings_fields(elements: list[SettingsElement]) -> Iterator[SettingsField]:
+def settings_fields(elements: list[SettingsElement]) -> Iterator[UIComponent]:
     """Include hidden descendants when resolving defaults and persisted values."""
-    for element in elements:
-        if element['type'] == 'condition':
-            yield from settings_fields(element['fields'])
-        else:
+    for element in ui_fields(elements):
+        if 'key' in element:
             yield element
 
+class SettingsHeaderLink(TypedDict):
+    text: str
+    label: str
+    url: str
 
 def parse_plugin_provider(provider: str) -> tuple[str, str] | None:
     parts = provider.split(':', 2)
@@ -519,7 +524,7 @@ def resolve_voice_settings(
     """Merge voice defaults, plugin globals, and character overrides, in that order."""
     defaults = {
         field['key']: field['default_value']
-        for grid in grids for field in settings_fields(grid['fields'])
+        for grid in grids for field in ui_fields(grid['fields'] + grid.get('content', []))
         if 'default_value' in field
     }
     return {
@@ -534,6 +539,14 @@ class PluginSettings(TypedDict):
     label: str
     icon: str
     grids: list[SettingsGrid]
+    tabs: NotRequired[list['SettingsTab']]
+    header_link: NotRequired[SettingsHeaderLink]
+
+
+class SettingsTab(TypedDict):
+    key: str
+    label: str
+    grids: list[str]
 
 
 class ApiKeyDetection(TypedDict, total=False):

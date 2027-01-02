@@ -21,11 +21,29 @@ from lib.PluginManager import PluginManager
 from lib.PluginSettingDefinitions import (
     FileValidationError,
     PluginFile,
+    hydrate_file_settings,
     load_plugin_file,
     validate_file_constraints,
 )
 from plugins.CovasPluginHostBase import CovasClientRunner, CovasPluginHostTTSModel
 from plugins.ProviderPluginHelpers import file_field
+
+
+def test_hydrate_file_nested_in_shared_grid_content(tmp_path: Path) -> None:
+    path = tmp_path / "voice.wav"
+    path.write_bytes(b"voice")
+    field = file_field("voice", "Voice")
+    grids = [{
+        "key": "voice",
+        "label": "Voice",
+        "fields": [],
+        "content": [{"type": "section", "children": [field]}],
+    }]
+
+    result = hydrate_file_settings(grids, {"voice": str(path)})
+
+    assert isinstance(result["voice"], PluginFile)
+    assert result["voice"].read_bytes() == b"voice"
 
 
 class _FileDemoTTSModel(TTSModel):

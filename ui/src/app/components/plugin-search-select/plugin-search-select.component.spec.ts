@@ -2,6 +2,7 @@ import { fakeAsync, tick } from '@angular/core/testing';
 import { PluginSearchSelectComponent } from './plugin-search-select.component';
 import { ConfigService } from '../../services/config.service';
 import { SettingBase, SelectOption } from '../../services/plugin-settings';
+import { TranslateModule } from '@ngx-translate/core';
 
 const option = (id: string): SelectOption => ({ key: id, value: id, label: id.toUpperCase(), disabled: false });
 
@@ -164,7 +165,7 @@ describe('Provider grid search integration', () => {
         const search = jasmine.createSpy().and.callFake((_plugin, _callback, query) =>
             Promise.resolve([option('one'), option('two')].filter(o => o.value.toString().includes(query))));
         await TestBed.configureTestingModule({
-            imports: [ProviderSettingsHost, NoopAnimationsModule],
+            imports: [ProviderSettingsHost, NoopAnimationsModule, TranslateModule.forRoot()],
             providers: [{ provide: ConfigService, useValue: { searchPluginOptions: search } }],
         }).compileComponents();
         const fixture = TestBed.createComponent(ProviderSettingsHost);
